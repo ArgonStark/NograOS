@@ -73,3 +73,17 @@ const handlePayment = createPaymentEndpoint(quote, facilitator, db);
 The two fixed HTTPS endpoints are `https://api.blocky402.com/verify` and `https://api.blocky402.com/settle`. Both accept a JSON POST with the top-level version, payment payload, and server requirements. The transport sends the credential in `X-Api-Key`. Verification requires a literal `isValid: true` and the inferred buyer in `payer`. The facilitator must authenticate the signature against the buyer's current on-ledger key. Settlement reuses the saved verification body byte for byte and confirms only literal `success: true` with the expected `network` and canonical `transaction`. [Blocky402 API reference](https://blocky402.com/docs/api-reference/)
 
 Requests reject redirects. Each POST has a five-second default deadline covering headers and body and a 64 KiB response limit. Use a single-attempt fetch implementation. An uncertain settlement returns HTTP 202 with the stored transaction ID. Route that order to `reconcilePayment` with the same database. Retries reuse the durable attempt after restart.
+
+## Audit settlements without a paid delivery link
+
+From the repository root, run the following command against the shared intake, payments and dispatch database. The audit requires Node.js 24+ and uses only built-in modules.
+
+```sh
+node packages/payments/settlement-audit.ts /path/to/orders.sqlite3
+```
+
+The command opens an existing SQLite file read-only and prints a JSON report from one database snapshot. Each pending attempt appears in `pending_reconciliation`, even if its admission has expired. Settled attempts are excluded when a `paid_deliveries` row matches both their order ID and transaction ID. An unpaid demo delivery alone cannot satisfy that link.
+
+Unlinked settlements with an approved admission at or beyond its deadline appear in `expired_admission`. Missing or unreadable admission data goes in `unknown_admission`. Other unlinked settlements appear in `settled_unlinked` with their admission state. Expiry is evaluated at `as_of_unix_s`, the audit time. The database does not record when the attempt settled.
+
+Each row contains only the order ID, transaction ID, admission state and `amount_atomic`. Amounts come from the stored native HBAR payment quote and use decimal tinybar strings. An unavailable amount or invalid identifier is null. `missing_tables` identifies legacy or partially initialized databases so operators can interpret empty categories. The command exits with status 1 for an unreadable or nonexistent path or an incompatible schema. It performs no payment, refund or dispatch action.
