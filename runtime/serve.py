@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Serve admission snapshots and an optional Mission Control build on loopback."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+import re
+import sqlite3
+from urllib.parse import urlsplit
+
+
+ROUTE = re.compile(r"/api/orders/([a-zA-Z0-9_-]{1,64})/snapshot")
+
+
+def handler_for(database, web_root=None):
+    uri = database.resolve().as_uri() + "?mode=ro"
+    files = {}
+    if web_root is not None:
+        root = web_root.resolve(strict=True)
+        index = root / "index.html"
+        if not index.is_file() or not index.resolve().is_relative_to(root):
+            raise ValueError("Missing Mission Control index.html")
+        files["/"] = files["/index.html"] = index
+        for directory in ("assets", "fonts"):
+            for path in (root / directory).rglob("*"):
+                if path.is_file() and path.resolve().is_relative_to(root):
+                    files["/" + path.relative_to(root).as_posix()] = path
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, data, kind="application/json"):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            port = self.server.server_port
+            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+                self.reply(403, b'{"error":"invalid_host"}')
+                return
+            path = urlsplit(self.path).path
+            route = ROUTE.fullmatch(path)
+            if route:
+                try:
+                    db = sqlite3.connect(uri, uri=True, timeout=1)
+                    try:
+                        row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id = ?",
+                                         (route[1],)).fetchone()
+                    finally:
+                        db.close()
+                    if row is not None:
+                        snapshot = json.loads(row[0])
+                        if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
+                            raise ValueError("mismatched stored snapshot")
+                        self.reply(200, row[0].encode("utf-8"))
+                        return
+                except (sqlite3.Error, ValueError, TypeError):
+                    self.reply(503, b'{"error":"snapshot_unavailable"}')
+                    return
+            elif path in files:
+                asset = files[path]
+                try:
+                    data = asset.read_bytes()
+                except OSError:
+                    self.reply(503, b'{"error":"asset_unavailable"}')
+                    return
+                self.reply(200, data, mimetypes.guess_type(asset.name)[0] or "application/octet-stream")
+                return
+            self.reply(404, b'{"error":"not_found"}')
+
+    return Handler
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("database", type=Path)
+    parser.add_argument("--web-root", type=Path, help="Mission Control dist directory")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.database, args.web_root)) as server:
+        print(f"Mission snapshots at http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()
