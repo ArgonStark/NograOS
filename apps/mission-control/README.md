@@ -2,8 +2,7 @@
 
 A read-only desktop page for the device owner. For one order it shows what the
 agent decided, why, when, at what estimated cost, and whether a payment was
-confirmed. It runs on its own in a normal browser. Tauri packaging, device
-connections and hardware tests are handled separately.
+confirmed. It runs on its own in a normal browser.
 
 ![Mission Control at 1366x768](docs/mission-control.png)
 
@@ -61,9 +60,8 @@ The input is the JSON that `nogra-intake` prints (see
 
 ## Fixtures and where they come from
 
-None of these were produced by a run of `nogra-intake`: Rust was not installed on
-the machine they were written on. They are **hand-written to the output shape of
-`crates/nogra-intake/src/main.rs`** at `11c5fe6`. The receipt shape follows
+These hand-written fixtures follow the snapshot format in
+`crates/nogra-intake/src/main.rs` at `11c5fe6`. The receipt shape follows
 `receipt()` in `packages/payments/adapter.ts` at `7134ec2`. Transaction IDs and
 recipients are made up.
 
