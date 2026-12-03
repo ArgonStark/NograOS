@@ -49,8 +49,15 @@ export interface Snapshot {
 }
 
 /** Where the snapshot on screen came from. */
-export interface Source {
-  kind: "demo" | "imported";
-  /** Sample title for demo data, file name for an imported file. */
-  label: string;
-}
+export type Source =
+  | { kind: "demo"; label: string }
+  | { kind: "imported"; label: string }
+  | {
+      kind: "runtime";
+      /** The order ID that was requested. */
+      label: string;
+      /** When this snapshot was last received successfully (ms since epoch). */
+      receivedAtMs: number;
+      /** True when a later refresh failed, so this may be out of date. */
+      stale: boolean;
+    };

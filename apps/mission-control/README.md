@@ -6,6 +6,10 @@ confirmed. It runs on its own in a normal browser.
 
 ![Mission Control at 1366x768](docs/mission-control.png)
 
+Lost connection, with the last data kept and marked stale:
+
+![Runtime view after the connection was lost](docs/runtime-disconnected.png)
+
 ## Run it
 
 Requires Node.js 20 or newer.
@@ -57,6 +61,36 @@ The input is the JSON that `nogra-intake` prints (see
   is not shown as payment for this order.
 - An unknown `status` or guard reason code is shown neutrally with its raw value.
 - Transaction IDs are plain text. No explorer links are made.
+
+## Runtime order (latest status of one order)
+
+Type an **Order ID** (1 to 64 ASCII letters, digits, `-` or `_`) and press **Open
+order**. The page asks the runtime on the same origin:
+
+```
+GET /api/orders/{order_id}/snapshot
+```
+
+A successful answer is the same JSON that `nogra-intake` prints. Before anything
+is drawn the answer is checked against the snapshot contract **and** its
+`order_id` must equal the one requested. Nothing is guessed or filled in from
+demo data.
+
+- The source line shows `Runtime: <order id>` and the time of the **last
+  successful** receive, in UTC.
+- **Refresh** asks again for the same order.
+- On a 404, a network error, an invalid body or an answer for a different order,
+  the page shows a clear message and **Retry**.
+- If a valid snapshot of the same order is already on screen, it stays, marked
+  **Stale** with the time it was received. The next successful receive replaces
+  it and removes the mark.
+- Opening a different order ID clears the previous order's data first. A late
+  answer for an earlier order, Demo sample or file never changes what is shown.
+
+**Connection status:** the runtime endpoint is a proposed contract and is not
+connected yet. Tests replace `fetch`; the real service has not been exercised from
+this page. Without a service, `npm run dev` answers `/api/...` with the page's own
+HTML, which the page reports as "not valid JSON".
 
 ## Fixtures and where they come from
 
