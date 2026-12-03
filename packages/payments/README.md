@@ -8,7 +8,7 @@ This verifies public capability discovery. The [API reference](https://blocky402
 
 ## Run the mocked endpoint
 
-Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and test-only SDK dependencies, then run the offline suite:
+Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and SDK dependencies, then run the offline suite:
 
 ```sh
 npm --prefix packages/payments ci --ignore-scripts --no-audit --no-fund && npm --prefix packages/payments test
@@ -19,6 +19,29 @@ The example calls the Fetch-style handler with an empty `POST https://worker.exa
 ```json
 {"order_id":"job-001","network":"hedera:mainnet","asset":"0.0.0","amount_atomic":"9007199254740993","recipient":"0.0.1234","status":"settled","transaction_id":"0.0.10571514@1796323950.000000001"}
 ```
+
+## Prepare a buyer payment draft offline
+
+Use `prepareBuyerPaymentDraft` from `buyer-draft.ts` with the actual HTTP 402 response. It reads the base64 x402 v2 `PAYMENT-REQUIRED` header. The caller must independently obtain the exact resource URL and order ID from its admission, the merchant recipient and facilitator fee-payer account IDs from trusted configuration, the buyer's own numeric debit account, a positive tinybar spending ceiling as a decimal string, and the intended mainnet node account IDs. Copying these expectations from the challenge would let the sender choose both sides of the comparison.
+
+```ts
+import { prepareBuyerPaymentDraft } from './buyer-draft.ts';
+
+const draft = prepareBuyerPaymentDraft(response, {
+  resourceUrl: admission.resourceUrl,
+  orderId: admission.orderId,
+  payTo: merchantAccount,
+  feePayer: facilitatorAccount,
+  maxTinybar: buyerBudget,
+  buyerAccount,
+  nodeAccountIds: trustedMainnetNodes,
+});
+const unsignedBytes = draft.transaction.toBytes();
+```
+
+The supported quote is a single `exact` native HBAR payment on `hedera:mainnet`. The amount debited is the quoted amount, up to the ceiling. The SDK generates a fresh transaction ID under the facilitator fee payer and freezes a transfer for the specified nodes. Review `draft.review` before passing the unsigned bytes to an external signer. It includes the order memo, debit and credit accounts, amount, budget, fee payer, transaction ID, duration and nodes.
+
+After an external signer returns the partially signed SDK transaction bytes, the x402 payment object is `{ ...draft.envelope, payload: { transaction: Buffer.from(signedBytes).toString('base64') } }`. The `PAYMENT-SIGNATURE` header is the base64 encoding of that object's UTF-8 JSON. Preserve that exact header for retries. Each new draft has a fresh transaction ID. The draft builder accepts no keys and performs no network I/O.
 
 ## Integration contract
 
@@ -33,6 +56,18 @@ Call `reconcilePayment(db, orderId, readMirror)` from the worker or an internal 
 The [official Mirror Node OpenAPI](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/api/v1/openapi.yml) specifies a transaction list with a Mirror-formatted `transaction_id`, `nonce`, `scheduled`, `name`, `result`, `consensus_timestamp`, `memo_base64` and native `transfers` containing `account` and signed 64-bit `amount`. Reconciliation requires a single matching successful top-level crypto transfer with the signed order memo and the quoted net recipient credit in tinybars. It reads integer values from the original JSON tokens and sums them with BigInt.
 
 A 404, malformed or ambiguous result, failed transaction, or mismatched quote keeps the attempt pending. Duplicate-submission fee records, scheduled records and child records cannot count as payment. A confirmed match persists the settled state. Subsequent reconciliation returns the saved receipt without another Mirror Node read, and a replay of the original payment returns it with HTTP 200. This path makes no facilitator call. The worker must schedule retries for pending orders. Native HBAR is the supported reconciliation asset.
+
+## Reconcile one known order
+
+From the repository root with Node.js 24+, run:
+
+```sh
+node packages/payments/reconcile-order.ts /path/to/orders.sqlite3 sample-001
+```
+
+Supply the existing shared payment database and the admission order ID. The command opens SQLite in read-write, existing-file-only mode. For a pending native HBAR attempt it makes one public mainnet Mirror Node GET for the stored transaction ID. The request has a five-second deadline, rejects redirects, and reads at most 256 KiB. A matching consensus record updates that attempt's status to settled. An outage, timeout, or inconclusive record leaves it pending for a later invocation. Already-settled and unknown orders require no lookup.
+
+Standard output is a JSON object with `order_id`, `status`, and `transaction_id` (null when unavailable). Exit 0 means settled, including an idempotent rerun. Exit 3 means pending reconciliation. Exit 4 means there is no recorded attempt for the order. Exit 2 indicates invalid arguments and exit 1 indicates a database or stored-data error. Errors go to standard error. This command neither submits transactions nor queues deliveries.
 
 ## Hosted Blocky402 binding gap
 
