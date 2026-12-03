@@ -38,3 +38,40 @@ node --test packages/identity/delegation.test.ts
 ```
 
 The fixture encodes and decodes `grantSetterRoles`, `revokeRoles`, and `setText` using the pinned ABI signatures. It models permissions in memory. It observed refusal before the grant, an allowed endpoint edit after the admin grant, refusal of a context edit and of service-led role changes, and refusal after the admin revokes the grant. It also observed that a sibling sharing the resolver would be editable for the same key, while the separate resolver refused that write. The run uses no RPC, wallet, transactions, deployed bytecode, or ENS registrations. It supplies local policy evidence only.
+
+## Read-only owner preflight
+
+From the repository root, set `ENS_RPC_URL` to an Ethereum mainnet RPC in your environment. Use the actual subname and its expected resolver proxy, plus the service's public address. The name can also come from `ENS_NAME`. The following command uses synthetic addresses and a fixture block to illustrate the syntax. Omit `--block` to inspect the latest block returned by your RPC.
+
+```sh
+npm run preflight --prefix packages/identity -- --resolver 0x1111111111111111111111111111111111111111 --service 0x2222222222222222222222222222222222222222 --state after-grant --block 291 worker.example.eth
+```
+
+An excerpt of the matching `after-grant` report from the synthetic RPC test is shown below. The full report includes the input subname, service, resolver address, and Universal Resolver deployment evidence.
+
+```json
+{
+  "status": "verified",
+  "expected_state": "after-grant",
+  "assignment": {
+    "status": "match",
+    "expected": "0x1111111111111111111111111111111111111111",
+    "actual": "0x1111111111111111111111111111111111111111"
+  },
+  "roles": {
+    "endpoint": { "expected": "0x10", "actual": "0x10", "matches": true },
+    "context": { "expected": "0x0", "actual": "0x0", "matches": true },
+    "root": { "expected": "0x0", "actual": "0x0", "matches": true }
+  }
+}
+```
+
+`before-grant` and `after-revoke` both expect zero for all three bitmaps. `after-grant` expects only `ROLE_SET_TEXT` (`0x10`) on `agent-endpoint[a2a]`, including any inherited root roles when computing the effective bitmap. A nonzero root bitmap is an excess permission in every phase. Assignment and role reads use the same verified mainnet block. This inspection is limited to the endpoint, context, and root resources. [Enhanced Access Control](https://docs.ens.domains/ensv2/enhanced-access-control/)
+
+| Result | Exit | Meaning |
+| --- | --- | --- |
+| `verified` | `0` | A direct resolver assignment and all inspected bitmaps match. |
+| `mismatch` | `1` | The assignment is missing, inherited, or points elsewhere, or a readable permission check differs. The CLI skips role reads when it cannot confirm the expected assignment. |
+| `unknown` | `2` | The RPC could not be verified, or the available reads leave the result undetermined. An unreadable or dependent `actual` bitmap and its `matches` value are `null`. Invalid arguments also exit `2` with usage feedback. |
+
+The operator must independently verify that the expected proxy serves only this subname. The preflight checks this name's assignment and the listed resolver resources. It cannot prove exclusivity or audit unrelated key-scoped grants. [Permissioned Resolver](https://docs.ens.domains/ensv2/permissioned-resolver/)
