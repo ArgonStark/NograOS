@@ -24,3 +24,7 @@ The first command reads the configured project name. The second reads a public c
 The provider checks `eth_chainId` and pins resolver discovery, proxy implementation evidence, and record reads to one block number. `evidence.universal_resolver_version` reports a match against the official Universal Resolver implementation addresses as `v1`, `v2`, or `unknown`. It identifies the Universal Resolver implementation at that block. Custom record resolvers have their own implementations. CCIP Read is disabled, so records that require an off-chain gateway fail the read. The CLI keeps the configured RPC URL out of output and never contacts the A2A endpoint.
 
 [ENS deployments](https://docs.ens.domains/learn/deployments/) · [ENSIP-26](https://docs.ens.domains/ensip/26/) · [viem](https://viem.sh/)
+
+## ENSv2 publishing permissions
+
+See the [subname delegation plan](delegation.md) for operator inputs, scoped publication rights, revocation, and the local ABI-based fixture.
