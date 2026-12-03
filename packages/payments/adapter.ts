@@ -14,7 +14,7 @@ type Quote = {
   recipient: string;
   feePayer: string;
 };
-type Requirements = {
+export type Requirements = {
   scheme: 'exact';
   network: typeof network;
   asset: string;
@@ -24,7 +24,7 @@ type Requirements = {
   extra: { feePayer: string; orderId: string };
 };
 type Verified = { transactionId: string; signedOrderId: string };
-type Facilitator = {
+export type Facilitator = {
   // Verify the exact transfer and signature against requirements, and read
   // signedOrderId from the transaction memo and its canonical Hedera ID.
   verify(payment: JsonObject, requirements: Requirements): Promise<Verified | null>;

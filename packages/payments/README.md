@@ -8,10 +8,10 @@ This verifies public capability discovery. The [API reference](https://blocky402
 
 ## Run the mocked endpoint
 
-Use Node.js 24 or newer with native TypeScript stripping and SQLite. No dependencies or network access are required. From the repository root, run:
+Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf dependency and run the offline suite:
 
 ```sh
-node packages/payments/adapter.test.ts
+npm --prefix packages/payments ci --ignore-scripts --no-audit --no-fund && npm --prefix packages/payments test
 ```
 
 The example calls the Fetch-style handler with an empty `POST https://worker.example/jobs/job-001`. Expect HTTP 402 with a base64 `PAYMENT-REQUIRED` header and a JSON x402 v2 challenge. The mock echoes the challenge's resource and accepted terms in `PAYMENT-SIGNATURE` with a simulated signed order memo. Expected paid response:
@@ -40,4 +40,8 @@ The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses th
 
 Before calling settle, a production verifier must obtain the canonical transaction ID and the order memo from the signed body of those same transaction bytes, and establish that the payer signature covers both. If the serialization carries multiple transaction bodies, verify that every eligible body binds the same memo and canonical ID. The client must set the order memo before signing. An echoed `accepted.extra.orderId` is unsigned. Waiting for the hosted settlement response to learn the ID would leave an unanswered submission without a durable ID to reconcile.
 
-A hosted verify response on its own therefore returns HTTP 402 with no settlement claim or settlement call. Production still needs either signature-covered local Hedera decoding combined with hosted verification of the **same bytes** against the server quote, or a facilitator with an explicit authenticated pre-settlement attestation for both fields. The fixture uses placeholder transaction bytes and does not send anything to the hosted API. If a hosted client is integrated, load its API key from the process environment.
+A hosted verify response on its own returns HTTP 402 with no settlement claim or settlement call. Use `createSignedBodyVerifier(resolveKey, verifyHosted)` as the endpoint's `verify` callback. The resolver must return the independently trusted current public account key for the debited account on mainnet, or null if unavailable or unsupported. The hosted callback receives the serialized v2 JSON request. It must POST that body unchanged to `/verify` and return the parsed response. Load any API key from the process environment. The local adapter fixture injects the hosted response and sends no signed bytes over the network.
+
+The binding accepts the [Hiero SDK's TransactionList format](https://github.com/hiero-ledger/hiero-sdk-js/blob/main/src/transaction/Transaction.js) with canonical `SignedTransaction` entries for distinct nodes. Every body must match apart from its node account. Each body contains one exact native HBAR debit from one numeric buyer account and one matching credit to the quoted numeric recipient. The transaction ID account is the configured facilitator fee payer. Each body must carry a full Ed25519 public key and signature matching the trusted buyer key. Hosted verification must also report the same buyer account. The endpoint stores the locally proven ID before issuing its settlement call.
+
+Unsupported inputs include legacy wire envelopes, noncanonical or ambiguous variants, ECDSA, threshold or key lists, contract keys, partial key prefixes, multiple signers or debit accounts, aliases, allowances, scheduled or batch operations, HTS transfers and transfer executors. Hosted transport/credentials and production account-key resolution are left to integration. The fixtures generate disposable local keys and exercise hosted verification and settlement through mocks only.
