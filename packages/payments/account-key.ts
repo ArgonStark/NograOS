@@ -7,7 +7,8 @@ import type { AccountKeyResolver } from './signed-body.ts';
 const maxAccountComponent = 9_223_372_036_854_775_807n;
 const maxResponseBytes = 256 * 1024;
 
-function isCanonicalAccountId(id: string) {
+export function isCanonicalAccountId(id: unknown): id is string {
+  if (typeof id !== 'string') return false;
   const match = /^(0|[1-9]\d{0,18})\.(0|[1-9]\d{0,18})\.([1-9]\d{0,18})$/.exec(id);
   return match?.[0] === id && match.slice(1).every(part => BigInt(part) <= maxAccountComponent);
 }
