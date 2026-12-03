@@ -26,6 +26,7 @@ cargo build --manifest-path "$src/Cargo.toml" --locked --release --package nogra
 mirror=https://deb.debian.org/debian/
 security=https://deb.debian.org/debian-security/
 lb config --ignore-system-defaults --distribution trixie --architectures amd64 \
+    --debootstrap-options "--include=ca-certificates" \
     --parent-mirror-bootstrap "$mirror" --mirror-bootstrap "$mirror" \
     --parent-mirror-chroot "$mirror" --mirror-chroot "$mirror" \
     --parent-mirror-binary "$mirror" --mirror-binary "$mirror" \
