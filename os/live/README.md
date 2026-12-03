@@ -15,4 +15,12 @@ Boot the live entry. In the serial terminal, check the sample order ID, the quot
 
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
 
-For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample order, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. This smoke test uses QEMU's default PC firmware; physical UEFI boot is a separate check.
+For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample order, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
+
+    os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
+
+## First verified live image
+
+A 1,831,075,840-byte Debian 13 amd64 image booted under both QEMU PC BIOS and OVMF UEFI with two vCPUs, 3 GiB of RAM, no attached disk and no network device. The guest ran kernel `6.12.118+deb13-amd64`. Both serial logs reported `NOGRA_DEMO_QUOTE_READY` for the local order `sample-001` with a quote of 4,200 tinybar. The [UEFI desktop capture](xfce-uefi.png) shows the XFCE live session.
+
+The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518dec73299`. The build started from `635dbaf` and resumed from cached stages after correcting the HTTPS mirror and bootstrap CA configuration. The checksum identifies that specific artifact. Physical UEFI boot and disk installation remain separate milestones.
