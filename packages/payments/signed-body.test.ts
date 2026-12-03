@@ -6,6 +6,7 @@ import { proto } from '@hiero-ledger/proto';
 import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hiero-ledger/sdk';
 import Long from 'long';
 import { createPaymentEndpoint } from './adapter.ts';
+import { createMainnetAccountKeyResolver } from './account-key.ts';
 import { createSignedBodyVerifier } from './signed-body.ts';
 
 const buyer = generateKeyPairSync('ed25519');
@@ -222,6 +223,40 @@ test('accepts a native HBAR transaction built, signed and serialized offline by 
     }]);
     assert.deepEqual(calls.settle, [{ transaction }]);
     assert.deepEqual(calls.resolved, [buyerAccount]);
+  } finally {
+    db.close();
+  }
+});
+
+test('a Mirror Node key and valid local signature cannot replace hosted payer verification', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    let mirrorReads = 0;
+    let hostedCalls = 0;
+    let settleCalls = 0;
+    const resolver = createMainnetAccountKeyResolver(async () => {
+      mirrorReads++;
+      return Response.json({
+        account: buyerAccount, deleted: false,
+        key: { _type: 'ED25519', key: Buffer.from(buyer.publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('hex') },
+      });
+    });
+    const handle = createPaymentEndpoint(quote, {
+      verify: createSignedBodyVerifier(resolver, async () => {
+        hostedCalls++;
+        return { isValid: false, payer: buyerAccount };
+      }),
+      async settle() {
+        settleCalls++;
+        return { success: true, network: 'hedera:mainnet', transaction: transactionId };
+      },
+    }, db);
+    const payment = await makePayment(handle, encodeTransactions(signedTransaction()));
+    const response = await handle(request(payment));
+    assert.equal(response.status, 402);
+    assert.equal(response.headers.has('PAYMENT-RESPONSE'), false);
+    assert.deepEqual({ mirrorReads, hostedCalls, settleCalls }, { mirrorReads: 1, hostedCalls: 1, settleCalls: 0 });
+    assert.equal(db.prepare('SELECT count(*) AS count FROM payment_attempts').get()?.count, 0);
   } finally {
     db.close();
   }

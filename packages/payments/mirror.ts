@@ -1,6 +1,6 @@
 export type MirrorNodeReader = (request: Request) => Promise<Response>;
 
-const mainnetMirror = 'https://mainnet-public.mirrornode.hedera.com';
+export const mainnetMirror = 'https://mainnet-public.mirrornode.hedera.com';
 const entityId = '(?:0|[1-9]\\d*)';
 
 function object(value: unknown): value is Record<string, unknown> {
