@@ -1,0 +1,15 @@
+# Evidence extraction orders, version 1
+
+A buyer supplies a question and a batch of public texts. For each document the worker returns an answer and a verbatim excerpt that supports it. If the document cannot answer the question, both fields are null. The worker must return exactly one row per input ID, in input order. The worker treats document text as data. It requires no network access to source material.
+
+## Request
+
+See [an example request](examples/order.json) and [the expected result for that request](examples/result.json). The order ID is the idempotency key. IDs use 1–64 ASCII letters, digits, hyphens or underscores. Document IDs must be unique within the order. The question must contain visible text and fit in 512 UTF-8 bytes. Supply 1–16 nonblank documents, each at most 8,192 bytes and at most 32,768 bytes in total. The request network is `hedera:mainnet` and the asset is native HBAR (`0.0.0`). Amounts are canonical, unsigned, base-10 strings in tinybar. The buyer's ceiling is positive and fits a signed 64-bit integer. The delivery window is 1–86,400 seconds from first submission.
+
+## Initial admission policy
+
+The local CLI estimates a single available worker's processing time as 2 seconds plus one second per started 512 bytes of document and question text. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The quote adds a 20% margin on cost, rounded up. These constants are for local integration and require measurement before opening live orders.
+
+Reject an over-budget quote or an estimate exceeding the delivery window. Otherwise record an approval for quoting. This step precedes capacity reservation, payment and execution. Record the decision, reason, estimated duration, estimated cost, quoted amount and absolute deadline in SQLite. An identical request returns its first recorded decision even after restart. A changed request using the same order ID returns a conflict. Replaying a historic decision never extends the original deadline.
+
+The mission snapshot exposes `order_id`, `mission_id`, `status`, `guard`, `steps`, `worker` and `receipt`. Approval yields `quoted`; a policy denial yields `rejected`. Worker and receipt are null until their respective stages. Every amount reported here is an estimate or a quote. Real receipts will come from the payment adapter.
