@@ -40,7 +40,7 @@ def main():
     out = args.output.resolve()
     out.mkdir()
     serial = out / "serial.log"
-    marker = b"NOGRA_DEMO_QUOTE_READY"
+    markers = (b"NOGRA_DEMO_QUOTE_READY", b"NOGRA_MISSION_CONTROL_READY")
     with tempfile.TemporaryDirectory() as tmp, (out / "qemu.log").open("wb") as log:
         qmp = Path(tmp) / "monitor.sock"
         firmware = []
@@ -52,7 +52,7 @@ def main():
             firmware = ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code_path}",
                         "-drive", f"if=pflash,unit=1,format=raw,file={variables}"]
         vm = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "accel=kvm:tcg", "-m", "3072",
+            "qemu-system-x86_64", "-machine", "accel=kvm:tcg", "-m", "4096", "-vga", "virtio",
             *firmware, "-smp", "2", "-boot", "order=d", "-cdrom", str(iso), "-nic", "none",
             "-no-reboot", "-display", "none", "-serial", f"file:{serial}",
             "-qmp", f"unix:{qmp},server=on,wait=off",
@@ -64,7 +64,7 @@ def main():
                 if vm.poll() is not None:
                     raise RuntimeError(f"VM exited early; see {out / 'qemu.log'}")
                 console = serial.read_bytes() if serial.exists() else b""
-                if marker in console:
+                if all(marker in console for marker in markers):
                     break
                 # Both boot menus wait for Enter. OVMF logs its handoff to the
                 # bootloader; the BIOS stays silent until Linux starts.
@@ -76,10 +76,10 @@ def main():
                     next_menu_key = time.monotonic() + 8
                 time.sleep(2)
             else:
-                raise TimeoutError(f"Guest did not report the sample quote; see {serial}")
+                raise TimeoutError(f"Guest did not report both the quote and Mission Control readiness; see {serial}")
             time.sleep(25)
             qmp_command(qmp, {"execute": "screendump", "arguments": {"filename": str(out / "display.ppm")}})
-            print(f"Guest ran the sample order. Inspect {serial} and {out / 'display.ppm'}.")
+            print(f"Guest ran the sample order and served its snapshot. Inspect {serial} and {out / 'display.ppm'}.")
         finally:
             vm.terminate()
             try:
