@@ -98,3 +98,25 @@ h1 { font-size: 32px; line-height: 1.2; }
 .error h2 { color: var(--bad); font-size: 20px; }
 .errors { display: grid; gap: 4px; list-style: disc; padding-inline-start: 20px; }
 .error .btn { justify-self: start; }
+
+.side { display: grid; gap: 24px; }
+.runtime-form { display: grid; gap: 8px; }
+.runtime-form label { font-weight: 600; }
+.runtime-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.runtime-row input {
+  font: inherit; min-height: 44px; min-width: 0; padding: 8px 12px; color: var(--ink);
+  background: var(--card); border: 1px solid #857868; border-radius: 10px;
+}
+.runtime-row input[aria-invalid="true"] { border-color: var(--bad); }
+.field-error { color: var(--bad); font-size: 14px; font-weight: 600; }
+.btn-quiet { background: var(--card); color: var(--ink); border: 1px solid #857868; }
+.btn-quiet:hover { background: var(--neutral-bg); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.runtime { display: grid; gap: 16px; min-width: 0; }
+.runtime-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.runtime-title { font-weight: 700; }
+.runtime-bar .btn { margin-inline-start: auto; }
+.source-runtime { color: var(--good); }
+.source-stale { color: var(--bad); }
+.stale-tag { margin-inline: 8px; padding: 0 8px; border-radius: 99px; background: var(--bad-bg); color: var(--bad); }
+.source-time { display: block; font-weight: 500; color: var(--muted); }
