@@ -1,0 +1,34 @@
+{
+  "query": "evidence extraction",
+  "request_url": "https://hol.org/registry/api/v1/search?q=evidence+extraction&limit=2&includeAggregations=false",
+  "broker_total": 2,
+  "broker_returned": 2,
+  "returned": 2,
+  "shortlist": [
+    {
+      "uaid": "uaid:aid:fixture-extractor;registry=fixture;proto=a2a",
+      "name": "Fixture document extractor",
+      "registry": "fixture",
+      "capabilities": ["document-extraction"],
+      "protocols": ["a2a"],
+      "endpoints": [{ "kind": "primary", "url": "https://worker.example.com/a2a" }],
+      "payment": {
+        "price_usdc": { "status": "advertised", "value": 0 },
+        "network": { "status": "advertised", "value": "base" },
+        "asset": { "status": "advertised", "value": "USDC" }
+      }
+    },
+    {
+      "uaid": "uaid:aid:fixture-index;registry=fixture",
+      "name": "Hedera evidence extraction directory",
+      "registry": "fixture",
+      "capabilities": ["search"],
+      "protocols": [],
+      "endpoints": [],
+      "payment": {
+        "price_usdc": { "status": "missing", "value": null },
+        "network": { "status": "missing", "value": null }
+      }
+    }
+  ]
+}

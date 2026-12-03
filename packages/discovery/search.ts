@@ -16,7 +16,7 @@ export class DiscoveryError extends Error {
   }
 }
 
-function object(value: unknown): Record<string, unknown> | undefined {
+export function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
 }
@@ -37,7 +37,7 @@ function labels(value: unknown) {
   return [...result];
 }
 
-function advertisedEndpoint(value: unknown) {
+export function advertisedEndpoint(value: unknown) {
   const endpoint = boundedText(value, 2048);
   if (!endpoint || /[\s\\]/u.test(endpoint) || !/^(?:https?|wss?|grpcs?):\/\/[^/]/i.test(endpoint)) return null;
   const url = URL.canParse(endpoint) ? new URL(endpoint) : null;

@@ -5,6 +5,7 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "search": "node cli.ts",
-    "test": "node --test search.test.ts"
+    "assess": "node assess-cli.ts",
+    "test": "node --test search.test.ts assessment.test.ts"
   }
 }
