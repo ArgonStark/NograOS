@@ -134,9 +134,12 @@ def handler_for(path, credential):
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            if data:
-                self.wfile.write(data)
+            try:
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+            except (ConnectionError, TimeoutError):
+                self.close_connection = True
 
         def do_POST(self):
             auth = self.headers.get_all("Authorization", [])
@@ -153,7 +156,10 @@ def handler_for(path, credential):
                 return self.reply(415)
             try:
                 size = int(lengths[0])
-                raw = self.rfile.read(size)
+                try:
+                    raw = self.rfile.read(size)
+                except OSError:
+                    return  # The connection closed before a complete request arrived.
                 if len(raw) != size:
                     return  # Incomplete or timed-out request.
                 body = json.loads(raw.decode("utf-8"))
