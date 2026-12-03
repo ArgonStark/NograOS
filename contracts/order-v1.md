@@ -30,3 +30,15 @@ On a Linux worker with a local model server, explicitly enqueue an approved orde
 The dispatcher stores each validated document before starting the next. If it stops, rerun the work command before the original deadline. A completed document is reused and an interrupted document can run again. A host-local lock allows one active dispatcher per database. Re-enqueueing an existing job reports its state. Missed deadlines expire when dispatch runs. The final document, ordered result and delivery state commit together.
 
 Refresh the runtime order in Mission Control and select **Open delivered result**, or read `GET /api/orders/sample-001/result`. The result URL returns 404 until delivery commits. The snapshot reports time spent on successfully checkpointed inference calls as `completed_inference_ms`. The admission quote remains replayable. Delivery alone creates no payment receipt or revenue entry.
+
+## Dispatch an order with a confirmed payment
+
+For an approved order, configure the payment adapter with the stored admission price and the merchant's HBAR account. Intake, payments and dispatch must share the same trusted SQLite database. After settlement or reconciliation, the operator can queue the order with:
+
+    python3 runtime/delivery.py orders.sqlite3 enqueue-settled ORDER_ID --recipient MERCHANT_ACCOUNT
+
+The dispatcher checks the persisted x402 terms and settled attempt against the order, recipient, network, asset and tinybar amount. It commits the receipt and queue entry together. Replaying a paid enqueue returns its current state. Demo jobs retain their original unpaid status. An expired admission cannot start a new delivery; a payment that arrives too late requires operator reconciliation. The local snapshot includes the linked receipt once queued.
+
+Run the offline integration suite with Node 24, Python 3.9+ and Cargo after fetching the locked Rust dependencies:
+
+    python3 -m unittest discover -s runtime

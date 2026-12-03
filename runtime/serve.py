@@ -74,6 +74,12 @@ def handler_for(database, web_root=None):
                         row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id = ?",
                                          (route[1],)).fetchone()
                         delivery = read_delivery(db, route[1]) if row else None
+                        paid = None
+                        if delivery and route[2] == "snapshot" and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paid_deliveries'"
+                        ).fetchone():
+                            paid = db.execute("SELECT receipt_json FROM paid_deliveries WHERE order_id=?",
+                                              (route[1],)).fetchone()
                     finally:
                         db.close()
                     if row is not None:
@@ -86,6 +92,8 @@ def handler_for(database, web_root=None):
                                 return
                             self.reply(200, delivery[5].encode("utf-8"))
                         else:
+                            if paid:
+                                snapshot["receipt"] = json.loads(paid[0])
                             self.reply(200, json.dumps(add_delivery(snapshot, delivery)).encode("utf-8"))
                         return
                 except (sqlite3.Error, ValueError, TypeError):
