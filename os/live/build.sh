@@ -23,7 +23,15 @@ cd -- "$1"
 work=$(pwd)
 cargo build --manifest-path "$src/Cargo.toml" --locked --release --package nogra-intake --target-dir "$work/rust-target"
 
+mirror=https://deb.debian.org/debian/
+security=https://deb.debian.org/debian-security/
 lb config --ignore-system-defaults --distribution trixie --architectures amd64 \
+    --parent-mirror-bootstrap "$mirror" --mirror-bootstrap "$mirror" \
+    --parent-mirror-chroot "$mirror" --mirror-chroot "$mirror" \
+    --parent-mirror-binary "$mirror" --mirror-binary "$mirror" \
+    --parent-mirror-chroot-security "$security" --mirror-chroot-security "$security" \
+    --parent-mirror-binary-security "$security" --mirror-binary-security "$security" \
+    --parent-mirror-debian-installer "$mirror" --mirror-debian-installer "$mirror" \
     --binary-image iso-hybrid --bootloaders "syslinux grub-efi" \
     --archive-areas "main non-free-firmware" --iso-application NograOS \
     --iso-volume NOGRAOS_LIVE --iso-publisher "NograOS team" \
