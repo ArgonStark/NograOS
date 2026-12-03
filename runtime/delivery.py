@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
     state TEXT NOT NULL, queued_s INTEGER NOT NULL, started_s INTEGER,
     ended_s INTEGER, last_attempt_ns INTEGER, worker TEXT, result_json TEXT
 );
+CREATE TABLE IF NOT EXISTS paid_deliveries (
+    order_id TEXT PRIMARY KEY REFERENCES deliveries(order_id),
+    transaction_id TEXT UNIQUE NOT NULL, receipt_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS delivery_rows (
     order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
     row_json TEXT NOT NULL, inference_ms INTEGER NOT NULL,
@@ -29,22 +33,57 @@ CREATE TABLE IF NOT EXISTS delivery_rows (
 """
 
 
-def enqueue(db, order_id):
+def settled_receipt(db, order_id, quote, recipient):
+    if not re.fullmatch(r"0\.0\.[1-9][0-9]*", recipient):
+        raise ValueError("expected a configured numeric HBAR recipient")
+    row = db.execute("""
+        SELECT p.quote,a.transaction_id,a.status FROM payment_orders p
+        JOIN payment_attempts a USING (order_id) WHERE order_id=?
+    """, (order_id,)).fetchone()
+    if not row or row[2] != "settled":
+        raise ValueError("confirmed payment required")
+    challenge = json.loads(row[0])
+    terms = challenge["accepts"]
+    if len(terms) != 1:
+        raise ValueError("ambiguous payment terms")
+    term = terms[0]
+    if (challenge["x402Version"] != 2 or term["scheme"] != "exact"
+            or term["extra"]["orderId"] != order_id or term["payTo"] != recipient
+            or term["network"] != quote["network"] or term["network"] != "hedera:mainnet"
+            or term["asset"] != quote["asset"] or term["asset"] != "0.0.0"
+            or term["amount"] != quote["amount_atomic"]):
+        raise ValueError("settlement does not match admission")
+    return {"order_id": order_id, "network": term["network"], "asset": term["asset"],
+            "amount_atomic": term["amount"], "recipient": recipient, "status": row[2],
+            "transaction_id": row[1]}
+
+
+def enqueue(db, order_id, recipient=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
         if row is None:
             raise ValueError("unknown admission")
         existing = db.execute("SELECT state FROM deliveries WHERE order_id=?", (order_id,)).fetchone()
-        if existing:
-            return existing[0]
         snapshot = json.loads(row[0])
         if snapshot["status"] != "quoted" or snapshot["guard"]["decision"] != "approved":
             raise ValueError("admission was declined")
+        receipt = None
+        if recipient is not None:
+            receipt = settled_receipt(db, order_id, snapshot["quote"], recipient)
+        if existing:
+            prior = db.execute("SELECT receipt_json FROM paid_deliveries WHERE order_id=?",
+                               (order_id,)).fetchone()
+            if (json.loads(prior[0]) if prior else None) != receipt:
+                raise ValueError("order already queued with different payment terms")
+            return existing[0]
         now = int(time.time())
         if now >= snapshot["quote"]["deadline_unix_s"]:
             raise ValueError("delivery deadline elapsed")
         db.execute("INSERT INTO deliveries(order_id,state,queued_s) VALUES (?,'queued',?)", (order_id, now))
+        if receipt is not None:
+            db.execute("INSERT INTO paid_deliveries VALUES (?,?,?)",
+                       (order_id, receipt["transaction_id"], json.dumps(receipt)))
     return "queued"
 
 
@@ -130,6 +169,9 @@ def main():
     parser.add_argument("database", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("enqueue").add_argument("order_id")
+    paid = sub.add_parser("enqueue-settled")
+    paid.add_argument("order_id")
+    paid.add_argument("--recipient", required=True, help="configured merchant account")
     run = sub.add_parser("work")
     run.add_argument("--model", required=True)
     run.add_argument("--port", type=int, default=8080)
@@ -138,8 +180,8 @@ def main():
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=rw", uri=True)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
-        if args.action == "enqueue":
-            result = {"order_id": args.order_id, "status": enqueue(db, args.order_id)}
+        if args.action in {"enqueue", "enqueue-settled"}:
+            result = {"order_id": args.order_id, "status": enqueue(db, args.order_id, getattr(args, "recipient", None))}
         else:
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args.worker):
                 raise ValueError("invalid worker label")
