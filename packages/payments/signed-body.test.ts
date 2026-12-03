@@ -174,6 +174,10 @@ test('fails closed on unsupported trusted key types and on a hosted payer mismat
     [unsupportedKey, { isValid: true, payer: buyerAccount }],
     [buyer.publicKey, { isValid: true, payer: quote.feePayer }],
     [buyer.publicKey, { isValid: false, payer: buyerAccount }],
+    [buyer.publicKey, { isValid: 'false', payer: buyerAccount }],
+    [buyer.publicKey, { isValid: 'true', payer: buyerAccount }],
+    [buyer.publicKey, { isValid: 1, payer: buyerAccount }],
+    [buyer.publicKey, { payer: buyerAccount }],
   ] as const) {
     const db = new DatabaseSync(':memory:');
     try {

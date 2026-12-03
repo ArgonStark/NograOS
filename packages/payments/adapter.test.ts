@@ -290,3 +290,25 @@ test('hosted verify-only response cannot establish the signed order or pre-settl
     db.close();
   }
 });
+
+test('only literal settlement success can issue a confirmed receipt', async () => {
+  for (const flag of ['false', 1, undefined, false, 'true', null]) {
+    const db = new DatabaseSync(':memory:');
+    try {
+      // Model JSON from an untyped transport. Undefined omits the flag.
+      const { handle, calls } = setup(db, async () => new Response(JSON.stringify({
+        ...success, success: flag,
+      })).json());
+      const payment = await makePayment(handle);
+      for (let replay = 0; replay < 2; replay++) {
+        const response = await handle(request(payment));
+        assert.equal(response.status, 202, String(flag));
+        assert.equal(response.headers.has('PAYMENT-RESPONSE'), false, String(flag));
+        assert.equal((await response.json()).status, 'pending_reconciliation', String(flag));
+      }
+      assert.equal(calls.settle, 1, String(flag));
+    } finally {
+      db.close();
+    }
+  }
+});

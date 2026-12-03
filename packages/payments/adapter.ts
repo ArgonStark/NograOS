@@ -158,7 +158,7 @@ export function createPaymentEndpoint(
         facilitator.settle(payment, requirements),
         sleep(settlementTimeoutMs, undefined, { signal: timer.signal }),
       ]);
-      if (result?.success && result.network === network && result.transaction === verified.transactionId) {
+      if (result?.success === true && result.network === network && result.transaction === verified.transactionId) {
         settle.run(quote.orderId);
       }
     } catch {
