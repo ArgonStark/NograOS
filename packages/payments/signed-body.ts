@@ -91,7 +91,7 @@ export function createSignedBodyVerifier(
     // and prevent the adapter's later settle from seeing swapped wire bytes.
     Object.freeze(payload);
     Object.freeze(payment);
-    const jsonBody = JSON.stringify({ paymentPayload: payment, paymentRequirements: requirements });
+    const jsonBody = JSON.stringify({ x402Version: 2, paymentPayload: payment, paymentRequirements: requirements });
     let candidates: NonNullable<ReturnType<typeof inspectTransaction>>[];
     try {
       const bytes = Buffer.from(payload.transaction, 'base64');

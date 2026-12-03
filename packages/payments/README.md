@@ -24,7 +24,7 @@ The example calls the Fetch-style handler with an empty `POST https://worker.exa
 
 Create a server-side quote once per order and keep its terms stable. The example uses HBAR (`0.0.0`) and expresses its price in tinybars as a decimal string. The client must sign a Hedera transaction with the stable order ID in its memo. The injected verifier must validate the signed transfer against the server requirements, read the memo from the signed transaction, and provide its canonical Hedera transaction ID. An echoed `accepted.extra.orderId` alone is insufficient. See the [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) for wire and transfer validation rules.
 
-Share one persistent SQLite database across endpoint workers. The order and canonical transaction ID are recorded before settle is called. Clients should replay the original header verbatim. Pending attempts return HTTP 202 and the normalized receipt. The example includes no hosted facilitator client.
+Share one persistent SQLite database across endpoint workers. The order and canonical transaction ID are recorded before settle is called. Clients should replay the original header verbatim. Pending attempts return HTTP 202 and the normalized receipt.
 
 ## Reconcile a pending native HBAR payment
 
@@ -36,7 +36,7 @@ A 404, malformed or ambiguous result, failed transaction, or mismatched quote ke
 
 ## Hosted Blocky402 binding gap
 
-The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.
+The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{x402Version: 2, paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.
 
 Before calling settle, a production verifier must obtain the canonical transaction ID and the order memo from the signed body of those same transaction bytes, and establish that the payer signature covers both. If the serialization carries multiple transaction bodies, verify that every eligible body binds the same memo and canonical ID. The client must set the order memo before signing. An echoed `accepted.extra.orderId` is unsigned. Waiting for the hosted settlement response to learn the ID would leave an unanswered submission without a durable ID to reconcile.
 
@@ -44,7 +44,7 @@ A hosted verify response on its own returns HTTP 402 with no settlement claim or
 
 The binding accepts the [Hiero SDK's TransactionList format](https://github.com/hiero-ledger/hiero-sdk-js/blob/main/src/transaction/Transaction.js) with canonical `SignedTransaction` entries for distinct nodes. Every body must match apart from its node account. Each body contains one exact native HBAR debit from one numeric buyer account and one matching credit to the quoted numeric recipient. The transaction ID account is the configured facilitator fee payer. Each body must carry a full Ed25519 public key and signature matching the trusted buyer key. Hosted verification must also report the same buyer account. The endpoint stores the locally proven ID before issuing its settlement call.
 
-Unsupported inputs include legacy wire envelopes, noncanonical or ambiguous variants, ECDSA, threshold or key lists, contract keys, partial key prefixes, multiple signers or debit accounts, aliases, allowances, scheduled or batch operations, HTS transfers and transfer executors. Hosted transport/credentials and production account-key resolution are left to integration. The fixtures generate disposable local keys and exercise hosted verification and settlement through mocks only.
+Unsupported inputs include legacy wire envelopes, noncanonical or ambiguous variants, ECDSA, threshold or key lists, contract keys, partial key prefixes, multiple signers or debit accounts, aliases, allowances, scheduled or batch operations, HTS transfers and transfer executors. Hosted access and mainnet operation require lead-side validation. The fixtures generate disposable local keys and exercise hosted verification and settlement through mocks only.
 
 The interoperability test uses the public Hiero SDK builder, freeze, sign and serialize APIs with a disposable Ed25519 key. It sends the resulting native HBAR envelope through the normal adapter endpoint and asserts that the injected hosted verifier and mock settlement see the original bytes. Settlement confirmation requires the literal JSON boolean `true`; malformed flags leave an existing attempt pending for reconciliation.
 
@@ -55,3 +55,21 @@ Pass `createMainnetAccountKeyResolver(fetchAccount)` from `account-key.ts` as th
 Missing, deleted, mismatched, ambiguous or malformed records return null. Aliases, ECDSA, `ProtobufEncoded` keys, composite keys, transport errors, timeouts, redirects, and non-200 responses also fail closed. The provider requests no-store and makes a fresh lookup for each verification. HTTPS protects the query in transit. Mirror Node remains an indexed view that can lag account deletion or key rotation, and this endpoint supplies no consensus proof or freshness bound for the key. Account creation, expiry, and balance timestamps do not establish when the account key was last verified.
 
 Treat the key lookup as preflight evidence for checking the signed body. The upstream facilitator's `/verify` must authenticate the buyer against its current on-ledger key for the same transaction bytes, report that buyer, and return literal `isValid: true`. The adapter requires separate settlement confirmation before issuing a settled receipt. The offline integration test demonstrates that a valid local signature and a matching Mirror Node key cannot create a payment claim when the hosted verifier rejects the buyer.
+
+## Opt in to hosted Blocky402
+
+The worker must explicitly construct the transport. Configure the worker's secret environment with `BLOCKY402_API_KEY` and use the following wiring with its server quote and persistent SQLite database. Importing the package or setting the variable alone makes no request.
+
+```ts
+import { createPaymentEndpoint } from './adapter.ts';
+import { createMainnetAccountKeyResolver } from './account-key.ts';
+import { createBlocky402Facilitator } from './blocky402.ts';
+
+const resolveBuyerKey = createMainnetAccountKeyResolver(fetch);
+const facilitator = createBlocky402Facilitator(resolveBuyerKey, fetch);
+const handlePayment = createPaymentEndpoint(quote, facilitator, db);
+```
+
+The two fixed HTTPS endpoints are `https://api.blocky402.com/verify` and `https://api.blocky402.com/settle`. Both accept a JSON POST with the top-level version, payment payload, and server requirements. The transport sends the credential in `X-Api-Key`. Verification requires a literal `isValid: true` and the inferred buyer in `payer`. The facilitator must authenticate the signature against the buyer's current on-ledger key. Settlement reuses the saved verification body byte for byte and confirms only literal `success: true` with the expected `network` and canonical `transaction`. [Blocky402 API reference](https://blocky402.com/docs/api-reference/)
+
+Requests reject redirects. Each POST has a five-second default deadline covering headers and body and a 64 KiB response limit. Use a single-attempt fetch implementation. An uncertain settlement returns HTTP 202 with the stored transaction ID. Route that order to `reconcilePayment` with the same database. Retries reuse the durable attempt after restart.

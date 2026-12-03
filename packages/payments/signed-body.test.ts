@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createBlocky402Facilitator } from './blocky402.ts';
 import { proto } from '@hiero-ledger/proto';
 import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hiero-ledger/sdk';
 import Long from 'long';
@@ -114,7 +118,7 @@ test('disposable buyer signs every node-specific body and exact bytes reach host
     const differentEncoding = await makePayment(handle, encodeTransactions(signedTransaction({ node: 5 })));
     assert.equal((await handle(request(differentEncoding))).status, 402);
     assert.deepEqual(calls.hosted.map(body => JSON.parse(body)), [{
-      paymentPayload: payment, paymentRequirements: payment.accepted,
+      x402Version: 2, paymentPayload: payment, paymentRequirements: payment.accepted,
     }]);
     assert.deepEqual(calls.settle, [{ transaction }]);
     assert.deepEqual(calls.resolved, [buyerAccount]);
@@ -219,7 +223,7 @@ test('accepts a native HBAR transaction built, signed and serialized offline by 
       recipient: quote.recipient, status: 'settled', transaction_id: transactionId,
     });
     assert.deepEqual(calls.hosted.map(body => JSON.parse(body)), [{
-      paymentPayload: payment, paymentRequirements: payment.accepted,
+      x402Version: 2, paymentPayload: payment, paymentRequirements: payment.accepted,
     }]);
     assert.deepEqual(calls.settle, [{ transaction }]);
     assert.deepEqual(calls.resolved, [buyerAccount]);
@@ -259,5 +263,120 @@ test('a Mirror Node key and valid local signature cannot replace hosted payer ve
     assert.equal(db.prepare('SELECT count(*) AS count FROM payment_attempts').get()?.count, 0);
   } finally {
     db.close();
+  }
+});
+
+function syntheticEnvironment(t: TestContext) {
+  const original = process.env;
+  process.env = { BLOCKY402_API_KEY: 'b402_' + randomBytes(32).toString('hex') };
+  t.after(() => { process.env = original; });
+}
+
+const resolveBuyer = async (id: string) => id === buyerAccount ? buyer.publicKey : null;
+const hostedApproval = () => Response.json({ isValid: true, payer: buyerAccount });
+
+test('Blocky402 opt-in requires the named environment credential', t => {
+  syntheticEnvironment(t);
+  const offline = async () => { throw new Error('unexpected network request'); };
+  for (const invalid of ['', 'invalid']) {
+    process.env.BLOCKY402_API_KEY = invalid;
+    assert.throws(() => createBlocky402Facilitator(resolveBuyer, offline), /BLOCKY402_API_KEY/);
+  }
+  delete process.env.BLOCKY402_API_KEY;
+  assert.throws(() => createBlocky402Facilitator(resolveBuyer, offline), /BLOCKY402_API_KEY/);
+});
+
+test('hosted verify and settle receive identical signed bytes in a v2 POST envelope', async t => {
+  syntheticEnvironment(t);
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const bodies: string[] = [];
+  const urls: string[] = [];
+  // Assert outside the mock so transport error handling cannot swallow test failures.
+  const options: unknown[] = [];
+  const client = createBlocky402Facilitator(resolveBuyer, async req => {
+    urls.push(req.url);
+    bodies.push(await req.text());
+    options.push([req.method, req.redirect, req.credentials, req.headers.get('Content-Type'),
+      req.headers.get('X-Api-Key') === process.env.BLOCKY402_API_KEY]);
+    return urls.length === 1 ? hostedApproval() :
+      Response.json({ success: true, network: 'hedera:mainnet', transaction: transactionId, payer: buyerAccount });
+  });
+  const handle = createPaymentEndpoint(quote, client, db);
+  const payment = await makePayment(handle, encodeTransactions(signedTransaction(), signedTransaction({ node: 4 })));
+  const response = await handle(request(payment));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).transaction_id, transactionId);
+  assert.equal((await handle(request(payment))).status, 200);
+  assert.deepEqual(urls, ['https://api.blocky402.com/verify', 'https://api.blocky402.com/settle']);
+  assert.deepEqual(options, Array(2).fill(['POST', 'error', 'omit', 'application/json', true]));
+  assert.equal(bodies[0], bodies[1]);
+  assert.deepEqual(JSON.parse(bodies[0]), { x402Version: 2, paymentPayload: payment, paymentRequirements: payment.accepted });
+});
+
+test('malformed verify, mismatched payer, redirect, and timeout create no payment attempt', async t => {
+  syntheticEnvironment(t);
+  for (const [reply, expected] of [
+    [async () => Response.json({ isValid: 'true', payer: buyerAccount }), 402],
+    [async () => Response.json({ isValid: true, payer: quote.feePayer }), 402],
+    [async () => new Response('{'), 503],
+    [async () => Response.redirect('https://example.invalid'), 503],
+    [async () => new Promise<Response>(() => {}), 503],
+  ] as const) {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const urls: string[] = [];
+      const client = createBlocky402Facilitator(resolveBuyer, async req => { urls.push(req.url); return reply(); }, 40);
+      const handle = createPaymentEndpoint(quote, client, db);
+      const payment = await makePayment(handle, encodeTransactions(signedTransaction()));
+      assert.equal((await handle(request(payment))).status, expected);
+      assert.deepEqual(urls, ['https://api.blocky402.com/verify']);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM payment_attempts').get()?.n, 0);
+    } finally { db.close(); }
+  }
+});
+
+test('uncertain hosted settlement stays pending through restart with exactly one settle POST', async t => {
+  syntheticEnvironment(t);
+  const folder = mkdtempSync(join(tmpdir(), 'blocky402-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const cases = {
+    http: async () => Response.json({}, { status: 429 }),
+    redirect: async () => Response.redirect('https://example.invalid'),
+    connection: async () => { throw new Error('connection lost'); },
+    malformed: async () => new Response('{', { headers: { 'content-type': 'application/json' } }),
+    duplicate: async () => new Response('{"success":false,"success":true,"network":"hedera:mainnet","transaction":"' + transactionId + '"}', { headers: { 'content-type': 'application/json' } }),
+    flag: async () => Response.json({ success: 'true', network: 'hedera:mainnet', transaction: transactionId }),
+    network: async () => Response.json({ success: true, network: 'hedera:testnet', transaction: transactionId }),
+    id: async () => Response.json({ success: true, network: 'hedera:mainnet', transaction: transactionId + '0' }),
+    headersTimeout: async () => new Promise<Response>(() => {}),
+    bodyTimeout: async (req: Request) => new Response(new ReadableStream({
+      start(controller) { req.signal.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true }); },
+    }), { headers: { 'content-type': 'application/json' } }),
+  };
+  for (const [name, reply] of Object.entries(cases)) {
+    const urls: string[] = [];
+    const send = async (req: Request) => {
+      urls.push(req.url);
+      return req.url.endsWith('/verify') ? hostedApproval() : reply(req);
+    };
+    const file = join(folder, name + '.sqlite');
+    let db = new DatabaseSync(file);
+    try {
+      const endpoint = () => createPaymentEndpoint(quote, createBlocky402Facilitator(resolveBuyer, send, 40), db);
+      const handle = endpoint();
+      const payment = await makePayment(handle, encodeTransactions(signedTransaction()));
+      const result = await handle(request(payment));
+      assert.equal(result.status, 202, name);
+      const receipt = await result.json();
+      assert.equal(receipt.status, 'pending_reconciliation', name);
+      assert.equal(receipt.transaction_id, transactionId, name);
+      db.close();
+      db = new DatabaseSync(file);
+      const replay = await endpoint()(request(payment));
+      assert.equal(replay.status, 202, name);
+      assert.deepEqual(await replay.json(), receipt, name);
+      assert.deepEqual(urls, ['https://api.blocky402.com/verify', 'https://api.blocky402.com/settle'], name);
+    } finally { db.close(); }
   }
 });
