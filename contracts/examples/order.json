@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "order_id": "sample-001",
+  "network": "hedera:mainnet",
+  "asset": "0.0.0",
+  "max_amount_atomic": "10000",
+  "delivery_window_secs": 60,
+  "question": "When does the library open?",
+  "documents": [
+    {"id": "notice", "text": "The library opens at 09:00 on weekdays."},
+    {"id": "poster", "text": "The reading room has twelve desks."}
+  ]
+}

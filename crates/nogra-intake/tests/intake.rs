@@ -1,0 +1,155 @@
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nogra-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn set_request(&self, order: &Value) {
+        fs::write(self.0.join("order.json"), order.to_string()).unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn run(folder: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nogra-intake"))
+        .arg(folder.join("db.sqlite3"))
+        .arg(folder.join("order.json"))
+        .output()
+        .unwrap()
+}
+
+fn read(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn example() -> Value {
+    serde_json::from_str(include_str!("../../../contracts/examples/order.json")).unwrap()
+}
+
+#[test]
+fn quote_survives_restart_and_a_conflicting_replay() {
+    let dir = Fixture::new();
+    let mut order = example();
+    dir.set_request(&order);
+    let first = read(run(&dir.0));
+    assert_eq!(first["quote"]["amount_atomic"], "4200");
+    assert_eq!(first["status"], "quoted");
+    assert_eq!(first["receipt"], Value::Null);
+    order["question"] = json!("Another question?");
+    dir.set_request(&order);
+    assert!(String::from_utf8_lossy(&run(&dir.0).stderr).contains("order_id conflict"));
+    dir.set_request(&example());
+    assert_eq!(read(run(&dir.0)), first);
+}
+
+#[test]
+fn low_budget_and_short_deadline_are_recorded_denials() {
+    let dir = Fixture::new();
+    for (field, value, reason) in [
+        ("max_amount_atomic", json!("4199"), "over_budget"),
+        ("delivery_window_secs", json!(2), "deadline_too_short"),
+    ] {
+        let mut order = example();
+        order["order_id"] = json!(reason);
+        order[field] = value;
+        dir.set_request(&order);
+        let snapshot = read(run(&dir.0));
+        assert_eq!(snapshot["guard"]["reason"], reason);
+        assert_eq!(snapshot["status"], "rejected");
+        assert_eq!(read(run(&dir.0)), snapshot);
+    }
+}
+
+#[test]
+fn malformed_requests_leave_order_id_available() {
+    let dir = Fixture::new();
+    for (field, invalid) in [
+        ("max_amount_atomic", json!("01")),
+        ("max_amount_atomic", json!("9223372036854775808")),
+        ("network", json!("hedera:testnet")),
+        (
+            "documents",
+            json!([{"id":"a","text":"one"},{"id":"a","text":"two"}]),
+        ),
+        ("documents", json!([{"id":"a","text":"é".repeat(4097)}])),
+    ] {
+        let mut order = example();
+        order[field] = invalid;
+        dir.set_request(&order);
+        assert!(!run(&dir.0).status.success());
+    }
+    dir.set_request(&example());
+    assert_eq!(read(run(&dir.0))["status"], "quoted");
+}
+
+#[test]
+fn concurrent_retries_create_one_record() {
+    let dir = Fixture::new();
+    dir.set_request(&example());
+    let start = Arc::new(Barrier::new(6));
+    let handles: Vec<_> = (0..6)
+        .map(|_| {
+            let folder = dir.0.clone();
+            let start = start.clone();
+            thread::spawn(move || {
+                start.wait();
+                read(run(&folder))
+            })
+        })
+        .collect();
+    let snapshots: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert!(snapshots.iter().all(|value| value == &snapshots[0]));
+    let db = rusqlite::Connection::open(dir.0.join("db.sqlite3")).unwrap();
+    let count: u32 = db
+        .query_row("SELECT count(*) FROM admissions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn byte_pricing_and_exact_budget_boundary() {
+    let dir = Fixture::new();
+    for (chars, ceiling, seconds, expected_status) in [
+        (255_usize, "4200", 3, "quoted"),
+        (256, "4200", 4, "rejected"),
+        (256, "5400", 4, "quoted"),
+    ] {
+        let mut order = example();
+        order["order_id"] = json!(format!("boundary-{chars}-{ceiling}"));
+        order["question"] = json!("Q?");
+        order["documents"] = json!([{"id":"a","text":"é".repeat(chars)}]);
+        order["max_amount_atomic"] = json!(ceiling);
+        order["delivery_window_secs"] = json!(seconds);
+        dir.set_request(&order);
+        let snapshot = read(run(&dir.0));
+        assert_eq!(snapshot["quote"]["estimated_seconds"], seconds);
+        assert_eq!(snapshot["status"], expected_status);
+    }
+}
