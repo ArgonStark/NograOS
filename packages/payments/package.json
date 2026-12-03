@@ -1,1 +1,1 @@
-{"name":"@nograos/payments","private":true,"type":"module","scripts":{"test":"node --test --test-isolation=none *.test.ts"},"dependencies":{"@hiero-ledger/proto":"2.32.1"},"devDependencies":{"long":"5.3.2"}}
+{"name":"@nograos/payments","private":true,"type":"module","scripts":{"test":"node --test --test-isolation=none *.test.ts"},"dependencies":{"@hiero-ledger/proto":"2.32.1"},"devDependencies":{"@hiero-ledger/sdk":"2.91.0","long":"5.3.2"}}

@@ -8,7 +8,7 @@ This verifies public capability discovery. The [API reference](https://blocky402
 
 ## Run the mocked endpoint
 
-Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf dependency and run the offline suite:
+Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and test-only SDK dependencies, then run the offline suite:
 
 ```sh
 npm --prefix packages/payments ci --ignore-scripts --no-audit --no-fund && npm --prefix packages/payments test
@@ -45,3 +45,5 @@ A hosted verify response on its own returns HTTP 402 with no settlement claim or
 The binding accepts the [Hiero SDK's TransactionList format](https://github.com/hiero-ledger/hiero-sdk-js/blob/main/src/transaction/Transaction.js) with canonical `SignedTransaction` entries for distinct nodes. Every body must match apart from its node account. Each body contains one exact native HBAR debit from one numeric buyer account and one matching credit to the quoted numeric recipient. The transaction ID account is the configured facilitator fee payer. Each body must carry a full Ed25519 public key and signature matching the trusted buyer key. Hosted verification must also report the same buyer account. The endpoint stores the locally proven ID before issuing its settlement call.
 
 Unsupported inputs include legacy wire envelopes, noncanonical or ambiguous variants, ECDSA, threshold or key lists, contract keys, partial key prefixes, multiple signers or debit accounts, aliases, allowances, scheduled or batch operations, HTS transfers and transfer executors. Hosted transport/credentials and production account-key resolution are left to integration. The fixtures generate disposable local keys and exercise hosted verification and settlement through mocks only.
+
+The interoperability test uses the public Hiero SDK builder, freeze, sign and serialize APIs with a disposable Ed25519 key. It sends the resulting native HBAR envelope through the normal adapter endpoint and asserts that the injected hosted verifier and mock settlement see the original bytes. Settlement confirmation requires the literal JSON boolean `true`; malformed flags leave an existing attempt pending for reconciliation.

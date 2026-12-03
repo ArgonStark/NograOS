@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { proto } from '@hiero-ledger/proto';
+import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hiero-ledger/sdk';
 import Long from 'long';
 import { createPaymentEndpoint } from './adapter.ts';
 import { createSignedBodyVerifier } from './signed-body.ts';
@@ -187,5 +188,41 @@ test('fails closed on unsupported trusted key types and on a hosted payer mismat
     } finally {
       db.close();
     }
+  }
+});
+
+test('accepts a native HBAR transaction built, signed and serialized offline by the Hiero SDK', async () => {
+  const disposable = PrivateKey.generateED25519();
+  const trustedKey = createPublicKey({
+    format: 'jwk',
+    key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(disposable.publicKey.toBytesRaw()).toString('base64url') },
+  });
+  const signed = await new TransferTransaction()
+    .setTransactionId(TransactionId.fromString(transactionId))
+    .setNodeAccountIds([AccountId.fromString('0.0.3'), AccountId.fromString('0.0.4')])
+    .setTransactionValidDuration(120)
+    .setTransactionMemo(quote.orderId)
+    .addHbarTransfer(buyerAccount, Hbar.fromTinybars(Long.fromString('-' + quote.amountAtomic)))
+    .addHbarTransfer(quote.recipient, Hbar.fromTinybars(Long.fromString(quote.amountAtomic)))
+    .freeze()
+    .sign(disposable);
+  const transaction = Buffer.from(signed.toBytes()).toString('base64');
+  const db = new DatabaseSync(':memory:');
+  try {
+    const { handle, calls } = setup(db, trustedKey);
+    const payment = await makePayment(handle, transaction);
+    const response = await handle(request(payment));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      order_id: quote.orderId, network: 'hedera:mainnet', asset: quote.asset, amount_atomic: quote.amountAtomic,
+      recipient: quote.recipient, status: 'settled', transaction_id: transactionId,
+    });
+    assert.deepEqual(calls.hosted.map(body => JSON.parse(body)), [{
+      paymentPayload: payment, paymentRequirements: payment.accepted,
+    }]);
+    assert.deepEqual(calls.settle, [{ transaction }]);
+    assert.deepEqual(calls.resolved, [buyerAccount]);
+  } finally {
+    db.close();
   }
 });
