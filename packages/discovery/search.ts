@@ -57,6 +57,7 @@ function shortlistHit(value: unknown) {
   const payments = object(object(hit.metadata)?.payments);
   const x402 = object(object(payments?.protocols)?.x402);
   const price = x402?.priceUsdc;
+  const asset = boundedText(x402?.paymentToken, 100);
   return {
     uaid,
     name: boundedText(hit.name, 240) ?? boundedText(object(hit.profile)?.display_name, 240),
@@ -70,6 +71,7 @@ function shortlistHit(value: unknown) {
     payment: {
       price_usdc: advertised(typeof price === 'number' && Number.isFinite(price) && price >= 0 ? price : null),
       network: advertised(boundedText(x402?.paymentNetwork, 100)),
+      ...(asset === null ? {} : { asset: advertised(asset) }),
     },
   };
 }
