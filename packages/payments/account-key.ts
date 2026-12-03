@@ -1,6 +1,5 @@
 import { createPublicKey } from 'node:crypto';
-import { parseTree } from 'jsonc-parser';
-import type { Node, ParseError } from 'jsonc-parser';
+import { fields, readJsonFields } from './json-response.ts';
 import { mainnetMirror } from './mirror.ts';
 import type { MirrorNodeReader } from './mirror.ts';
 import type { AccountKeyResolver } from './signed-body.ts';
@@ -13,45 +12,8 @@ function isCanonicalAccountId(id: string) {
   return match?.[0] === id && match.slice(1).every(part => BigInt(part) <= maxAccountComponent);
 }
 
-function fields(node?: Node) {
-  if (node?.type !== 'object') return null;
-  const result = new Map<string, Node>();
-  for (const property of node.children ?? []) {
-    const [name, value] = property.children ?? [];
-    if (!name || !value || result.has(name.value)) return null;
-    result.set(name.value, value);
-  }
-  return result;
-}
-
 async function parseAccount(response: Response, accountId: string) {
-  if (response.status !== 200 || response.redirected || !response.body ||
-      !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) return null;
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let size = 0;
-  let json = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxResponseBytes) {
-        void reader.cancel().catch(() => {});
-        return null;
-      }
-      json += decoder.decode(value, { stream: true });
-    }
-    json += decoder.decode();
-  } finally {
-    reader.releaseLock();
-  }
-
-  const errors: ParseError[] = [];
-  const root = parseTree(json, errors, { disallowComments: true });
-  if (errors.length) return null;
-  const account = fields(root);
+  const account = await readJsonFields(response, maxResponseBytes);
   if (!account || account.get('account')?.value !== accountId ||
       account.get('deleted')?.value !== false) return null;
 
