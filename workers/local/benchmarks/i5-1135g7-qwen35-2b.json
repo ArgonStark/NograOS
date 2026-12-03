@@ -1,0 +1,24 @@
+{
+  "fixture": "library-hours-v1",
+  "model_alias": "nogra-local",
+  "estimated_seconds": 3,
+  "execution_seconds": 3.326,
+  "worker_exit_code": 0,
+  "fixture_passed": true,
+  "result": {
+    "order_id": "sample-001",
+    "rows": [
+      {
+        "id": "notice",
+        "answer": "The library opens at 09:00 on weekdays.",
+        "evidence": "The library opens at 09:00 on weekdays."
+      },
+      {
+        "id": "poster",
+        "answer": null,
+        "evidence": null
+      }
+    ]
+  },
+  "peak_rss_kib": 2008720
+}
