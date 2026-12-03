@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { createPaymentEndpoint } from './adapter.ts';
+import { createPaymentEndpoint, reconcilePayment } from './adapter.ts';
 
 const quote = {
   orderId: 'job-001', resourceUrl: 'https://worker.example/jobs/job-001',
@@ -131,6 +131,11 @@ test('timeout, concurrent duplicate and restarted retry share one settlement att
       const retry = await reopened.handle(request(payment));
       assert.equal(retry.status, 202);
       assert.deepEqual(await retry.json(), pending);
+      const recovered = await reconcilePayment(reopenedDb, quote.orderId, async () => mirrorResponse());
+      assert.deepEqual(recovered, { ...pending, status: 'settled' });
+      const released = await reopened.handle(request(payment));
+      assert.equal(released.status, 200);
+      assert.deepEqual(await released.json(), recovered);
       assert.equal(first.calls.settle, 1);
       assert.equal(second.calls.settle + reopened.calls.settle, 0);
     } finally {
@@ -140,5 +145,113 @@ test('timeout, concurrent duplicate and restarted retry share one settlement att
     if (firstDb.isOpen) firstDb.close();
     secondDb.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+const mirrorId = '0.0.10571514-1796323950-000000001';
+const parentRecord = {
+  transaction_id: mirrorId, nonce: 0, scheduled: false, name: 'CRYPTOTRANSFER',
+  result: 'SUCCESS', consensus_timestamp: '1796323951.000000001',
+  memo_base64: Buffer.from(quote.orderId).toString('base64'),
+  token_transfers: [], nft_transfers: [],
+};
+
+function mirrorRecord(fields = {}, account = quote.recipient, amount = quote.amountAtomic) {
+  // Interpolate the integer token so the fixture never uses a JS Number.
+  return `${JSON.stringify({ ...parentRecord, ...fields }).slice(0, -1)},"transfers":[
+    {"account":"${account}","amount":${amount}},
+    {"account":"${account}","amount":-7},
+    {"account":"${account}","amount":7}
+  ]}`;
+}
+
+function mirrorResponse(...rows: string[]) {
+  return new Response(`{"transactions":[${(rows.length ? rows : [mirrorRecord()]).join(',')}]}`);
+}
+
+async function makePending(db: DatabaseSync) {
+  const mock = setup(db, async () => { throw new Error('facilitator response lost'); });
+  const result = await mock.handle(request(await makePayment(mock.handle)));
+  assert.equal(result.status, 202);
+  return mock;
+}
+
+test('reconciliation leaves a wrong recipient, exact amount, memo or transaction pending', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const { calls } = await makePending(db);
+    for (const row of [
+      mirrorRecord({}, '0.0.4321'),
+      mirrorRecord({}, quote.recipient, '9007199254740992'),
+      mirrorRecord({}, quote.recipient, '"9007199254740993"'),
+      mirrorRecord({ memo_base64: Buffer.from('other-order').toString('base64') }),
+      mirrorRecord({ transaction_id: '0.0.10571514-1796323950-000000002' }),
+      mirrorRecord({ result: 'INSUFFICIENT_PAYER_BALANCE' }),
+    ]) {
+      const result = await reconcilePayment(db, quote.orderId, async () => mirrorResponse(row));
+      assert.equal(result?.status, 'pending_reconciliation');
+    }
+    assert.equal(calls.settle, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('404 index lag stays pending and successful reconciliation persists across reopen', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'payments-mirror-'));
+  const file = join(folder, 'orders.sqlite');
+  const db = new DatabaseSync(file);
+  try {
+    await makePending(db);
+    let observed: Request | undefined;
+    const lag = await reconcilePayment(db, quote.orderId, async request => {
+      observed = request;
+      return new Response(null, { status: 404 });
+    });
+    assert.equal(observed?.method, 'GET');
+    assert.equal(observed?.url, `https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/${mirrorId}?nonce=0&scheduled=false`);
+    assert.equal(lag?.status, 'pending_reconciliation');
+    let reads = 0;
+    const settled = await reconcilePayment(db, quote.orderId, async () => {
+      reads++;
+      return mirrorResponse();
+    });
+    assert.equal(settled?.status, 'settled');
+    db.close();
+    const reopened = new DatabaseSync(file);
+    try {
+      assert.deepEqual(await reconcilePayment(reopened, quote.orderId, async () => {
+        reads++;
+        return new Response(null, { status: 500 });
+      }), settled);
+      assert.equal(reads, 1);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    if (db.isOpen) db.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('duplicate submissions are ignored and ambiguous parent records remain pending', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    await makePending(db);
+    const duplicate = mirrorRecord({ result: 'DUPLICATE_TRANSACTION' });
+    const child = mirrorRecord({ nonce: 1 });
+    const scheduled = mirrorRecord({ scheduled: true });
+    const valid = mirrorRecord();
+    const ambiguous = await reconcilePayment(db, quote.orderId, async () =>
+      mirrorResponse(valid, valid, duplicate));
+    assert.equal(ambiguous?.status, 'pending_reconciliation');
+    const withoutParent = await reconcilePayment(db, quote.orderId, async () =>
+      mirrorResponse(duplicate, child, scheduled));
+    assert.equal(withoutParent?.status, 'pending_reconciliation');
+    const withParent = await reconcilePayment(db, quote.orderId, async () =>
+      mirrorResponse(duplicate, child, valid, scheduled));
+    assert.equal(withParent?.status, 'settled');
+  } finally {
+    db.close();
   }
 });

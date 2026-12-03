@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { confirmsNativeHbarPayment, mirrorTransactionId } from './mirror.ts';
+import type { MirrorNodeReader } from './mirror.ts';
 
 const network = 'hedera:mainnet';
 type JsonObject = Record<string, unknown>;
@@ -86,13 +88,6 @@ export function createPaymentEndpoint(
   const claim = db.prepare("INSERT OR IGNORE INTO payment_attempts VALUES (?, ?, ?, 'pending_reconciliation')");
   const settle = db.prepare("UPDATE payment_attempts SET status = 'settled' WHERE order_id = ?");
 
-  function receipt(attempt: Attempt) {
-    return {
-      order_id: quote.orderId, network, asset: quote.asset, amount_atomic: quote.amountAtomic,
-      recipient: quote.recipient, status: attempt.status, transaction_id: attempt.transaction_id,
-    };
-  }
-
   return async function handle(request: Request): Promise<Response> {
     if (request.method !== 'POST' || request.url !== resource.url) {
       return Response.json({ error: 'unknown payment endpoint' }, { status: 404 });
@@ -127,7 +122,7 @@ export function createPaymentEndpoint(
     const respond = (attempt: Attempt) => {
       if (attempt.fingerprint !== fingerprint) return required();
       const settled = attempt.status === 'settled';
-      return Response.json(receipt(attempt), {
+      return Response.json(receipt(quote.orderId, requirements, attempt), {
         status: settled ? 200 : 202,
         headers: settled ? { 'PAYMENT-RESPONSE': encode({
           success: true, network, transaction: attempt.transaction_id,
@@ -143,7 +138,9 @@ export function createPaymentEndpoint(
     } catch {
       return Response.json({ error: 'verification unavailable' }, { status: 503 });
     }
-    if (!verified || verified.signedOrderId !== quote.orderId || !verified.transactionId) return required();
+    if (!verified || verified.signedOrderId !== quote.orderId ||
+        !mirrorTransactionId(verified.transactionId) ||
+        !verified.transactionId.startsWith(quote.feePayer + '@')) return required();
 
     // Claim before any network side effect. A crash or uncertain outcome leaves a
     // durable pending row. Every worker must use the same SQLite database.
@@ -169,4 +166,35 @@ export function createPaymentEndpoint(
     }
     return respond(find.get(quote.orderId) as Attempt);
   };
+}
+
+function receipt(orderId: string, requirements: Requirements, attempt: Attempt) {
+  return {
+    order_id: orderId, network, asset: requirements.asset, amount_atomic: requirements.amount,
+    recipient: requirements.payTo, status: attempt.status, transaction_id: attempt.transaction_id,
+  };
+}
+
+// Internal reconciliation entry point. The caller supplies only the order ID;
+// payment terms and transaction identity are loaded from the durable claim.
+export async function reconcilePayment(db: DatabaseSync, orderId: string, read: MirrorNodeReader) {
+  const row = db.prepare(`
+    SELECT orders.quote, attempts.fingerprint, attempts.transaction_id, attempts.status
+    FROM payment_orders AS orders JOIN payment_attempts AS attempts USING (order_id)
+    WHERE orders.order_id = ?
+  `).get(orderId) as (Attempt & { quote: string }) | undefined;
+  if (!row) return null;
+  const { accepts: [requirements] } = JSON.parse(row.quote) as { accepts: [Requirements] };
+
+  if (row.status === 'pending_reconciliation' &&
+      requirements.network === network && requirements.asset === '0.0.0' &&
+      await confirmsNativeHbarPayment(read, row.transaction_id, orderId, requirements.payTo, requirements.amount)) {
+    db.prepare(`
+      UPDATE payment_attempts SET status = 'settled'
+      WHERE order_id = ? AND transaction_id = ? AND status = 'pending_reconciliation'
+    `).run(orderId, row.transaction_id);
+  }
+  // Another worker may have finished while the Mirror Node read was in flight.
+  const current = db.prepare('SELECT * FROM payment_attempts WHERE order_id = ?').get(orderId) as Attempt;
+  return receipt(orderId, requirements, current);
 }
