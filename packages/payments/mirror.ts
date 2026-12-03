@@ -1,3 +1,5 @@
+import { readBoundedText } from './json-response.ts';
+
 export type MirrorNodeReader = (request: Request) => Promise<Response>;
 
 export const mainnetMirror = 'https://mainnet-public.mirrornode.hedera.com';
@@ -30,10 +32,13 @@ export async function confirmsNativeHbarPayment(
     const response = await read(new Request(url, {
       method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5_000),
     }));
-    if (response.status !== 200) return false;
+    if (response.status !== 200 || response.redirected || !response.body ||
+        (response.url && response.url !== url)) return false;
+    const text = await readBoundedText(response.body, 256 * 1024);
+    if (text === null) return false;
     // OpenAPI amounts are JSON int64. Use the original token before a JS
     // number can round it. Strings and non-integer JSON numbers stay invalid.
-    body = JSON.parse(await response.text(), (key, value, context?: { source?: string }) => {
+    body = JSON.parse(text, (key, value, context?: { source?: string }) => {
       const source = context?.source ?? '';
       if (key !== 'amount' || typeof value !== 'number' || !/^-?\d{1,19}$/.test(source)) {
         return value;

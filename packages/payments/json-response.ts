@@ -12,11 +12,8 @@ export function fields(node?: Node) {
   return result;
 }
 
-export async function readJsonFields(response: Response, maxResponseBytes: number) {
-  if (response.status !== 200 || response.redirected || !response.body ||
-      !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) return null;
-
-  const reader = response.body.getReader();
+export async function readBoundedText(body: ReadableStream<Uint8Array>, maxResponseBytes: number) {
+  const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let size = 0;
   let json = '';
@@ -35,7 +32,15 @@ export async function readJsonFields(response: Response, maxResponseBytes: numbe
   } finally {
     reader.releaseLock();
   }
+  return json;
+}
 
+export async function readJsonFields(response: Response, maxResponseBytes: number) {
+  if (response.status !== 200 || response.redirected || !response.body ||
+      !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) return null;
+
+  const json = await readBoundedText(response.body, maxResponseBytes);
+  if (json === null) return null;
   const errors: ParseError[] = [];
   const root = parseTree(json, errors, { disallowComments: true });
   if (errors.length) return null;
