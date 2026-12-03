@@ -122,3 +122,51 @@ The command opens an existing SQLite file read-only and prints a JSON report fro
 Unlinked settlements with an approved admission at or beyond its deadline appear in `expired_admission`. Missing or unreadable admission data goes in `unknown_admission`. Other unlinked settlements appear in `settled_unlinked` with their admission state. Expiry is evaluated at `as_of_unix_s`, the audit time. The database does not record when the attempt settled.
 
 Each row contains only the order ID, transaction ID, admission state and `amount_atomic`. Amounts come from the stored native HBAR payment quote and use decimal tinybar strings. An unavailable amount or invalid identifier is null. `missing_tables` identifies legacy or partially initialized databases so operators can interpret empty categories. The command exits with status 1 for an unreadable or nonexistent path or an incompatible schema. It performs no payment, refund or dispatch action.
+
+## Report independent sales and realized profit
+
+Run from the repository root with Python 3.9+:
+
+```sh
+python3 -B packages/payments/realized-revenue.py /path/to/orders.sqlite3 --evidence /path/to/sales-evidence.json
+```
+
+The operator report opens the existing shared SQLite database read-only and evaluates one snapshot. It checks the admitted order, completed result rows in document order, settled attempt, paid delivery link, x402 quote and receipt. Each included order and transaction appears once. Gross revenue is the matched native HBAR amount collected, expressed as a decimal tinybar string. Quoted and queued work, pending attempts and inconsistent records contribute nothing. A missing database or required table produces an error.
+
+Supply a local JSON manifest with one record per order ID and canonical transaction ID. An example with illustrative references follows.
+
+```json
+{
+  "version": 1,
+  "sales": [{
+    "order_id": "sample-001",
+    "transaction_id": "0.0.93@100.000000001",
+    "classification": "independent",
+    "classification_ref": "customer-review/sample-001",
+    "costs": {
+      "complete": true,
+      "coverage_ref": "expense-review/sample-001",
+      "items": [
+        {"id": "sample-001-energy", "amount_atomic": "800", "ref": "meter-ledger/entry-17"}
+      ]
+    },
+    "refunds": {
+      "complete": true,
+      "coverage_ref": "refund-register/sample-001",
+      "items": []
+    }
+  }]
+}
+```
+
+Use `independent`, `fixture`, `internal`, `test`, or `unknown`. Only the `independent` group represents realized external sales. Omit the manifest to see all matched orders as unknown. An absent classification or classification reference also yields unknown. Classification and expense coverage are operator attestations. Provide reviewable reference labels that can safely appear in the report. The CLI echoes the manifest path and the references and never opens those references.
+
+For each cost or refund, record a stable, globally unique allocation ID, its actual nonnegative tinybar amount, and a supporting reference. Split shared costs into separately documented allocations. Set `complete` only after reviewing the corresponding ledger for that sale. A complete category requires a coverage reference and an explicit item list. A reviewed empty list or a recorded zero can establish zero expense. Omitted or partial categories retain incomplete status. Repeated identical evidence records and items contribute once. Conflicting records and reused allocation IDs across orders or categories fail the report.
+
+Per order and classification, net revenue is gross less refunds. Net profit further subtracts actual costs and may be negative. Missing refund coverage makes net revenue and profit null. Missing cost coverage makes profit null. A classification total is null if any included order lacks coverage for that figure. A group with zero matched sales has zero totals. No admission cost estimate enters these calculations. Counts of invalid joined rows and unused evidence records expose discrepancies for review.
+
+Run the offline CLI fixtures with:
+
+```sh
+python3 -B packages/payments/test_realized_revenue.py -v
+```
