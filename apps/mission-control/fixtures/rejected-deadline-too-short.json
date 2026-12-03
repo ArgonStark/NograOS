@@ -1,0 +1,25 @@
+{
+  "order_id": "sample-003",
+  "mission_id": "mission-sample-003",
+  "status": "rejected",
+  "guard": {
+    "decision": "denied",
+    "reason": "deadline_too_short"
+  },
+  "steps": [
+    {
+      "status": "rejected",
+      "at_unix_s": 1796323375
+    }
+  ],
+  "worker": null,
+  "receipt": null,
+  "quote": {
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "estimated_cost_atomic": "3500",
+    "estimated_seconds": 3,
+    "deadline_unix_s": 1796323377
+  }
+}

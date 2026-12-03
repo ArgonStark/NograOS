@@ -1,0 +1,33 @@
+{
+  "order_id": "demo-mismatch",
+  "mission_id": "mission-demo-mismatch",
+  "status": "quoted",
+  "guard": {
+    "decision": "approved",
+    "reason": "within_budget_and_deadline"
+  },
+  "steps": [
+    {
+      "status": "quoted",
+      "at_unix_s": 1796324575
+    }
+  ],
+  "worker": null,
+  "receipt": {
+    "order_id": "other-order",
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "recipient": "0.0.1000001",
+    "status": "settled",
+    "transaction_id": "0.0.1000004@1796324550.000000000"
+  },
+  "quote": {
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "estimated_cost_atomic": "3500",
+    "estimated_seconds": 3,
+    "deadline_unix_s": 1796324635
+  }
+}

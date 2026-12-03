@@ -1,0 +1,29 @@
+{
+  "order_id": "demo-awaiting",
+  "mission_id": "mission-demo-awaiting",
+  "status": "awaiting_approval",
+  "guard": {
+    "decision": "pending",
+    "reason": "awaiting_spending_approval"
+  },
+  "steps": [
+    {
+      "status": "quoted",
+      "at_unix_s": 1796323675
+    },
+    {
+      "status": "awaiting_approval",
+      "at_unix_s": 1796323679
+    }
+  ],
+  "worker": "acer",
+  "receipt": null,
+  "quote": {
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "estimated_cost_atomic": "3500",
+    "estimated_seconds": 3,
+    "deadline_unix_s": 1796323735
+  }
+}
