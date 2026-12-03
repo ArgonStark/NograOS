@@ -15,7 +15,17 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
   );
 }
 
-export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; source: Source }) {
+interface MissionViewProps {
+  snapshot: Snapshot;
+  source: Source;
+  /** Given only for a delivered order read from the runtime. Opens its result. */
+  onOpenResult?: () => void;
+  openingResult?: boolean;
+  /** Rendered right after the delivery card, e.g. the delivered result. */
+  afterDelivery?: React.ReactNode;
+}
+
+export function MissionView({ snapshot: s, source, onOpenResult, openingResult = false, afterDelivery }: MissionViewProps) {
   const delivery = deliveryOf(s);
   const payment = paymentOf(s);
   const plain = reasonText(s.guard.reason);
@@ -109,11 +119,15 @@ export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; sourc
             <span className="muted life-note">{delivery.note}</span>
           </li>
         </ol>
-        {delivery.delivered && source.kind === "runtime" && (
-          <a href={`/api/orders/${encodeURIComponent(s.order_id)}/result`}>Open delivered result</a>
+        {delivery.delivered && source.kind === "runtime" && onOpenResult && (
+          <button type="button" className="btn btn-quiet open-result" onClick={onOpenResult} disabled={openingResult}>
+            Open delivered result
+          </button>
         )}
         <p className="muted">Worker: {s.worker ?? "Unassigned"}</p>
       </section>
+
+      {afterDelivery}
 
       <section className="card" aria-labelledby="receipt-h">
         <h3 id="receipt-h">Payment receipt</h3>
