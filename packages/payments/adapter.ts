@@ -132,13 +132,15 @@ export function createPaymentEndpoint(
     const existing = find.get(quote.orderId) as Attempt | undefined;
     if (existing) return respond(existing);
 
-    let verified: Verified | null;
+    let verified: unknown;
     try {
       verified = await facilitator.verify(payment, requirements);
     } catch {
       return Response.json({ error: 'verification unavailable' }, { status: 503 });
     }
-    if (!verified || verified.signedOrderId !== quote.orderId ||
+    // Hosted x402 /verify can return isValid without proving either field.
+    if (!object(verified) || verified.signedOrderId !== quote.orderId ||
+        typeof verified.transactionId !== 'string' ||
         !mirrorTransactionId(verified.transactionId) ||
         !verified.transactionId.startsWith(quote.feePayer + '@')) return required();
 

@@ -255,3 +255,38 @@ test('duplicate submissions are ignored and ambiguous parent records remain pend
     db.close();
   }
 });
+
+test('hosted verify-only response cannot establish the signed order or pre-settlement ID', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    let calls = 0;
+    let validResponse = '{"isValid":true,"payer":"0.0.7326075"}';
+    const handle = createPaymentEndpoint(quote, {
+      async verify(payment, requirements) {
+        calls++;
+        assert.deepEqual(payment.payload, { transaction: 'AA==' });
+        assert.equal(requirements.extra.orderId, quote.orderId);
+        return new Response(validResponse).json();
+      },
+      async settle() {
+        assert.fail('an incomplete verification response must never reach settle');
+      },
+    }, db);
+    const payment = { ...await makePayment(handle), payload: { transaction: 'AA==' } };
+    for (const response of [
+      '{"isValid":true,"payer":"0.0.7326075"}',
+      JSON.stringify({ isValid: true, payer: '0.0.7326075', transactionId: transaction }),
+      JSON.stringify({ isValid: true, payer: '0.0.7326075', signedOrderId: quote.orderId }),
+      JSON.stringify({ signedOrderId: quote.orderId, transactionId: 123 }),
+    ]) {
+      validResponse = response;
+      assert.equal((await handle(request(payment))).status, 402);
+    }
+    assert.equal(calls, 4);
+    assert.equal(await reconcilePayment(db, quote.orderId, async () => {
+      assert.fail('incomplete verification must not create a claim');
+    }), null);
+  } finally {
+    db.close();
+  }
+});
