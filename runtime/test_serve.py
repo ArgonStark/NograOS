@@ -1,3 +1,4 @@
+from contextlib import closing
 import http.client
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ class SnapshotHTTPTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.db = Path(work.name) / "orders.db"
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE admissions(order_id TEXT, request_json TEXT, snapshot_json TEXT)")
             db.execute("INSERT INTO admissions VALUES (?,?,?)", ("demo", "private-input", '{"order_id":"demo"}'))
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self.db))
@@ -43,7 +44,7 @@ class SnapshotHTTPTests(unittest.TestCase):
         self.assertFalse(self.db.exists())
 
     def test_inconsistent_row_is_unavailable(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE admissions SET snapshot_json = ?", ('{"order_id":"other"}',))
         self.assertEqual(self.get("/api/orders/demo/snapshot")[0], 503)
 

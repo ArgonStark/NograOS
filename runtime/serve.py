@@ -10,7 +10,29 @@ import sqlite3
 from urllib.parse import urlsplit
 
 
-ROUTE = re.compile(r"/api/orders/([a-zA-Z0-9_-]{1,64})/snapshot")
+ROUTE = re.compile(r"/api/orders/([a-zA-Z0-9_-]{1,64})/(snapshot|result)")
+
+
+def read_delivery(db, order_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").fetchone():
+        return None
+    return db.execute("""
+        SELECT state,queued_s,started_s,ended_s,worker,result_json,
+               (SELECT SUM(inference_ms) FROM delivery_rows WHERE order_id=d.order_id)
+        FROM deliveries d WHERE d.order_id=?
+    """, (order_id,)).fetchone()
+
+
+def add_delivery(snapshot, delivery):
+    if delivery:
+        state, queued, started, ended, worker, _, elapsed = delivery
+        snapshot["status"] = state
+        snapshot["worker"] = worker
+        for label, when in (("queued", queued), ("running", started), (state, ended)):
+            if when is not None:
+                snapshot["steps"].append({"status": label, "at_unix_s": when})
+        snapshot["completed_inference_ms"] = elapsed or 0
+    return snapshot
 
 
 def handler_for(database, web_root=None):
@@ -48,15 +70,23 @@ def handler_for(database, web_root=None):
                 try:
                     db = sqlite3.connect(uri, uri=True, timeout=1)
                     try:
+                        db.execute("BEGIN")
                         row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id = ?",
                                          (route[1],)).fetchone()
+                        delivery = read_delivery(db, route[1]) if row else None
                     finally:
                         db.close()
                     if row is not None:
                         snapshot = json.loads(row[0])
                         if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
                             raise ValueError("mismatched stored snapshot")
-                        self.reply(200, row[0].encode("utf-8"))
+                        if route[2] == "result":
+                            if not delivery or delivery[0] != "delivered":
+                                self.reply(404, b'{"error":"result_unavailable"}')
+                                return
+                            self.reply(200, delivery[5].encode("utf-8"))
+                        else:
+                            self.reply(200, json.dumps(add_delivery(snapshot, delivery)).encode("utf-8"))
                         return
                 except (sqlite3.Error, ValueError, TypeError):
                     self.reply(503, b'{"error":"snapshot_unavailable"}')
