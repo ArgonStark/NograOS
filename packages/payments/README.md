@@ -8,7 +8,7 @@ This verifies public capability discovery. The [API reference](https://blocky402
 
 ## Run the mocked endpoint
 
-Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and test-only SDK dependencies, then run the offline suite:
+Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and SDK dependencies, then run the offline suite:
 
 ```sh
 npm --prefix packages/payments ci --ignore-scripts --no-audit --no-fund && npm --prefix packages/payments test
@@ -19,6 +19,29 @@ The example calls the Fetch-style handler with an empty `POST https://worker.exa
 ```json
 {"order_id":"job-001","network":"hedera:mainnet","asset":"0.0.0","amount_atomic":"9007199254740993","recipient":"0.0.1234","status":"settled","transaction_id":"0.0.10571514@1796323950.000000001"}
 ```
+
+## Prepare a buyer payment draft offline
+
+Use `prepareBuyerPaymentDraft` from `buyer-draft.ts` with the actual HTTP 402 response. It reads the base64 x402 v2 `PAYMENT-REQUIRED` header. The caller must independently obtain the exact resource URL and order ID from its admission, the merchant recipient and facilitator fee-payer account IDs from trusted configuration, the buyer's own numeric debit account, a positive tinybar spending ceiling as a decimal string, and the intended mainnet node account IDs. Copying these expectations from the challenge would let the sender choose both sides of the comparison.
+
+```ts
+import { prepareBuyerPaymentDraft } from './buyer-draft.ts';
+
+const draft = prepareBuyerPaymentDraft(response, {
+  resourceUrl: admission.resourceUrl,
+  orderId: admission.orderId,
+  payTo: merchantAccount,
+  feePayer: facilitatorAccount,
+  maxTinybar: buyerBudget,
+  buyerAccount,
+  nodeAccountIds: trustedMainnetNodes,
+});
+const unsignedBytes = draft.transaction.toBytes();
+```
+
+The supported quote is a single `exact` native HBAR payment on `hedera:mainnet`. The amount debited is the quoted amount, up to the ceiling. The SDK generates a fresh transaction ID under the facilitator fee payer and freezes a transfer for the specified nodes. Review `draft.review` before passing the unsigned bytes to an external signer. It includes the order memo, debit and credit accounts, amount, budget, fee payer, transaction ID, duration and nodes.
+
+After an external signer returns the partially signed SDK transaction bytes, the x402 payment object is `{ ...draft.envelope, payload: { transaction: Buffer.from(signedBytes).toString('base64') } }`. The `PAYMENT-SIGNATURE` header is the base64 encoding of that object's UTF-8 JSON. Preserve that exact header for retries. Each new draft has a fresh transaction ID. The draft builder accepts no keys and performs no network I/O.
 
 ## Integration contract
 
