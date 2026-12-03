@@ -12,6 +12,7 @@ const rpc = 'https://rpc.example.test/private-path';
 const service = '0x2222222222222222222222222222222222222222';
 const otherResolver = '0x3333333333333333333333333333333333333333';
 const proxy = '0xeeeeeeee14d718c2b47d9923deab1335e144eeee';
+const blockHash = `0x${'aa'.repeat(32)}`;
 const endpointResource = BigInt(keccak256(toHex('agent-endpoint[a2a]')));
 const contextResource = BigInt(keccak256(toHex('agent-context')));
 const abi = parseAbi([
@@ -24,14 +25,21 @@ function mockRpc(t: TestContext, options: {
   offset?: bigint;
   roles?: Map<bigint, bigint | null>;
   unreadableAssignment?: boolean;
+  blockHashes?: readonly (string | null)[];
 } = {}) {
   const reads: bigint[] = [];
+  let hashReads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(url, rpc);
     const { id, method, params } = JSON.parse(String(init.body));
     let result: string;
     if (method === 'eth_chainId') result = '0x1';
-    else if (method === 'eth_getStorageAt') {
+    else if (method === 'eth_getBlockByNumber') {
+      assert.deepEqual(params, ['0x123', false]);
+      const hash = options.blockHashes ? options.blockHashes[hashReads++] : blockHash;
+      if (options.blockHashes) assert.equal(reads.length, hashReads === 1 ? 0 : 3);
+      return Response.json({ jsonrpc: '2.0', id, result: hash ? { number: '0x123', hash } : null });
+    } else if (method === 'eth_getStorageAt') {
       assert.equal(params[0].toLowerCase(), proxy);
       assert.equal(params[2], '0x123');
       result = '0x00000000000000000000000006fdd07f007adac667177b46ab2eb9a75132cfd5';
@@ -69,6 +77,7 @@ test('preflight verifies the expected endpoint-only grant at a single mainnet bl
   const report = await inspect('after-grant');
   assert.equal(report.status, 'verified');
   assert.equal(report.evidence.block, '291');
+  assert.equal(report.evidence.block_hash, blockHash);
   assert.deepEqual(report.roles, {
     endpoint: { actual: '0x10', expected: '0x10', matches: true },
     context: { actual: '0x0', expected: '0x0', matches: true },
@@ -115,4 +124,30 @@ test('preflight leaves unreadable roles unknown even when other reads succeed', 
   assert.equal(report.status, 'unknown');
   assert.equal(report.roles.endpoint.matches, true);
   assert.deepEqual(report.roles.context, { actual: null, expected: '0x0', matches: null });
+});
+
+test('preflight discards apparently passing role reads when the block is replaced', async (t) => {
+  const reads = mockRpc(t, {
+    blockHashes: [blockHash, `0x${'bb'.repeat(32)}`],
+    roles: new Map([[endpointResource, 16n]]),
+  });
+  const report = await inspect('after-grant');
+  assert.equal(reads.length, 3);
+  assert.equal(report.status, 'unknown');
+  assert.match(report.reason ?? '', /hash changed/);
+  assert.equal(report.evidence.block_hash, null);
+  assert.equal(report.assignment.actual, null);
+  assert.equal(report.roles.endpoint.matches, null);
+});
+
+test('preflight fails closed when either canonical hash lookup is unavailable', async (t) => {
+  for (const [hashes, roleReadCount] of [[[null], 0], [[blockHash, null], 3]] as const) {
+    const reads = mockRpc(t, { blockHashes: hashes });
+    const report = await inspect('before-grant');
+    assert.equal(reads.length, roleReadCount);
+    assert.equal(report.status, 'unknown');
+    assert.match(report.reason ?? '', /Could not verify the canonical block hash/);
+    assert.equal(report.roles.root.matches, null);
+    t.mock.restoreAll();
+  }
 });

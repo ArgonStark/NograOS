@@ -66,7 +66,7 @@ An excerpt of the matching `after-grant` report from the synthetic RPC test is s
 }
 ```
 
-`before-grant` and `after-revoke` both expect zero for all three bitmaps. `after-grant` expects only `ROLE_SET_TEXT` (`0x10`) on `agent-endpoint[a2a]`, including any inherited root roles when computing the effective bitmap. A nonzero root bitmap is an excess permission in every phase. Assignment and role reads use the same verified mainnet block. This inspection is limited to the endpoint, context, and root resources. [Enhanced Access Control](https://docs.ens.domains/ensv2/enhanced-access-control/)
+`before-grant` and `after-revoke` both expect zero for all three bitmaps. `after-grant` expects only `ROLE_SET_TEXT` (`0x10`) on `agent-endpoint[a2a]`, including any inherited root roles when computing the effective bitmap. A nonzero root bitmap is an excess permission in every phase. The CLI checks the canonical hash at the selected height before and after the assignment and role reads. A changed or unavailable hash discards those observations and returns `unknown`. A stable hash appears as `evidence.block_hash`. This inspection is limited to the endpoint, context, and root resources. [Enhanced Access Control](https://docs.ens.domains/ensv2/enhanced-access-control/)
 
 | Result | Exit | Meaning |
 | --- | --- | --- |

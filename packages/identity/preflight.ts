@@ -30,16 +30,19 @@ function roleCheck(expected: bigint, actual: bigint | null) {
 }
 
 export async function inspectDelegation(session: MainnetSession, input: ReturnType<typeof preflightInput>) {
+  const initialHash = await session.readCanonicalBlockHash().catch(() => null);
   let assigned: Address | null = null;
   let assignment: AssignmentStatus = 'unreadable';
-  try {
-    const observed = await session.readAssignment(input.subname);
-    assigned = observed?.resolver ?? null;
-    if (!observed) assignment = 'missing';
-    else if (getAddress(observed.resolver) !== input.resolver) assignment = 'wrong-resolver';
-    else assignment = observed.inherited ? 'inherited' : 'match';
-  } catch {
-    // Transport errors can disclose the configured RPC URL.
+  if (initialHash) {
+    try {
+      const observed = await session.readAssignment(input.subname);
+      assigned = observed?.resolver ?? null;
+      if (!observed) assignment = 'missing';
+      else if (getAddress(observed.resolver) !== input.resolver) assignment = 'wrong-resolver';
+      else assignment = observed.inherited ? 'inherited' : 'match';
+    } catch {
+      // Transport errors can disclose the configured RPC URL.
+    }
   }
 
   let endpoint: bigint | null = null;
@@ -50,6 +53,14 @@ export async function inspectDelegation(session: MainnetSession, input: ReturnTy
       (resource) => session.readRoleBitmap(input.resolver, resource, input.service),
     ));
     [endpoint, context, root] = reads.map((read) => read.status === 'fulfilled' ? read.value : null);
+  }
+
+  const finalHash = initialHash ? await session.readCanonicalBlockHash().catch(() => null) : null;
+  const blockHash = initialHash === finalHash ? initialHash : null;
+  if (!blockHash) {
+    assigned = null;
+    assignment = 'unreadable';
+    endpoint = context = root = null;
   }
 
   // EAC effective resource permissions include the roles at ROOT_RESOURCE.
@@ -72,7 +83,11 @@ export async function inspectDelegation(session: MainnetSession, input: ReturnTy
     expected_state: input.expectedState,
     assignment: { status: assignment, expected: input.resolver, actual: assigned },
     roles,
-    evidence: session.evidence,
+    evidence: { ...session.evidence, block_hash: blockHash },
+    ...(!blockHash && {
+      reason: initialHash && finalHash ? 'Canonical block hash changed during preflight.'
+        : 'Could not verify the canonical block hash for the selected height.',
+    }),
     exclusivity,
   };
 }

@@ -88,6 +88,13 @@ export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint)
 
   return {
     provider,
+    async readCanonicalBlockHash() {
+      const { hash, number } = await client.getBlock({ blockNumber });
+      if (number !== blockNumber || !hash || !/^0x[0-9a-f]{64}$/i.test(hash) || /^0x0{64}$/i.test(hash)) {
+        throw new Error('RPC did not return a canonical block hash for the selected height');
+      }
+      return hash.toLowerCase();
+    },
     async readAssignment(name: string) {
       const match = await findResolver(name);
       return match && { resolver: match.resolver, inherited: match.offset !== 0n };
