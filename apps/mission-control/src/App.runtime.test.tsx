@@ -40,6 +40,21 @@ const openOrder = (id: string) => {
 const shown = () => screen.queryByRole("article");
 
 describe("runtime order view", () => {
+  it("opens the launcher order from the runtime without displaying a demo fixture", async () => {
+    history.replaceState(null, "", "/?order=sample-001");
+    try {
+      const d = deferred<RuntimeResult>();
+      const fn = setup(() => d.promise);
+      expect(fn).toHaveBeenCalledWith("sample-001", expect.any(AbortSignal));
+      expect(screen.getByLabelText("Order ID")).toHaveValue("sample-001");
+      expect(shown()).not.toBeInTheDocument();
+      await act(async () => d.resolve(ok(snap(quoted))));
+      expect(await screen.findByText("Runtime: sample-001")).toBeInTheDocument();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("rejects an invalid ID without asking the runtime", () => {
     const fn = setup(async () => ok(snap(quoted)));
     openOrder("bad id!");

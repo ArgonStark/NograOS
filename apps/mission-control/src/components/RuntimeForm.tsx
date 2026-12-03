@@ -2,11 +2,12 @@ import { useState } from "react";
 import { isValidOrderId } from "../runtime";
 
 interface Props {
+  initialOrder: string;
   onOpen: (orderId: string) => void;
 }
 
-export function RuntimeForm({ onOpen }: Props) {
-  const [value, setValue] = useState("");
+export function RuntimeForm({ onOpen, initialOrder }: Props) {
+  const [value, setValue] = useState(initialOrder);
   const [error, setError] = useState<string | null>(null);
 
   function submit(e: React.FormEvent) {
