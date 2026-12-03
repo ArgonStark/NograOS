@@ -29,12 +29,41 @@ def qmp_command(qmp_path, command):
                         break
 
 
+def open_mission_control(qmp, serial, out):
+    """Use GNOME's Run Command dialog to activate the installed desktop file."""
+    def press(*keys):
+        qmp_command(qmp, {"execute": "send-key", "arguments": {
+            "keys": [{"type": "qcode", "data": key} for key in keys], "hold-time": 40}})
+        time.sleep(0.09)
+
+    offset = serial.stat().st_size
+    press("alt", "f2")
+    time.sleep(1)
+    for char in "gtk-launch nogra-mission-control":
+        press({"-": "minus", " ": "spc"}.get(char, char))
+    press("ret")
+    until = time.monotonic() + 90
+    while time.monotonic() < until:
+        with serial.open("rb") as stream:
+            stream.seek(offset)
+            recent = stream.read()
+        if b"GET /assets/" in recent and b'GET /api/orders/sample-001/snapshot HTTP/1.1" 200' in recent:
+            time.sleep(2)
+            qmp_command(qmp, {"execute": "screendump", "arguments": {
+                "filename": str(out / "mission-control.ppm")}})
+            return
+        time.sleep(1)
+    qmp_command(qmp, {"execute": "screendump", "arguments": {"filename": str(out / "launch-timeout.ppm")}})
+    raise TimeoutError("The desktop launcher did not load the sample order in its browser")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
     parser.add_argument("output", type=Path, help="new directory for boot evidence")
     parser.add_argument("--uefi", nargs=2, type=Path, metavar=("CODE", "VARS"),
                         help="OVMF code image and matching blank variable store")
+    parser.add_argument("--launch", action="store_true", help="open Mission Control from the GNOME session")
     args = parser.parse_args()
     iso = args.iso.resolve(strict=True)
     out = args.output.resolve()
@@ -79,6 +108,8 @@ def main():
                 raise TimeoutError(f"Guest did not report both the quote and Mission Control readiness; see {serial}")
             time.sleep(25)
             qmp_command(qmp, {"execute": "screendump", "arguments": {"filename": str(out / "display.ppm")}})
+            if args.launch:
+                open_mission_control(qmp, serial, out)
             print(f"Guest ran the sample order and served its snapshot. Inspect {serial} and {out / 'display.ppm'}.")
         finally:
             vm.terminate()

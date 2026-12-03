@@ -21,6 +21,14 @@ For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVI
 
     os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
 
+## Verified GNOME live image
+
+The 1,639,350,272-byte amd64 image built from `a0e446c` has SHA-256 `7157e266cdee111f44f7592b6788bcbe2ff89b814c5b9ceefbec16be95fd5c61`. The build reused downloaded Debian packages. Its manifest contains GNOME Shell 48.7, GNOME Session 48.0 and GDM 48.0.
+
+Diskless QEMU guests with 4 GiB RAM booted into the GNOME desktop under both BIOS and UEFI. The guest produced both readiness markers in each boot. A separate UEFI boot opened the installed launcher from the GNOME session. Firefox loaded the local bundle and fetched the SQLite snapshot for `sample-001`. The screenshot shows the 4,200-tinybar quote and the Guard decision. This exercise used a local sample order. [View the GNOME Mission Control capture](gnome-mission-control.png)
+
+To repeat the launcher check, add `--launch` to the headless boot command. Inspect `display.ppm` for the desktop and `mission-control.ppm` for the runtime order.
+
 ## Earlier XFCE boot evidence
 
 A 1,831,075,840-byte Debian 13 amd64 image booted under both QEMU PC BIOS and OVMF UEFI with two vCPUs, 3 GiB of RAM, no attached disk and no network device. The guest ran kernel `6.12.118+deb13-amd64`. Both serial logs reported `NOGRA_DEMO_QUOTE_READY` for the local order `sample-001` with a quote of 4,200 tinybar. The [UEFI desktop capture](xfce-uefi.png) shows the XFCE live session.
