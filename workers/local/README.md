@@ -21,3 +21,5 @@ Each invocation creates a separate temporary database. The JSON report includes 
 [One measured run](benchmarks/i5-1135g7-qwen35-2b.json) on Debian 13 amd64 and an Intel Core i5-1135G7 took 3.326 seconds for two documents, including worker startup and validation. The admission estimate was 3 seconds. The worker quoted the opening hours from the notice and returned null for the unrelated poster. The server process peaked at 2,008,720 KiB resident memory. Model loading is outside the measured interval. This single observation covers the sample input at concurrency one.
 
 The run used [llama.cpp b12969](https://github.com/ggml-org/llama.cpp/releases/tag/b12969) and the [pinned Qwen3.5-2B Q4_K_M weights](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae), SHA-256 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`. The server used four CPU threads, 4096 context tokens, one slot, zero GPU layers, and reasoning disabled.
+
+To claim one queued document through the worker's outbound connection, see the [private worker channel](../../runtime/private-worker.md).
