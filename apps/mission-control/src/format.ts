@@ -29,6 +29,9 @@ const STATUS_LABEL: Record<string, string> = {
   awaiting_approval: "Awaiting approval",
   rejected: "Rejected",
   delivered: "Delivered",
+  queued: "Queued",
+  running: "Running",
+  expired: "Expired",
 };
 
 /** Known statuses get a label; anything else stays neutral and shows its raw value. */
@@ -82,6 +85,10 @@ export function deliveryOf(s: Snapshot): { label: string; note: string; delivere
       return { label: "Delivered", note: "The mission reports that the result was delivered.", delivered: true };
     case "rejected":
       return { label: "Not delivered", note: "The order was rejected, so no work ran.", delivered: false };
+    case "expired":
+      return { label: "Expired", note: "The delivery deadline passed.", delivered: false };
+    case "queued":
+    case "running":
     case "quoted":
     case "awaiting_approval":
       return { label: "Not delivered yet", note: "Delivery has not happened.", delivered: false };

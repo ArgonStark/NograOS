@@ -19,3 +19,14 @@ The mission snapshot exposes `order_id`, `mission_id`, `status`, `guard`, `steps
 With Python 3.9 or later, start `python3 runtime/serve.py ./orders.sqlite3` on the machine holding the admission database. Send a GET to `http://127.0.0.1:8765/api/orders/sample-001/snapshot` after submitting the example order. The response is the original admission snapshot. An unknown order returns 404; an unavailable database returns 503.
 
 To open Mission Control on the same origin, build the interface in `apps/mission-control`, then pass `--web-root apps/mission-control/dist` to the server and open its printed URL. The service listens on loopback and reads the database in read-only mode.
+
+## Local delivery queue
+
+On a Linux worker with a local model server, explicitly enqueue an approved order for an unpaid demo. Use the same on-disk database for the intake, dispatcher and snapshot server. Run one job per invocation:
+
+    python3 runtime/delivery.py orders.sqlite3 enqueue sample-001
+    python3 runtime/delivery.py orders.sqlite3 work --worker cpu-01 --model nogra-local
+
+The dispatcher stores each validated document before starting the next. If it stops, rerun the work command before the original deadline. A completed document is reused and an interrupted document can run again. A host-local lock allows one active dispatcher per database. Re-enqueueing an existing job reports its state. Missed deadlines expire when dispatch runs. The final document, ordered result and delivery state commit together.
+
+Refresh the runtime order in Mission Control and select **Open delivered result**, or read `GET /api/orders/sample-001/result`. The result URL returns 404 until delivery commits. The snapshot reports time spent on successfully checkpointed inference calls as `completed_inference_ms`. The admission quote remains replayable. Delivery alone creates no payment receipt or revenue entry.
