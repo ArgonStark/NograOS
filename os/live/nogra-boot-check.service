@@ -1,0 +1,17 @@
+[Unit]
+Description=NograOS local sample order at boot
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=nogra-demo
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ExecStart=/usr/local/lib/nogra/boot-check
+StandardOutput=journal+console
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+/usr/local/bin/nogra-intake /var/lib/nogra-demo/orders.sqlite3 /usr/share/nogra/demo-order.json
+echo NOGRA_DEMO_QUOTE_READY
