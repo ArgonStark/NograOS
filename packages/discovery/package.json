@@ -1,0 +1,10 @@
+{
+  "name": "@nograos/discovery",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "search": "node cli.ts",
+    "test": "node --test search.test.ts"
+  }
+}
