@@ -109,6 +109,9 @@ export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; sourc
             <span className="muted life-note">{delivery.note}</span>
           </li>
         </ol>
+        {delivery.delivered && source.kind === "runtime" && (
+          <a href={`/api/orders/${encodeURIComponent(s.order_id)}/result`}>Open delivered result</a>
+        )}
         <p className="muted">Worker: {s.worker ?? "Unassigned"}</p>
       </section>
 
