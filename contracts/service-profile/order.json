@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "order_id": "archive-demo-001",
+  "network": "hedera:mainnet",
+  "asset": "0.0.0",
+  "max_amount_atomic": "10000",
+  "delivery_window_secs": 60,
+  "question": "On which day does the archive accept donations?",
+  "documents": [
+    { "id": "hours", "text": "The archive accepts donations on Tuesday." },
+    { "id": "location", "text": "The archive reading room is on the second floor." }
+  ]
+}

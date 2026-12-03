@@ -54,6 +54,23 @@ fn example() -> Value {
 }
 
 #[test]
+fn service_profile_sample_is_accepted_for_a_demo_quote() {
+    let profile_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/service-profile");
+    let profile: Value =
+        serde_json::from_slice(&fs::read(profile_dir.join("profile.json")).unwrap()).unwrap();
+    assert_eq!(profile["status"], "demo");
+    assert_eq!(profile["purchase_enabled"], false);
+    let order_path = profile_dir.join(profile["sample_order"].as_str().unwrap());
+    let order: Value = serde_json::from_slice(&fs::read(&order_path).unwrap()).unwrap();
+    let dir = Fixture::new();
+    fs::copy(order_path, dir.0.join("order.json")).unwrap();
+    let admission = read(run(&dir.0));
+    assert_eq!(admission["order_id"], order["order_id"]);
+    assert_eq!(admission["status"], "quoted");
+    assert_eq!(admission["receipt"], Value::Null);
+}
+
+#[test]
 fn quote_survives_restart_and_a_conflicting_replay() {
     let dir = Fixture::new();
     let mut order = example();

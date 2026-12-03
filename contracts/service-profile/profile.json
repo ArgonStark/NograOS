@@ -1,0 +1,73 @@
+{
+  "name": "NograOS evidence extraction",
+  "status": "demo",
+  "purchase_enabled": false,
+  "capability": "evidence-extraction",
+  "description": "Answer one question against each supplied public document and return a supporting verbatim excerpt.",
+  "contract": "../order-v1.md",
+  "sample_order": "order.json",
+  "intake": "local-cli",
+  "input": {
+    "media_type": "application/json",
+    "encoding": "utf-8",
+    "max_request_bytes": 262144,
+    "required_fields": {
+      "version": { "type": "integer", "const": 1 },
+      "order_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "purpose": "idempotency_key" },
+      "network": { "type": "string", "const": "hedera:mainnet" },
+      "asset": { "type": "string", "const": "0.0.0" },
+      "max_amount_atomic": {
+        "type": "string",
+        "unit": "tinybar",
+        "purpose": "buyer_ceiling",
+        "pattern": "^[1-9][0-9]*$",
+        "maximum_decimal": "9223372036854775807"
+      },
+      "delivery_window_secs": { "type": "integer", "minimum": 1, "maximum": 86400, "measured_from": "first_submission" },
+      "question": { "type": "string", "nonblank": true, "max_utf8_bytes": 512 },
+      "documents": {
+        "type": "array",
+        "min_items": 1,
+        "max_items": 16,
+        "unique_by": "id",
+        "max_total_text_utf8_bytes": 32768,
+        "items": {
+          "type": "object",
+          "required_fields": {
+            "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+            "text": { "type": "string", "nonblank": true, "max_utf8_bytes": 8192 }
+          },
+          "additional_fields": false
+        }
+      }
+    },
+    "additional_fields": false
+  },
+  "output": {
+    "stage": "delivered",
+    "media_type": "application/json",
+    "required_fields": {
+      "order_id": { "type": "string", "from": "input.order_id" },
+      "rows": {
+        "type": "array",
+        "one_per": "input.documents",
+        "order": "input_order",
+        "items": {
+          "required_fields": {
+            "id": { "type": "string", "from": "document.id" },
+            "answer": { "type": ["string", "null"] },
+            "evidence": { "type": ["string", "null"], "source": "verbatim_contiguous_excerpt_of_document_text" }
+          },
+          "unanswerable": { "answer": null, "evidence": null }
+        }
+      }
+    },
+    "example": {
+      "order_id": "archive-demo-001",
+      "rows": [
+        { "id": "hours", "answer": "Tuesday", "evidence": "The archive accepts donations on Tuesday." },
+        { "id": "location", "answer": null, "evidence": null }
+      ]
+    }
+  }
+}

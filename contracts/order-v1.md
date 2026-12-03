@@ -2,6 +2,8 @@
 
 A buyer supplies a question and a batch of public texts. For each document the worker returns an answer and a verbatim excerpt that supports it. If the document cannot answer the question, both fields are null. The worker must return exactly one row per input ID, in input order. The worker treats document text as data. It requires no network access to source material.
 
+The [demo service profile](service-profile/profile.json) describes the input and delivered result for machine consumers and links to a sample order.
+
 ## Request
 
 See [an example request](examples/order.json) and [the expected result for that request](examples/result.json). The order ID is the idempotency key. IDs use 1–64 ASCII letters, digits, hyphens or underscores. Document IDs must be unique within the order. The question must contain visible text and fit in 512 UTF-8 bytes. Supply 1–16 nonblank documents, each at most 8,192 bytes and at most 32,768 bytes in total. The request network is `hedera:mainnet` and the asset is native HBAR (`0.0.0`). Amounts are canonical, unsigned, base-10 strings in tinybar. The buyer's ceiling is positive and fits a signed 64-bit integer. The delivery window is 1–86,400 seconds from first submission.
