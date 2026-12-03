@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MissionView } from "./components/MissionView";
 import { RuntimeForm } from "./components/RuntimeForm";
 import { SamplePicker } from "./components/SamplePicker";
 import { DEMO_SAMPLES } from "./demo";
-import { fetchSnapshot, type RuntimeError } from "./runtime";
+import { fetchSnapshot, isValidOrderId, type RuntimeError } from "./runtime";
 import { parseSnapshotText } from "./snapshot";
 import type { Snapshot, Source } from "./types";
 
@@ -44,7 +44,13 @@ interface Props {
 }
 
 export function App({ load = fetchSnapshot, now = Date.now }: Props) {
-  const [view, setView] = useState<View>(() => demoView(DEMO_SAMPLES[0].id));
+  const [initialOrder] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get("order");
+    return id && isValidOrderId(id) ? id : null;
+  });
+  const [view, setView] = useState<View>(() => initialOrder
+    ? { kind: "runtime", orderId: initialOrder, last: null, pending: true, stale: false, error: null }
+    : demoView(DEMO_SAMPLES[0].id));
   const fileInput = useRef<HTMLInputElement>(null);
   // Every action that picks what is on screen takes a new ticket. An answer
   // that arrives holding an old ticket is dropped, so a slow reply for an
@@ -52,18 +58,18 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
   const ticket = useRef(0);
   const inFlight = useRef<AbortController | null>(null);
 
-  function nextTicket(): number {
+  const nextTicket = useCallback((): number => {
     inFlight.current?.abort();
     inFlight.current = null;
     return ++ticket.current;
-  }
+  }, []);
 
   function showDemo(id: string) {
     nextTicket();
     setView(demoView(id));
   }
 
-  function openRuntime(orderId: string) {
+  const openRuntime = useCallback((orderId: string) => {
     const mine = nextTicket();
     const controller = new AbortController();
     inFlight.current = controller;
@@ -95,7 +101,12 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
           error: { kind: "network", message: "Could not reach the runtime. Check the connection and try again." },
         })),
     );
-  }
+  }, [load, now, nextTicket]);
+
+  useEffect(() => {
+    if (initialOrder) openRuntime(initialOrder);
+    return () => { nextTicket(); };
+  }, [initialOrder, openRuntime, nextTicket]);
 
   async function openFile(file: File) {
     const mine = nextTicket();
@@ -148,7 +159,7 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
 
       <div className="layout">
         <aside className="side">
-          <RuntimeForm onOpen={openRuntime} />
+          <RuntimeForm onOpen={openRuntime} initialOrder={initialOrder ?? ""} />
           <SamplePicker selectedId={view.kind === "mission" ? view.sampleId : null} onSelect={showDemo} />
         </aside>
         <main>
