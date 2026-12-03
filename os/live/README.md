@@ -14,3 +14,5 @@ Install live-build, debootstrap, cargo, build-essential and qemu-system-x86 on t
 Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the XFCE session. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Save the commit, ISO SHA-256, kernel, boot mode and observations before testing live boot on Acer. The live filesystem is ephemeral. Disk installation is a later milestone.
 
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
+
+For a headless run over SSH, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on Leader. It boots a diskless guest, waits up to 15 minutes for the sample order, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. This smoke test uses QEMU's default PC firmware; physical UEFI boot is a separate check.
