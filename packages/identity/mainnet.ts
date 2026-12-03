@@ -18,6 +18,8 @@ const universalAbi = parseAbi([
   'function resolve(bytes name, bytes data) view returns (bytes result, address resolver)',
 ]);
 const textAbi = parseAbi(['function text(bytes32 node, string key) view returns (string)']);
+// PermissionedResolverImpl ABI pinned in delegation.md.
+const rolesAbi = parseAbi(['function roles(uint256 resource, address account) view returns (uint256)']);
 
 export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint) {
   const url = URL.canParse(rpcUrl) ? new URL(rpcUrl) : null;
@@ -53,15 +55,20 @@ export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint)
 
   const version = implementation.toLowerCase() === v1Implementation ? 'v1'
     : implementation.toLowerCase() === v2Implementation ? 'v2' : 'unknown';
+  async function findResolver(name: string) {
+    const dnsName = toHex(packetToBytes(normalize(name)));
+    const [resolver, node, offset] = await client.readContract({
+      address: universalResolver, abi: universalAbi, functionName: 'findResolver',
+      args: [dnsName], blockNumber,
+    });
+    return resolver === zeroAddress ? null : { dnsName, resolver, node, offset };
+  }
   const provider: EnsProvider = {
     async getResolver(name, chainId) {
       if (chainId !== mainnet.id) throw new RangeError('Provider supports only Ethereum mainnet');
-      const dnsName = toHex(packetToBytes(normalize(name)));
-      const [resolver, node] = await client.readContract({
-        address: universalResolver, abi: universalAbi, functionName: 'findResolver',
-        args: [dnsName], blockNumber,
-      });
-      if (resolver === zeroAddress) return null;
+      const match = await findResolver(name);
+      if (!match) return null;
+      const { dnsName, resolver, node } = match;
 
       return {
         resolver,
@@ -81,6 +88,22 @@ export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint)
 
   return {
     provider,
+    async readCanonicalBlockHash() {
+      const { hash, number } = await client.getBlock({ blockNumber });
+      if (number !== blockNumber || !hash || !/^0x[0-9a-f]{64}$/i.test(hash) || /^0x0{64}$/i.test(hash)) {
+        throw new Error('RPC did not return a canonical block hash for the selected height');
+      }
+      return hash.toLowerCase();
+    },
+    async readAssignment(name: string) {
+      const match = await findResolver(name);
+      return match && { resolver: match.resolver, inherited: match.offset !== 0n };
+    },
+    readRoleBitmap(resolver: Address, resource: bigint, account: Address) {
+      return client.readContract({
+        address: resolver, abi: rolesAbi, functionName: 'roles', args: [resource, account], blockNumber,
+      });
+    },
     evidence: {
       chain_id: mainnet.id,
       block: blockNumber.toString(),
