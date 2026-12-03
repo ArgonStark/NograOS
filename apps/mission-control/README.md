@@ -87,10 +87,11 @@ demo data.
 - Opening a different order ID clears the previous order's data first. A late
   answer for an earlier order, Demo sample or file never changes what is shown.
 
-**Connection status:** the runtime endpoint is a proposed contract and is not
-connected yet. Tests replace `fetch`; the real service has not been exercised from
-this page. Without a service, `npm run dev` answers `/api/...` with the page's own
-HTML, which the page reports as "not valid JSON".
+To read a saved order, build the interface with `npm run build` in this directory.
+From the repository root run `python3 runtime/serve.py ./orders.sqlite3 --web-root apps/mission-control/dist`.
+Open the printed URL, enter the ID of an admitted order and select **Open order**.
+**Refresh** reads the latest stored snapshot. See the [order contract](../../contracts/order-v1.md#read-a-saved-mission)
+for the admission command and HTTP response codes.
 
 ## Fixtures and where they come from
 
