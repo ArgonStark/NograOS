@@ -1,0 +1,26 @@
+{$NOGRA_SITE:nograos.com} {
+	root * {$NOGRA_WEB_ROOT:/srv/nograos/current}
+	encode gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	handle /healthz {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond `{"service":"nograos-web","status":"ok","mode":"demo"}` 200
+	}
+
+	@api path /api /api/*
+	handle @api {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond `{"error":"public_runtime_unavailable"}` 503
+	}
+
+	handle {
+		file_server
+	}
+}
