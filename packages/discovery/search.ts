@@ -16,7 +16,7 @@ export class DiscoveryError extends Error {
   }
 }
 
-function object(value: unknown): Record<string, unknown> | undefined {
+export function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
 }
@@ -37,7 +37,7 @@ function labels(value: unknown) {
   return [...result];
 }
 
-function advertisedEndpoint(value: unknown) {
+export function advertisedEndpoint(value: unknown) {
   const endpoint = boundedText(value, 2048);
   if (!endpoint || /[\s\\]/u.test(endpoint) || !/^(?:https?|wss?|grpcs?):\/\/[^/]/i.test(endpoint)) return null;
   const url = URL.canParse(endpoint) ? new URL(endpoint) : null;
@@ -57,6 +57,7 @@ function shortlistHit(value: unknown) {
   const payments = object(object(hit.metadata)?.payments);
   const x402 = object(object(payments?.protocols)?.x402);
   const price = x402?.priceUsdc;
+  const asset = boundedText(x402?.paymentToken, 100);
   return {
     uaid,
     name: boundedText(hit.name, 240) ?? boundedText(object(hit.profile)?.display_name, 240),
@@ -70,6 +71,7 @@ function shortlistHit(value: unknown) {
     payment: {
       price_usdc: advertised(typeof price === 'number' && Number.isFinite(price) && price >= 0 ? price : null),
       network: advertised(boundedText(x402?.paymentNetwork, 100)),
+      ...(asset === null ? {} : { asset: advertised(asset) }),
     },
   };
 }
