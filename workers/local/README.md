@@ -22,6 +22,8 @@ Each invocation creates a separate temporary database. The JSON report includes 
 
 The run used [llama.cpp b12969](https://github.com/ggml-org/llama.cpp/releases/tag/b12969) and the [pinned Qwen3.5-2B Q4_K_M weights](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae), SHA-256 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`. The server used four CPU threads, 4096 context tokens, one slot, zero GPU layers, and reasoning disabled.
 
+To claim one queued document through the worker's outbound connection, see the [private worker channel](../../runtime/private-worker.md).
+
 ### Check memory before starting the model
 
 On the Linux amd64 worker, run the probe from the same cgroup in which the model will start. The CLI writes JSON and exits 0 when a single cold slot fits. A decline exits 1 and includes its reason.

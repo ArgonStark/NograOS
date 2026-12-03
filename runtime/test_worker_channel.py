@@ -1,0 +1,137 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import http.client
+from http.server import ThreadingHTTPServer
+import json
+import socket
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from delivery import SCHEMA, dispatch, enqueue, worker_slot
+from worker_channel import connect, handler_for, work_once
+
+
+class ChannelTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name) / "orders.db"
+        self.file.touch()
+        self.db = connect(self.file)
+        self.addCleanup(self.db.close)
+        self.db.executescript("CREATE TABLE admissions(order_id TEXT PRIMARY KEY,request_json TEXT,snapshot_json TEXT);" + SCHEMA)
+        self.order = {"order_id": "job", "version": 1, "question": "what?", "documents": [
+            {"id": "d0", "text": "first private text"}, {"id": "d1", "text": "second private text"}]}
+        self.snapshot = {"order_id": "job", "guard": {"decision": "approved"}, "status": "quoted",
+                         "quote": {"deadline_unix_s": int(time.time()) + 600}}
+        self.db.execute("INSERT INTO admissions VALUES (?,?,?)", ("job", json.dumps(self.order), json.dumps(self.snapshot)))
+        self.db.commit()
+        self.token = "localOfflineFixtureOnly123456789012345"
+
+    @contextmanager
+    def server(self, credential=None):
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self.file, credential or self.token)) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                yield server.server_port
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def request(self, port, path="claim", payload=None, token=None, method="POST"):
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
+            conn.request(method, "/worker/" + path, json.dumps({} if payload is None else payload),
+                         {"Content-Type": "application/json", "Authorization": "Bearer " + (self.token if token is None else token)})
+            response = conn.getresponse()
+            body = response.read()
+            self.assertNotIn(self.token.encode(), body)
+            return response.status, body
+
+    def test_auth_private_routes_and_queue_admission(self):
+        with self.server() as port:
+            self.assertEqual(self.request(port)[0], 204)  # admitted but not enqueued
+            enqueue(self.db, "job")
+            for token in ("", "wrong"):
+                self.assertEqual(self.request(port, token=token), (401, b""))
+                self.assertEqual(self.request(port, "complete", token=token), (401, b""))
+            self.assertEqual(self.request(port, "../api/orders/job/snapshot"), (404, b""))
+            status, body = self.request(port, "job", method="GET")
+            self.assertNotEqual(status, 200)
+            self.assertNotIn(b"private text", body)
+            self.assertEqual(self.request(port, payload={"junk": "x" * 140000})[0], 413)
+            with worker_slot(self.file):
+                self.assertEqual(self.request(port)[0], 204)
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM worker_leases").fetchone()[0], 0)
+
+    def test_restart_replay_concurrent_claim_and_final_checkpoint(self):
+        enqueue(self.db, "job")
+        with self.server() as port:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: self.request(port), range(2)))
+        self.assertEqual(sorted(status for status, _ in results), [200, 204])
+        job = json.loads(next(body for status, body in results if status == 200))
+        self.assertEqual(job["document"], self.order["documents"][0])
+        self.assertNotIn("second private text", json.dumps(job))
+        self.assertEqual(dispatch(self.db, "local", "unused", 0), {"status": "busy"})
+        submit = {"lease": job["lease"], "output": {"answer": "first", "evidence": "first"}, "inference_ms": 4}
+        with self.server("differentWorkerCredential123456789012345") as port:
+            self.assertEqual(self.request(port, "complete", submit, token="differentWorkerCredential123456789012345")[0], 409)
+        with self.server() as port:
+            self.assertEqual(self.request(port, "complete", dict(submit, output={"answer": "x", "evidence": "absent"}))[0], 400)
+            self.assertEqual(self.request(port, "complete", submit)[0], 200)
+            self.assertEqual(self.request(port, "complete", submit)[0], 200)
+            self.assertEqual(self.request(port, "complete", dict(submit, output={"answer": None, "evidence": None}))[0], 409)
+            with patch("worker_channel.infer", return_value={"answer": None, "evidence": None}) as model:
+                self.assertEqual(work_once(port, self.token, "fixture", 0), "checkpointed")
+            self.assertEqual(model.call_args.args[1], self.order["documents"][1])
+            self.assertEqual(self.request(port, "complete", submit)[0], 200)
+            self.assertEqual(work_once(port, self.token, "fixture", 0), "idle")
+        state, raw = self.db.execute("SELECT state,result_json FROM deliveries").fetchone()
+        self.assertEqual(state, "delivered")
+        self.assertEqual(json.loads(raw)["rows"], [
+            {"id": "d0", "answer": "first", "evidence": "first"}, {"id": "d1", "answer": None, "evidence": None}])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], 2)
+
+    def test_incomplete_authenticated_request_times_out_without_claim(self):
+        enqueue(self.db, "job")
+        with patch("worker_channel.REQUEST_TIMEOUT", 0.25), self.server() as port:
+            with closing(socket.create_connection(("127.0.0.1", port), timeout=2)) as conn:
+                # The body begins with valid JSON, but the stated length is larger.
+                conn.sendall(("POST /worker/claim HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer "
+                              + self.token + "\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{}").encode())
+                self.assertEqual(conn.recv(64), b"")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM worker_leases").fetchone()[0], 0)
+
+    def test_deadline_bounds_the_lease_and_prevents_reassignment(self):
+        self.snapshot["quote"]["deadline_unix_s"] = int(time.time()) + 8
+        self.db.execute("UPDATE admissions SET snapshot_json=?", (json.dumps(self.snapshot),))
+        self.db.commit()
+        enqueue(self.db, "job")
+        with self.server() as port:
+            lease = json.loads(self.request(port)[1])
+            self.assertEqual(lease["expires_unix_s"], self.snapshot["quote"]["deadline_unix_s"])
+            with patch("worker_channel.time.time", return_value=lease["expires_unix_s"] + 1):
+                body = {"lease": lease["lease"], "output": {"answer": None, "evidence": None}, "inference_ms": 1}
+                self.assertEqual(self.request(port, "complete", body)[0], 409)
+                self.assertEqual(self.request(port)[0], 204)
+        self.assertEqual(self.db.execute("SELECT state FROM deliveries").fetchone()[0], "expired")
+
+    def test_expired_superseded_or_changed_order_cannot_commit(self):
+        enqueue(self.db, "job")
+        with self.server() as port:
+            first = json.loads(self.request(port)[1])
+            self.db.execute("UPDATE worker_leases SET expires_s=0")
+            self.db.commit()
+            second = json.loads(self.request(port)[1])
+            self.assertNotEqual(first["lease"], second["lease"])
+            body = {"lease": first["lease"], "output": {"answer": None, "evidence": None}, "inference_ms": 0}
+            self.assertEqual(self.request(port, "complete", body)[0], 409)
+            with self.db:
+                self.db.execute("UPDATE admissions SET request_json=?", (json.dumps(dict(self.order, version=2)),))
+            self.assertEqual(self.request(port, "complete", dict(body, lease=second["lease"]))[0], 409)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], 0)

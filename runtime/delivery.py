@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS paid_deliveries (
     order_id TEXT PRIMARY KEY REFERENCES deliveries(order_id),
     transaction_id TEXT UNIQUE NOT NULL, receipt_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS worker_leases (
+    token_hash BLOB PRIMARY KEY NOT NULL, owner_hash BLOB NOT NULL,
+    order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
+    job_digest BLOB NOT NULL, expires_s INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS delivery_rows (
     order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
     row_json TEXT NOT NULL, inference_ms INTEGER NOT NULL,
@@ -87,6 +92,10 @@ def enqueue(db, order_id, recipient=None):
     return "queued"
 
 
+class WorkerBusy(ValueError):
+    pass
+
+
 @contextmanager
 def worker_slot(database):
     # The kernel releases this host-local lock when a worker dies mid-document.
@@ -94,11 +103,14 @@ def worker_slot(database):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise ValueError("worker slot busy") from exc
+            raise WorkerBusy("worker slot busy") from exc
         yield
 
 
 def dispatch(db, worker, model, port):
+    # Both the local work command and remote claim hold worker_slot during selection.
+    if db.execute("SELECT 1 FROM worker_leases WHERE completed=0 AND expires_s>?", (time.time(),)).fetchone():
+        return {"status": "busy"}
     while True:
         job = db.execute("""
             SELECT d.order_id, a.request_json, a.snapshot_json
