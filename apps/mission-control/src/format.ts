@@ -33,11 +33,11 @@ const STATUS_LABEL: Record<string, string> = {
 
 /** Known statuses get a label; anything else stays neutral and shows its raw value. */
 export function statusLabel(status: string): string {
-  return STATUS_LABEL[status] ?? `Unrecognised status "${status}"`;
+  return isKnownStatus(status) ? STATUS_LABEL[status] : `Unrecognised status "${status}"`;
 }
 
 export function isKnownStatus(status: string): boolean {
-  return status in STATUS_LABEL;
+  return Object.prototype.hasOwnProperty.call(STATUS_LABEL, status);
 }
 
 const REASON_TEXT: Record<string, string> = {
@@ -49,7 +49,7 @@ const REASON_TEXT: Record<string, string> = {
 
 /** Plain-language reason for a guard code, or null when the code is unknown. */
 export function reasonText(code: string): string | null {
-  return REASON_TEXT[code] ?? null;
+  return Object.prototype.hasOwnProperty.call(REASON_TEXT, code) ? REASON_TEXT[code] : null;
 }
 
 export const DECISION_LABEL: Record<string, string> = {

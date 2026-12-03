@@ -44,7 +44,7 @@ export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; sourc
       <div className="cards">
         <section className="card" aria-labelledby="guard-h">
           <h3 id="guard-h">Why this decision</h3>
-          <p className="big">{DECISION_LABEL[s.guard.decision] ?? s.guard.decision}</p>
+          <p className="big">{Object.prototype.hasOwnProperty.call(DECISION_LABEL, s.guard.decision) ? DECISION_LABEL[s.guard.decision] : s.guard.decision}</p>
           <p>{plain ?? "No plain-language text is known for this reason code."}</p>
           <p className="muted">
             Reason code: <code>{s.guard.reason}</code>

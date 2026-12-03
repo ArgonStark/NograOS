@@ -27,8 +27,8 @@ class Collector {
   }
   seconds(o: Obj, key: string, path: string): number {
     const v = o[key];
-    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
-    this.fail(`${path}${key}`, "must be a whole number of seconds");
+    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 8_640_000_000_000) return v;
+    this.fail(`${path}${key}`, "must be a whole number of seconds within the supported date range");
     return 0;
   }
 }

@@ -115,6 +115,14 @@ describe("Mission Control", () => {
     expect(within(screen.getByTestId("delivery-row")).getByText("Not confirmed")).toBeInTheDocument();
   });
 
+  it("renders unknown codes that happen to name object properties", async () => {
+    render(<App />);
+    await open("codes.json", JSON.stringify({ ...delivered, status: "__proto__", guard: { decision: "constructor", reason: "__proto__" } }));
+    await waitFor(() => screen.getByText(/Imported snapshot: codes.json/));
+    expect(within(mission()).getAllByText('Unrecognised status "__proto__"').length).toBeGreaterThan(0);
+    expect(within(mission()).getByText("constructor")).toBeInTheDocument();
+  });
+
   it("everything is reachable with the keyboard", () => {
     render(<App />);
     expect(screen.getByRole("button", { name: /Open snapshot/ }).tagName).toBe("BUTTON");

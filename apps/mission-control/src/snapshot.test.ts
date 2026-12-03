@@ -34,6 +34,10 @@ describe("snapshot validation", () => {
     const e = fail(validateSnapshot({ ...quoted, steps: [{ status: "quoted", at_unix_s: "soon" }] }));
     expect(e[0]).toMatch(/steps\[0\]\.at_unix_s/);
   });
+  it("rejects timestamps beyond the JavaScript Date range", () => {
+    const invalid = validateSnapshot({ ...quoted, steps: [{ status: "quoted", at_unix_s: 8_640_000_000_001 }] });
+    expect(fail(invalid)[0]).toMatch(/steps\[0\]\.at_unix_s/);
+  });
   it("rejects a non-object", () => {
     expect(fail(validateSnapshot([]))[0]).toMatch(/JSON object/);
   });
