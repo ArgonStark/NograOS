@@ -93,6 +93,70 @@ Open the printed URL, enter the ID of an admitted order and select **Open order*
 **Refresh** reads the latest stored snapshot. See the [order contract](../../contracts/order-v1.md#read-a-saved-mission)
 for the admission command and HTTP response codes.
 
+## Delivered result with its evidence
+
+For a **runtime** order whose status is `delivered`, the delivery card has an
+**Open delivered result** button. Only a click on it sends the request:
+
+```
+GET /api/orders/{order_id}/result
+```
+
+on the same origin, with the ID passed through `encodeURIComponent`. Nothing is
+requested for Demo samples, opened files, orders that are not delivered, or an
+order that is only paid. No document text goes to any third-party service.
+
+The answer follows `contracts/examples/result.json`:
+
+```json
+{
+  "order_id": "sample-001",
+  "rows": [
+    {"id": "notice", "answer": "09:00 on weekdays", "evidence": "The library opens at 09:00 on weekdays."},
+    {"id": "poster", "answer": null, "evidence": null}
+  ]
+}
+```
+
+![Delivered result: one answered row and one without an answer](docs/result-rows.png)
+
+- `order_id` must equal the order on screen, otherwise the result is not used.
+- `rows` holds 1 to 16 rows with valid, unique `id`s. The submitted order is kept.
+- `answer` and `evidence` are both non-empty text or both `null`. A row with
+  `null`/`null` reads "No answer. This document did not answer the question."
+  Broken bodies, wrong types, half-null rows and duplicate IDs show a clear error
+  that names the field.
+- The evidence quote is shown as plain text, exactly as received. It uses
+  `dir="auto"`, keeps line breaks and wraps long words, so mixed Persian and
+  English stays readable down to 320 px without sideways scrolling.
+- Loading, 404 (the runtime answers 404 until delivery commits), network
+  failure and invalid JSON are separate states with **Retry**. On any failure the
+  order snapshot and its payment status stay on screen.
+- Changing the order, picking a Demo sample or file, or an order leaving the
+  `delivered` status clears the result and any earlier error. A late answer for
+  an earlier request is ignored. A plain **Refresh** of the same delivered order
+  keeps the result.
+
+### Try it
+
+```sh
+npm test    # includes src/result.test.ts and src/App.result.test.tsx
+```
+
+Against a real runtime, start the page with the runtime's address so `/api/...`
+is forwarded to it, then open an order that has been delivered:
+
+```sh
+python3 runtime/serve.py ./orders.sqlite3          # from the repository root
+cd apps/mission-control
+MISSION_RUNTIME=http://127.0.0.1:8765 npm run dev   # http://localhost:5173
+```
+
+Test samples: `fixtures/result-contract-sample.json` is a copy of
+`contracts/examples/result.json` at `54e646a`. The Persian long text, the
+duplicate-ID, half-null and mismatched-order bodies are written inline in the
+tests. They are made up, not output of the runtime.
+
 ## Fixtures and where they come from
 
 These hand-written fixtures follow the snapshot format in
