@@ -16,6 +16,10 @@ from extract import infer, verify_row
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS worker_capacity (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), available_until_s INTEGER NOT NULL,
+    reserved_order TEXT REFERENCES admissions(order_id), reserved_until_s INTEGER
+);
 CREATE TABLE IF NOT EXISTS deliveries (
     order_id TEXT PRIMARY KEY REFERENCES admissions(order_id),
     state TEXT NOT NULL, queued_s INTEGER NOT NULL, started_s INTEGER,
@@ -58,6 +62,19 @@ def settled_receipt(db, order_id, quote, recipient):
             "transaction_id": row[1]}
 
 
+def offer_capacity(db, seconds):
+    if not 1 <= seconds <= 86400:
+        raise ValueError("availability must be 1 to 86400 seconds")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        until = int(time.time()) + seconds
+        db.execute("""
+            INSERT INTO worker_capacity(slot, available_until_s) VALUES(1, ?)
+            ON CONFLICT(slot) DO UPDATE SET available_until_s=excluded.available_until_s
+        """, (until,))
+    return {"slots": 1, "available_until_s": until}
+
+
 def enqueue(db, order_id, recipient=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -80,10 +97,17 @@ def enqueue(db, order_id, recipient=None):
         now = int(time.time())
         if now >= snapshot["quote"]["deadline_unix_s"]:
             raise ValueError("delivery deadline elapsed")
+        reserved = db.execute("""
+            SELECT reserved_order FROM worker_capacity WHERE slot=1 AND reserved_until_s>?
+        """, (now,)).fetchone()
+        if reserved and (recipient is None or reserved[0] != order_id):
+            raise ValueError("worker slot reserved for paid delivery")
         db.execute("INSERT INTO deliveries(order_id,state,queued_s) VALUES (?,'queued',?)", (order_id, now))
         if receipt is not None:
             db.execute("INSERT INTO paid_deliveries VALUES (?,?,?)",
                        (order_id, receipt["transaction_id"], json.dumps(receipt)))
+            db.execute("UPDATE worker_capacity SET reserved_order=NULL, reserved_until_s=NULL WHERE reserved_order=?",
+                       (order_id,))
     return "queued"
 
 
@@ -168,6 +192,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
+    offer = sub.add_parser("offer-capacity", help="advertise this database's single local execution slot")
+    offer.add_argument("--seconds", type=int, required=True)
     sub.add_parser("enqueue").add_argument("order_id")
     paid = sub.add_parser("enqueue-settled")
     paid.add_argument("order_id")
@@ -180,7 +206,9 @@ def main():
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=rw", uri=True)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
-        if args.action in {"enqueue", "enqueue-settled"}:
+        if args.action == "offer-capacity":
+            result = offer_capacity(db, args.seconds)
+        elif args.action in {"enqueue", "enqueue-settled"}:
             result = {"order_id": args.order_id, "status": enqueue(db, args.order_id, getattr(args, "recipient", None))}
         else:
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", args.worker):

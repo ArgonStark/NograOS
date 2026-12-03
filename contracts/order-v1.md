@@ -35,7 +35,7 @@ Refresh the runtime order in Mission Control and select **Open delivered result*
 
 ## Dispatch an order with a confirmed payment
 
-For an approved order, configure the payment adapter with the stored admission price and the merchant's HBAR account. Intake, payments and dispatch must share the same trusted SQLite database. After settlement or reconciliation, the operator can queue the order with:
+For an approved order, use the capacity-gated runtime payment handler below with the merchant's HBAR account. It obtains the price from the saved admission. Intake, payments and dispatch must share the same trusted SQLite database. After settlement or reconciliation, the operator can queue the order with:
 
     python3 runtime/delivery.py orders.sqlite3 enqueue-settled ORDER_ID --recipient MERCHANT_ACCOUNT
 
@@ -44,3 +44,19 @@ The dispatcher checks the persisted x402 terms and settled attempt against the o
 Run the offline integration suite with Node 24, Python 3.9+ and Cargo after fetching the locked Rust dependencies:
 
     python3 -m unittest discover -s runtime
+
+## Reserve the local worker before payment
+
+A worker operator explicitly offers the database's single execution slot for a bounded window, for example:
+
+    python3 runtime/delivery.py orders.sqlite3 offer-capacity --seconds 3600
+
+To issue the local unsigned x402 challenge, supply a saved order and the server's resource URL, merchant account and facilitator fee-payer account:
+
+    node runtime/reserved-payment.ts orders.sqlite3 ORDER_ID RESOURCE_URL MERCHANT_ACCOUNT FEE_PAYER
+
+The CLI prints a JSON challenge only after obtaining the reservation. It exits unsuccessfully for unavailable capacity and makes no network requests. The offer applies to the host-local dispatcher sharing that database. Set the window to the interval the worker can actually serve. For paid runtime integration, construct `createReservedPaymentEndpoint({orderId, resourceUrl, recipient, feePayer}, facilitator, db)` from `runtime/reserved-payment.ts` and pass the incoming Fetch Request to the returned handler. The route and merchant accounts come from server configuration. The handler reads the approved price and deadline from intake and uses the existing payment adapter. The published demo keeps purchases disabled.
+
+A challenge reserves the single slot through the original delivery deadline. The worker's offer must cover that deadline and the remaining time must cover the stored processing estimate. A competing order or a queued/running delivery blocks the challenge. A repeat challenge keeps the original deadline. A signed request requires the same reservation, including after verification. An unavailable slot returns HTTP 409, and unavailable storage returns 503. Both omit the payment challenge. An existing payment attempt remains replayable with its original signed header.
+
+Enqueuing the matching confirmed payment transfers capacity to the delivery queue in one SQLite transaction. Unpaid demo enqueues respect an active reservation. An unused reservation expires at the admission deadline. The operator offer is a local commitment; remote worker health and public purchase routing remain separate deployment steps.
