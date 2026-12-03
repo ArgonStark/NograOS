@@ -34,6 +34,18 @@ The [official Mirror Node OpenAPI](https://github.com/hiero-ledger/hiero-mirror-
 
 A 404, malformed or ambiguous result, failed transaction, or mismatched quote keeps the attempt pending. Duplicate-submission fee records, scheduled records and child records cannot count as payment. A confirmed match persists the settled state. Subsequent reconciliation returns the saved receipt without another Mirror Node read, and a replay of the original payment returns it with HTTP 200. This path makes no facilitator call. The worker must schedule retries for pending orders. Native HBAR is the supported reconciliation asset.
 
+## Reconcile one known order
+
+From the repository root with Node.js 24+, run:
+
+```sh
+node packages/payments/reconcile-order.ts /path/to/orders.sqlite3 sample-001
+```
+
+Supply the existing shared payment database and the admission order ID. The command opens SQLite in read-write, existing-file-only mode. For a pending native HBAR attempt it makes one public mainnet Mirror Node GET for the stored transaction ID. The request has a five-second deadline, rejects redirects, and reads at most 256 KiB. A matching consensus record updates that attempt's status to settled. An outage, timeout, or inconclusive record leaves it pending for a later invocation. Already-settled and unknown orders require no lookup.
+
+Standard output is a JSON object with `order_id`, `status`, and `transaction_id` (null when unavailable). Exit 0 means settled, including an idempotent rerun. Exit 3 means pending reconciliation. Exit 4 means there is no recorded attempt for the order. Exit 2 indicates invalid arguments and exit 1 indicates a database or stored-data error. Errors go to standard error. This command neither submits transactions nor queues deliveries.
+
 ## Hosted Blocky402 binding gap
 
 The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{x402Version: 2, paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.
