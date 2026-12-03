@@ -163,22 +163,29 @@ def report(database, evidence_path):
                             "costs": coverage(None, {}, key), "refunds": coverage(None, {}, key)}
         sale.update(evidence_row)
         costs, refunds = sale["costs"], sale["refunds"]
-        net = int(sale["gross_atomic"]) - int(refunds["recorded_atomic"]) if refunds["complete"] else None
-        sale["net_revenue_atomic"] = str(net) if net is not None else None
-        sale["net_profit_atomic"] = str(net - int(costs["recorded_atomic"])) if net is not None and costs["complete"] else None
+        independent = sale["classification"] == "independent"
+        sale["realized_gross_atomic"] = sale["gross_atomic"] if independent else None
+        sale["net_revenue_atomic"] = None
+        sale["net_profit_atomic"] = None
+        if independent and refunds["complete"]:
+            net = int(sale["gross_atomic"]) - int(refunds["recorded_atomic"])
+            sale["net_revenue_atomic"] = str(net)
+            if costs["complete"]:
+                sale["net_profit_atomic"] = str(net - int(costs["recorded_atomic"]))
         output.append(sale)
     totals = {}
     for scope in SCOPES:
         group = [s for s in output if s["classification"] == scope]
-        totals[scope] = {"sales": len(group)}
+        totals[scope] = {"matched_orders": len(group), "sales": len(group) if scope == "independent" else 0}
         for kind in ("costs", "refunds"):
             incomplete = sum(not sale[kind]["complete"] for sale in group)
             totals[scope][kind + "_incomplete_orders"] = incomplete
             totals[scope][kind + "_atomic"] = None if incomplete else str(sum(
                 int(sale[kind]["recorded_atomic"]) for sale in group))
-        for field in ("gross_atomic", "net_revenue_atomic", "net_profit_atomic"):
+        totals[scope]["gross_atomic"] = str(sum(int(s["gross_atomic"]) for s in group))
+        for field in ("realized_gross_atomic", "net_revenue_atomic", "net_profit_atomic"):
             values = [s[field] for s in group]
-            totals[scope][field] = str(sum(map(int, values))) if None not in values else None
+            totals[scope][field] = str(sum(map(int, values))) if values and None not in values else None
     return {"network": "hedera:mainnet", "asset": "0.0.0", "unit": "tinybar",
             "evidence_file": str(evidence_path) if evidence_path else None, "orders": output,
             "totals_by_classification": totals, "invalid_joined_rows": invalid, "unused_evidence_records": len(evidence)}

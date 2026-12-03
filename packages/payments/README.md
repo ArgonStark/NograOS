@@ -131,7 +131,7 @@ Run from the repository root with Python 3.9+:
 python3 -B packages/payments/realized-revenue.py /path/to/orders.sqlite3 --evidence /path/to/sales-evidence.json
 ```
 
-The operator report opens the existing shared SQLite database read-only and evaluates one snapshot. It checks the admitted order, completed result rows in document order, settled attempt, paid delivery link, x402 quote and receipt. Each included order and transaction appears once. Gross revenue is the matched native HBAR amount collected, expressed as a decimal tinybar string. Quoted and queued work, pending attempts and inconsistent records contribute nothing. A missing database or required table produces an error.
+The operator report opens the existing shared SQLite database read-only and evaluates one snapshot. It checks the admitted order, completed result rows in document order, settled attempt, paid delivery link, x402 quote and receipt. Each included order and transaction appears once. The diagnostic `gross_atomic` field records the matched native HBAR transfer in decimal tinybars for every classification. Quoted and queued work, pending attempts and inconsistent records contribute nothing. A missing database or required table produces an error.
 
 Supply a local JSON manifest with one record per order ID and canonical transaction ID. An example with illustrative references follows.
 
@@ -163,7 +163,9 @@ Use `independent`, `fixture`, `internal`, `test`, or `unknown`. Only the `indepe
 
 For each cost or refund, record a stable, globally unique allocation ID, its actual nonnegative tinybar amount, and a supporting reference. Split shared costs into separately documented allocations. Set `complete` only after reviewing the corresponding ledger for that sale. A complete category requires a coverage reference and an explicit item list. A reviewed empty list or a recorded zero can establish zero expense. Omitted or partial categories retain incomplete status. Repeated identical evidence records and items contribute once. Conflicting records and reused allocation IDs across orders or categories fail the report.
 
-Per order and classification, net revenue is gross less refunds. Net profit further subtracts actual costs and may be negative. Missing refund coverage makes net revenue and profit null. Missing cost coverage makes profit null. A classification total is null if any included order lacks coverage for that figure. A group with zero matched sales has zero totals. No admission cost estimate enters these calculations. Counts of invalid joined rows and unused evidence records expose discrepancies for review.
+Only an independently attested sale has a `realized_gross_atomic` value. Its net revenue is realized gross less recorded refunds. Net profit further subtracts actual costs and may be positive, zero or negative. Missing refund coverage makes net revenue and profit null. Missing cost coverage makes profit null. The independent total for each measure is null until at least one sale qualifies and every included sale has the required coverage.
+
+For fixture, internal, test and unknown classifications, realized gross, net revenue and net profit are always null at both the order and aggregate levels. Their observed transfers, itemized expenses and coverage remain visible for diagnosis. Each group's `matched_orders` counts all qualifying database matches. Only the independent group contributes to `sales`. Counts of invalid joined rows and unused evidence records expose discrepancies for review.
 
 Run the offline CLI fixtures with:
 

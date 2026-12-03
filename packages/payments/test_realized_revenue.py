@@ -101,6 +101,46 @@ class RevenueCLI(unittest.TestCase):
         self.assertEqual(complete["totals_by_classification"]["independent"]["net_profit_atomic"], "-10")
         self.assertEqual(complete, self.run_report(records))
 
+    def test_complete_zero_expenses_do_not_establish_independence(self):
+        zero = {"complete": True, "coverage_ref": "ledger/zero", "items": []}
+        records = []
+        for scope in ("unknown", "fixture", "internal", "test"):
+            row = dict(self.sale(scope), costs=zero, refunds=zero)
+            if scope == "unknown":
+                row["classification"] = "independent"  # missing the buyer evidence reference
+            else:
+                row.update(classification=scope, classification_ref="review/" + scope)
+            records.append(row)
+        report = self.run_report(records)
+        for row in report["orders"]:
+            scope = row["order_id"]
+            self.assertEqual(row["classification"], scope)
+            self.assertEqual(report["totals_by_classification"][scope]["sales"], 0)
+            self.assertEqual(report["totals_by_classification"][scope]["matched_orders"], 1)
+            self.assertEqual(row["costs"]["recorded_atomic"], "0")
+            for figures in (row, report["totals_by_classification"][scope]):
+                self.assertEqual(figures["gross_atomic"], PRICE)
+                self.assertIsNone(figures["realized_gross_atomic"])
+                self.assertIsNone(figures["net_profit_atomic"])
+                self.assertIsNone(figures["net_revenue_atomic"])
+        self.assertIsNone(report["totals_by_classification"]["independent"]["net_profit_atomic"])
+
+    def test_independent_profit_preserves_each_sign(self):
+        for margin in (1, 0, -1):
+            with self.subTest(margin=margin):
+                key = self.sale("margin-" + str(margin))
+                ref = "ledger/" + key["order_id"]
+                record = dict(key, classification="independent", classification_ref="buyer/" + key["order_id"],
+                              costs={"complete": True, "coverage_ref": ref, "items": [
+                                  {"id": key["order_id"], "ref": ref, "amount_atomic": str(int(PRICE) - margin)}]},
+                              refunds={"complete": True, "coverage_ref": ref, "items": []})
+                report = self.run_report([record])
+                row = next(r for r in report["orders"] if r["order_id"] == key["order_id"])
+                for figures in (row, report["totals_by_classification"]["independent"]):
+                    self.assertEqual(figures["realized_gross_atomic"], PRICE)
+                    self.assertEqual(figures["net_revenue_atomic"], PRICE)
+                    self.assertEqual(figures["net_profit_atomic"], str(margin))
+
     def test_excludes_unmatched_and_uncompleted_orders(self):
         self.sale("wrong-amount", amount_atomic="1")
         self.sale("wrong-payee", recipient="0.0.94")
