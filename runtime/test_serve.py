@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 
+from local_tool import SCHEMA as TOOL_EVENTS_SCHEMA
 from serve import ThreadingHTTPServer, handler_for
 
 
@@ -37,6 +38,24 @@ class SnapshotHTTPTests(unittest.TestCase):
     def test_only_snapshot_is_returned(self):
         self.assertEqual(self.get("/api/orders/demo/snapshot"), (200, {"order_id": "demo"}))
         self.assertEqual(self.get("/api/orders/other/snapshot")[0], 404)
+
+    def test_snapshot_projects_only_recent_events_for_this_order_and_mission(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE admissions SET snapshot_json=?", ('{"order_id":"demo","mission_id":"m"}',))
+            db.execute(TOOL_EVENTS_SCHEMA)
+            db.executemany("INSERT INTO local_tool_events VALUES (?,?,?,?,?,?,?,?,?,?)", [
+                (i, order_id, mission_id, "notice", "count-document-bytes", 123, 42,
+                 "completed", "allowed_tool_for_order_document", 39)
+                for i, (order_id, mission_id) in enumerate(
+                    [("demo", "m")] * 23 + [("other", "m"), ("demo", "other")], start=1)
+            ])
+        status, snap = self.get("/api/orders/demo/snapshot")
+        self.assertEqual(status, 200)
+        events = snap["local_tool_events"]
+        self.assertEqual([e["event_id"] for e in events], list(range(23, 3, -1)))
+        self.assertEqual(events[0], {"event_id": 23, "at_unix_s": 42, "document_id": "notice",
+                                     "tool": "count-document-bytes", "status": "completed",
+                                     "reason": "allowed_tool_for_order_document", "byte_count": 39})
 
     def test_missing_database_is_not_recreated(self):
         self.db.unlink()

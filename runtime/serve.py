@@ -23,6 +23,18 @@ def read_delivery(db, order_id):
     """, (order_id,)).fetchone()
 
 
+def read_tool_events(db, order_id, mission_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_tool_events'").fetchone():
+        return []
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return [dict(row) for row in cursor.execute("""
+        SELECT event_id, at_unix_s, document_id, tool, status, reason, byte_count
+        FROM local_tool_events WHERE order_id=? AND mission_id=?
+        ORDER BY event_id DESC LIMIT 20
+    """, (order_id, mission_id))]
+
+
 def add_delivery(snapshot, delivery):
     if delivery:
         state, queued, started, ended, worker, _, elapsed = delivery
@@ -73,7 +85,17 @@ def handler_for(database, web_root=None):
                         db.execute("BEGIN")
                         row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id = ?",
                                          (route[1],)).fetchone()
-                        delivery = read_delivery(db, route[1]) if row else None
+                        if row is None:
+                            self.reply(404, b'{"error":"not_found"}')
+                            return
+                        snapshot = json.loads(row[0])
+                        if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
+                            raise ValueError("mismatched stored snapshot")
+                        if route[2] == "snapshot":
+                            events = read_tool_events(db, route[1], snapshot.get("mission_id"))
+                            if events:
+                                snapshot["local_tool_events"] = events
+                        delivery = read_delivery(db, route[1])
                         paid = None
                         if delivery and route[2] == "snapshot" and db.execute(
                             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paid_deliveries'"
@@ -82,20 +104,16 @@ def handler_for(database, web_root=None):
                                               (route[1],)).fetchone()
                     finally:
                         db.close()
-                    if row is not None:
-                        snapshot = json.loads(row[0])
-                        if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
-                            raise ValueError("mismatched stored snapshot")
-                        if route[2] == "result":
-                            if not delivery or delivery[0] != "delivered":
-                                self.reply(404, b'{"error":"result_unavailable"}')
-                                return
-                            self.reply(200, delivery[5].encode("utf-8"))
-                        else:
-                            if paid:
-                                snapshot["receipt"] = json.loads(paid[0])
-                            self.reply(200, json.dumps(add_delivery(snapshot, delivery)).encode("utf-8"))
-                        return
+                    if route[2] == "result":
+                        if not delivery or delivery[0] != "delivered":
+                            self.reply(404, b'{"error":"result_unavailable"}')
+                            return
+                        self.reply(200, delivery[5].encode("utf-8"))
+                    else:
+                        if paid:
+                            snapshot["receipt"] = json.loads(paid[0])
+                        self.reply(200, json.dumps(add_delivery(snapshot, delivery)).encode("utf-8"))
+                    return
                 except (sqlite3.Error, ValueError, TypeError):
                     self.reply(503, b'{"error":"snapshot_unavailable"}')
                     return

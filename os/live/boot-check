@@ -2,3 +2,6 @@
 set -eu
 /usr/local/bin/nogra-intake /var/lib/nogra-demo/orders.sqlite3 /usr/share/nogra/demo-order.json
 echo NOGRA_DEMO_QUOTE_READY
+if ! /usr/local/lib/nogra/local_tool.py /var/lib/nogra-demo/orders.sqlite3 sample-001 notice count-document-bytes; then
+    echo "The sample tool did not complete. Inspect its Guard event or service journal." >&2
+fi

@@ -16,6 +16,7 @@ units=$root/etc/systemd/system
 apps=$root/usr/share/applications
 mkdir -p "$lib" "$web" "$units/multi-user.target.wants" "$apps"
 cp -R "$dist/." "$web/"
+install -m 755 "$src/runtime/local_tool.py" "$lib/local_tool.py"
 install -m 644 "$src/runtime/serve.py" "$lib/serve.py"
 install -m 644 "$src/os/live/mission-control-ready.py" "$lib/mission-control-ready.py"
 install -m 644 "$src/os/live/nogra-mission-control.desktop" "$apps/"
