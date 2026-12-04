@@ -1,0 +1,5 @@
+{
+  "model": "nogra-local",
+  "prompt": "Reply with the single word READY.",
+  "max_output_tokens": 16
+}

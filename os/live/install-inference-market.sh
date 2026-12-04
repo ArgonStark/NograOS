@@ -14,6 +14,9 @@ lib=$root/usr/local/lib/nogra-market
 mkdir -p "$lib" "$root/usr/local/bin" "$root/usr/share/applications"
 install -m 755 "$src/os/live/marketplace.py" "$lib/marketplace.py"
 install -m 644 "$buyer/market-buyer.mjs" "$buyer/jsonc-parser.LICENSE" "$lib/"
+for module in text_inference.py context_fit.py extract.py; do
+    install -m 644 "$src/workers/local/$module" "$lib/$module"
+done
 install -m 644 "$src/contracts/services.json" "$lib/market-services.json"
 ln -sfn ../lib/nogra-market/marketplace.py "$root/usr/local/bin/nogra-market"
 install -m 644 "$src/os/live/nogra-market.desktop" "$root/usr/share/applications/"

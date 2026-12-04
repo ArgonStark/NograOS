@@ -37,11 +37,14 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   expect(fetcher.mock.calls[0][0]).toBe("/contracts/services.json");
   expect(screen.getByRole("link", { name: "Agent identity" })).toHaveAttribute("href", "?view=identity");
   expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "?view=wallet");
-  const [evidence, csv] = screen.getAllByRole("article").map(card => within(card));
+  const [evidence, csv, inference] = screen.getAllByRole("article").map(card => within(card));
   expect(evidence.getByRole("link", { name: "Input and output contract" })).toHaveAttribute("href", "/contracts/service-profile/profile.json");
   expect(csv.queryAllByRole("link")).toHaveLength(0);
   expect(csv.getByText("contracts/examples/observations.csv")).toBeVisible();
   expect(csv.queryByRole("region", { name: "Public price quote" })).toBeNull();
+  expect(inference.getByRole("link", { name: "Sample input" })).toHaveAttribute("href", "/contracts/examples/text-inference.json");
+  expect(inference.queryByRole("region", { name: "Public price quote" })).toBeNull();
+  expect(inference.getByText(/invoke text-inference < contracts/)).toBeVisible();
   const publicQuote = within(evidence.getByRole("region", { name: "Public price quote" }));
   fireEvent.click(publicQuote.getByText("How to request a quote"));
   expect(publicQuote.getByText("POST https://nograos.com/api/quotes")).toBeVisible();

@@ -1,6 +1,7 @@
 [
   "services.json",
   "examples/observations.csv",
+  "examples/text-inference.json",
   "service-profile/profile.json",
   "service-profile/order.json",
   "order-v1.md",

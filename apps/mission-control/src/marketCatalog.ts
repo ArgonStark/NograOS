@@ -70,6 +70,7 @@ export function readServices(value: unknown): Service[] {
 
 export function cliExample(service: Service): string | undefined {
   const invoke = "python3 -m workers.local.services invoke " + service.id;
+  if (service.id === "text-inference") return invoke + " < contracts/" + service.sample_input;
   if (service.id === "csv-to-records") return invoke + " contracts/" + service.sample_input;
   if (service.id === "evidence-extraction") return invoke + " ./orders.sqlite3 sample-001 --model MODEL_ALIAS";
 }
