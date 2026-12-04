@@ -149,7 +149,17 @@ Exit 0 means `native_hbar_verified`, 3 means `advertised` only, 1 means `unavail
 
 `--terms` is a JSON object with `network`, `asset`, `recipient`, `feePayer`, `amount`, `ceiling`, `orderId`, `expiresAtUnixS` and `resultPath`. The report names every mismatch with the contract: network `hedera:mainnet`, asset `0.0.0`, canonical recipient and fee payer (different accounts, fee payer equal to the advertised one), positive int64 tinybar strings with amount not above the ceiling, an order ID of 1-64 `A-Za-z0-9_-`, an unexpired deadline, and the result path `/api/orders/{order_id}/result`. A mismatch is reported but does not change the discovery state.
 
-`--evidence` is a record an operator saved from a real hosted `/verify` answer: `provider`, `observedAtUnixS`, `terms`, `isValid` (must be the literal `true`), and a `source` reference. Its terms are judged at the time it was observed. Evidence from another provider, with `isValid` not `true`, or with terms that do not match the contract, is rejected and the report stays `advertised`. Evidence cannot lift an `unavailable` provider. The report states `financial.test_budget_tinybar: "0"`: it signs nothing, sends no payment, requests no key and never reads `BLOCKY402_API_KEY`.
+`--evidence` is a record saved from a real hosted `/verify` answer: `provider`, `basis`, `observedAtUnixS`, `terms`, `response` and a `source` reference. It reaches `native_hbar_verified` (exit 0) only when all of these hold:
+
+- `basis` is `hosted_verify_response` and `response.isValid` is the literal `true` with a canonical `payer` that differs from the recipient and the fee payer. An `operator_reported` note is shown in the report but can never raise the state above `advertised`.
+- `response` has no `invalidReason` or `invalidMessage`: a "valid" answer that also reports a reason is a conflict.
+- `observedAtUnixS` is not in the future, and its `terms` satisfied the contract at that time (including expiry).
+- `--terms` is given and the evidence's `orderId`, `network`, `asset`, `recipient`, `feePayer`, `amount` and `resultPath` equal the order under review. Evidence without order terms cannot be bound and is not accepted.
+- The order terms themselves match the contract, the provider is the one under review, and discovery is `advertised`.
+
+The report states in `evidence.provenance` that the record was supplied by the operator: this tool cannot prove a saved answer was really fetched. Evidence cannot lift an `unavailable` provider. The report states `financial.test_budget_tinybar: "0"`: it signs nothing, sends no payment, requests no key and never reads `BLOCKY402_API_KEY`.
+
+`--supported-file FILE` replays a saved `/supported` body instead of calling the provider and marks the report `discovery_source: saved_file`. It exists for offline QA and the command-level tests; a live report says `live`.
 
 Observed on 2026-12-04 at 18:38 UTC with the command above: `advertised`, fee payer `0.0.10571514`, one attempt, about one second. This does not show hosted verify or settle access, native HBAR acceptance in practice, or consensus settlement. For Blocky402 the open item is a mainnet API key accepted by `/verify`; its [networks page](https://blocky402.com/docs/networks/) lists HBAR and HTS tokens, and its [API reference](https://blocky402.com/docs/api-reference/) requires `X-Api-Key` for hosted mainnet. For AMNT the open item is hosted acceptance of an HBAR quote, because its public page describes USDC.
 
