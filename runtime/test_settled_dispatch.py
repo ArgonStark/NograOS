@@ -57,7 +57,7 @@ def loopback_server(handler):
             thread.join()
 
 
-class SettledDispatchTests(unittest.TestCase):
+class PaidAdmissionFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -72,12 +72,17 @@ class SettledDispatchTests(unittest.TestCase):
         self.order_id = self.order["order_id"]
         self.db = sqlite3.connect(self.file)
         self.addCleanup(self.db.close)
-        self.db.executescript(SCHEMA)
 
     def pay(self, mode="settled", amount=None):
         data = subprocess.check_output(["node", "--input-type=module", "-e", FACILITATOR_FIXTURE,
                                        self.file, self.order_id, amount or self.amount, mode], cwd=ROOT)
         return json.loads(data)
+
+
+class SettledDispatchTests(PaidAdmissionFixture):
+    def setUp(self):
+        super().setUp()
+        self.db.executescript(SCHEMA)
 
     def test_settled_delivery_is_idempotent_and_exposes_matching_receipt(self):
         receipt = self.pay()
@@ -166,3 +171,79 @@ class SettledDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different payment terms"):
             enqueue(self.db, self.order_id, MERCHANT)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paid_deliveries").fetchone()[0], 0)
+
+class SettlementRecoveryTests(PaidAdmissionFixture):
+    def recover(self, status=0):
+        proc = subprocess.run([sys.executable, ROOT / "runtime/delivery.py", self.file, "recover-settled",
+                               "--recipient", MERCHANT], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_crash_after_settlement_recovers_one_delivery(self):
+        receipt = self.pay()  # The adapter process exits here, before any delivery schema or enqueue.
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='deliveries'").fetchone())
+        self.assertEqual(self.recover(), {"queued": [self.order_id], "needs_review": [], "missing_tables": []})
+        empty = {"queued": [], "needs_review": [], "missing_tables": []}
+        self.assertEqual(self.recover(), empty)
+        with patch("delivery.infer", return_value={"answer": None, "evidence": None}) as model:
+            self.assertEqual(dispatch(self.db, "local", "fixture", 0)["status"], "delivered")
+            self.assertEqual(self.recover(), empty)
+            self.assertEqual(dispatch(self.db, "local", "fixture", 0)["status"], "idle")
+            self.assertEqual(model.call_count, len(self.order["documents"]))
+        self.assertEqual(self.pay("replay"), receipt)
+        [(order, tx, raw)] = self.db.execute("SELECT * FROM paid_deliveries").fetchall()
+        self.assertEqual((order, tx, json.loads(raw)), (self.order_id, receipt["transaction_id"], receipt))
+        self.assertEqual(self.db.execute("SELECT order_id,state FROM deliveries").fetchall(), [(order, "delivered")])
+
+    def test_problem_orders_do_not_block_the_next_settlement(self):
+        self.pay()
+        self.db.executescript(SCHEMA)
+        source, = self.db.execute("SELECT snapshot_json FROM admissions").fetchone()
+        challenge, = self.db.execute("SELECT quote FROM payment_orders").fetchone()
+        with self.db:
+            for index, name in enumerate(("a-invalid", "b-expired", "c-terms", "d-demo", "e-pending", "f-unpaid"), 1):
+                snapshot = dict(json.loads(source), order_id=name)
+                if name == "b-expired":
+                    snapshot["quote"]["deadline_unix_s"] = 0
+                self.db.execute("INSERT INTO admissions VALUES (?,?,?)", (
+                    name, json.dumps(dict(self.order, order_id=name)), "{" if name == "a-invalid" else json.dumps(snapshot)))
+                if name == "f-unpaid":
+                    continue
+                quote = json.loads(challenge)
+                quote["accepts"][0]["extra"]["orderId"] = name
+                if name == "c-terms":
+                    quote["accepts"][0]["amount"] = "1"
+                self.db.execute("INSERT INTO payment_orders VALUES (?,?)", (name, json.dumps(quote)))
+                status = "pending_reconciliation" if name == "e-pending" else "settled"
+                self.db.execute("INSERT INTO payment_attempts VALUES (?,?,?,?)",
+                                (name, "fixture", f"0.0.5678@1700000001.{index:09}", status))
+        enqueue(self.db, "d-demo")
+        demo = self.db.execute("SELECT * FROM deliveries WHERE order_id='d-demo'").fetchone()
+        attempts = self.db.execute("SELECT * FROM payment_attempts ORDER BY order_id").fetchall()
+        report = self.recover(status=2)
+        self.assertEqual(report["queued"], [self.order_id])
+        self.assertEqual([(r["order_id"], r["reason"]) for r in report["needs_review"]],
+                         [("a-invalid", "invalid"), ("b-expired", "expired"), ("c-terms", "conflict"), ("d-demo", "conflict")])
+        self.assertEqual(self.recover(status=2), dict(report, queued=[]))
+        self.assertEqual(self.db.execute("SELECT * FROM deliveries WHERE order_id='d-demo'").fetchone(), demo)
+        self.assertEqual(self.db.execute("SELECT order_id FROM paid_deliveries").fetchall(), [(self.order_id,)])
+        self.assertEqual(self.db.execute("SELECT order_id FROM deliveries ORDER BY order_id").fetchall(),
+                         [("d-demo",), (self.order_id,)])
+        self.assertEqual(self.db.execute("SELECT * FROM payment_attempts ORDER BY order_id").fetchall(), attempts)
+
+    def test_transaction_already_linked_elsewhere_rolls_back_the_new_delivery(self):
+        receipt = self.pay()
+        self.db.executescript(SCHEMA)
+        with self.db:
+            self.db.execute("INSERT INTO deliveries(order_id,state,queued_s) VALUES ('prior','delivered',1)")
+            self.db.execute("INSERT INTO paid_deliveries VALUES (?,?,?)",
+                            ("prior", receipt["transaction_id"], json.dumps(dict(receipt, order_id="prior"))))
+        self.assertEqual(self.recover(status=2), {"queued": [], "missing_tables": [],
+                                                 "needs_review": [{"order_id": self.order_id, "reason": "conflict"}]})
+        self.assertEqual(self.db.execute("SELECT order_id,state FROM deliveries").fetchall(), [("prior", "delivered")])
+
+    def test_legacy_admissions_database_reports_missing_payment_schema(self):
+        schema = self.db.execute("SELECT name,sql FROM sqlite_master").fetchall()
+        self.assertEqual(self.recover(status=2), {"queued": [], "needs_review": [],
+                                                  "missing_tables": ["payment_attempts", "payment_orders"]})
+        self.assertEqual(self.db.execute("SELECT name,sql FROM sqlite_master").fetchall(), schema)
