@@ -1,11 +1,11 @@
 # NograOS Mission Control
 
-A read-only page that shows the device owner, at a glance, what order an agent
-took, why it was allowed or refused to run it, and whether a payment receipt
-exists. It runs on its own in a normal browser. Tauri packaging and device
-connections are handled separately.
+A read-only desktop page for the device owner. For one order it shows what the
+agent decided, why, when, at what estimated cost, and whether a payment was
+confirmed. It runs on its own in a normal browser. Tauri packaging, device
+connections and hardware tests are handled separately.
 
-![Mission Control showing the delivered demo order](docs/mission-control.png)
+![Mission Control at 1366x768](docs/mission-control.png)
 
 ## Run it
 
@@ -15,45 +15,77 @@ Requires Node.js 20 or newer.
 cd apps/mission-control
 npm ci
 npm run dev        # http://localhost:5173
-npm test           # render and unit tests
+npm test           # runs once and exits
 npm run build      # type-checks, then writes dist/
 ```
 
-## Data
+## What it reads
 
-The page shows three clearly labelled **Demo** orders by default: awaiting
-approval, rejected for exceeding the budget, and delivered with a sample
-receipt. Everything in them is made up, including the receipt, and the page
-says so. Demo data is never presented as a live sale.
-
-To replace the input, serve a `snapshots.json` next to `index.html` containing
-one snapshot or an array of them. Snapshots follow the mission snapshot in
-[`contracts/order-v1.md`](../../contracts/order-v1.md):
+The input is the JSON that `nogra-intake` prints (see
+[`contracts/order-v1.md`](../../contracts/order-v1.md)):
 
 ```json
 {
-  "order_id": "demo-001",
-  "mission_id": "mission-001",
-  "worker": "acer",
-  "status": "awaiting_approval",
-  "guard": { "decision": "pending", "reason": "Awaiting spending approval" },
-  "steps": [],
-  "receipt": null
+  "order_id": "sample-001",
+  "mission_id": "mission-sample-001",
+  "status": "quoted",
+  "guard": { "decision": "approved", "reason": "within_budget_and_deadline" },
+  "steps": [{ "status": "quoted", "at_unix_s": 1796322775 }],
+  "worker": null,
+  "receipt": null,
+  "quote": {
+    "network": "hedera:mainnet", "asset": "0.0.0", "amount_atomic": "4200",
+    "estimated_cost_atomic": "3500", "estimated_seconds": 3,
+    "deadline_unix_s": 1796322835
+  }
 }
 ```
 
-- `status` is `quoted`, `awaiting_approval`, `rejected` or `delivered`.
-- `steps` is an ordered list of `{ name, at, outcome, detail? }`. `at` is an ISO
-  timestamp or `null`; `outcome` is `done`, `failed`, `skipped` or `pending`.
-- `receipt` is `null` or `{ network, asset, amount_atomic, recipient, transaction_id }`.
-  `amount_atomic` must be a base-10 integer string.
+- **Open snapshot…** picks a local `.json` file. A file that is not valid JSON or
+  lacks a required field shows a clear error and clears the mission that was
+  open, so an old mission is never shown under the new file's name. **Back to
+  demo samples** returns to the samples.
+- The **Demo samples** list on the left holds the fixtures below. Every demo
+  mission carries a *Demo data* label. The page never presents it as a live order.
+- Times (`at_unix_s`, `deadline_unix_s`, in seconds) are shown in **UTC**.
+- Amounts are strings and are formatted with `BigInt`, so values above 2^53 keep
+  every digit. The exact string is shown too.
+- Quote, payment and delivery are three separate rows. A settled payment never
+  changes the delivery state. `pending_reconciliation` reads as waiting for
+  confirmation; only `settled` reads as confirmed.
+- No worker shows *Unassigned* and no receipt shows *No receipt*.
+- A receipt whose `order_id` differs from the order is flagged as a mismatch and
+  is not shown as payment for this order.
+- An unknown `status` or guard reason code is shown neutrally with its raw value.
+- Transaction IDs are plain text. No explorer links are made.
 
-Provided snapshots are validated. If the file is invalid the page shows a
-warning and falls back to the demo data. Provided snapshots are not labelled
-Demo.
+## Fixtures and where they come from
+
+None of these were produced by a run of `nogra-intake`: Rust was not installed on
+the machine they were written on. They are **hand-written to the output shape of
+`crates/nogra-intake/src/main.rs`** at `11c5fe6`. The receipt shape follows
+`receipt()` in `packages/payments/adapter.ts` at `7134ec2`. Transaction IDs and
+recipients are made up.
+
+| File | Origin |
+| --- | --- |
+| `quoted.json` | The sample snapshot from the task brief. Quote values match the contract's sample order. |
+| `rejected-over-budget.json` | Same quote with the guard reason `over_budget`, the shape `nogra-intake` prints for a ceiling of 4199. |
+| `rejected-deadline-too-short.json` | Same, with reason `deadline_too_short` and a 2 s window. |
+| `awaiting-approval.json`, `payment-pending.json`, `delivered-settled.json` | Demo only. `nogra-intake` does not produce these states yet. |
+| `receipt-mismatch.json` | Demo only. A receipt for `other-order` on a different order. |
+| `large-amount.json` | Demo only. An amount of 9223372036854775807. |
+
+To check against real output, from the repository root:
+
+```sh
+cargo run --locked -p nogra-intake -- ./mission-control-demo.sqlite3 contracts/examples/order.json > snapshot.json
+```
+
+Then open `snapshot.json` with **Open snapshot…**. Do not commit the SQLite file.
 
 ## Notes
 
 - UI font: [Vazirmatn](https://github.com/rastikerdar/vazirmatn), SIL Open Font
   License 1.1, bundled in `public/fonts`.
-- Times are shown in UTC so a snapshot reads the same on every machine.
+- Built with React, TypeScript and Vite; tests use Vitest and Testing Library.
