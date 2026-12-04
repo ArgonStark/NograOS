@@ -1,0 +1,58 @@
+.os-site {
+  --site-ink: #f1f5f9;
+  --site-muted: #b0bed4;
+  --site-edge: #303b60;
+  --site-link: #b2bfff;
+  background: radial-gradient(ellipse at 86% 20%, #162249 0, transparent 43%), var(--nogra-midnight, #080c20);
+  color: var(--site-ink);
+  min-height: 100vh;
+  font-family: var(--font, system-ui, sans-serif);
+}
+.os-site-width { width: min(1240px, 90%); margin-inline: auto; }
+.os-site a { color: inherit; text-decoration: none; }
+.os-site a:focus-visible { outline: 3px solid #9dbaff; outline-offset: 5px; }
+.os-site-nav { min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--site-edge); }
+.os-wordmark { display: inline-flex; align-items: center; font-size: 24px; font-weight: 750; line-height: 1; letter-spacing: -.06em; }
+.os-wordmark img { margin-right: 9px; }
+.os-wordmark span { color: #a7b3ff; }
+.os-site-nav nav { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(14px, 3vw, 36px); }
+.os-site-nav nav a { font-size: 15px; padding-block: 10px; }
+.os-site nav a:hover, .os-site article a:hover, .os-build a:hover { text-decoration: underline; text-underline-offset: .25em; }
+.os-hero { padding-block: clamp(68px, 9vw, 136px); display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.15fr); gap: clamp(24px, 4vw, 70px); align-items: center; }
+.os-kicker { font: 600 12px/1.5 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--site-link); }
+.os-hero h1 { margin: 18px 0; font-size: clamp(50px, 5.6vw, 86px); font-weight: 620; letter-spacing: -.064em; line-height: 1.04; text-wrap: balance; }
+.os-hero h1 em { font-style: normal; color: #a9b5ff; }
+.os-intro-copy, .os-build p:not(.os-kicker) { color: var(--site-muted); max-width: 46ch; font-size: clamp(17px, 1.45vw, 20px); }
+.os-site .os-launch { display: inline-flex; align-items: center; gap: 18px; margin-top: 25px; padding: 12px 21px; border-radius: 9px; background: #dce5ff; color: #101933; font-weight: 720; }
+.os-launch:hover { background: white; }
+.os-desktop-shot { margin: 0; min-width: 0; }
+.os-desktop-shot a { display: block; padding: 6px; border: 1px solid #445174; background: #151b35; border-radius: 15px; box-shadow: 0 25px 75px #03061c99; }
+.os-desktop-shot img, .os-build img { display: block; width: 100%; height: auto; border-radius: 9px; }
+.os-desktop-shot figcaption { display: flex; align-items: center; gap: 9px; margin: 12px 2px 0; color: var(--site-muted); font: 12px/1.5 var(--mono, monospace); }
+.os-indicator { background: var(--nogra-blue, #3b82f6); border-radius: 50%; width: 7px; height: 7px; }
+.os-system, .os-build { border-top: 1px solid var(--site-edge); padding-block: clamp(40px,6vw,85px); }
+.os-section-intro { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.os-site h2 { font-size: clamp(31px,3.8vw,52px); font-weight: 580; line-height: 1.13; letter-spacing: -.045em; }
+.os-section-intro p, .os-capabilities p { color: var(--site-muted); }
+.os-capabilities { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: clamp(24px,4vw,64px); margin-top: 30px; }
+.os-capabilities article { border-top: 2px solid var(--nogra-indigo, #6366f1); padding-block: 18px; }
+.os-capabilities h3 { font-size: 22px; font-weight: 600; }
+.os-capabilities p { margin: 8px 0 16px; }
+.os-capabilities a, .os-build div > a { color: var(--site-link); font-weight: 650; }
+.os-build { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: clamp(26px,6vw,80px); }
+.os-build h2 { margin: 12px 0; }
+.os-build div > a { display: inline-block; margin-top: 20px; }
+.os-build img { border: 1px solid var(--site-edge); }
+@media (max-width: 800px) {
+  .os-hero, .os-build { grid-template-columns: 1fr; }
+  .os-hero { padding-block: 45px; gap: 35px; }
+  .os-hero h1 { max-width: 14ch; }
+  .os-capabilities { grid-template-columns: 1fr; gap: 5px; }
+}
+@media (max-width: 470px) {
+  .os-site-nav { min-height: 65px; gap: 9px; }
+  .os-site-nav nav { gap: 12px; }
+  .os-site-nav nav a { font-size: 13px; }
+  .os-wordmark { font-size: 20px; }
+  .os-wordmark img { width: 25px; height: 25px; margin-right: 5px; }
+}
