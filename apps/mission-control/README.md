@@ -218,6 +218,36 @@ cargo run --locked -p nogra-intake -- ./mission-control-demo.sqlite3 contracts/e
 
 Then open `snapshot.json` with **Open snapshot…**. Do not commit the SQLite file.
 
+## Brand and colour
+
+The page uses the NograOS mark and palette from `os/branding`. The mark sits beside the
+title on Mission Control, Market and Agent identity (`src/components/Brand.tsx`, decorative,
+the words carry the name), and `public/favicon.svg` and `public/favicon-32.png` are the
+favicon. Colours are custom properties at the top of `src/styles.css`, light by default and
+dark through `prefers-color-scheme`:
+
+- Blue (`--accent`) is interaction: links, buttons, focus. In the light scheme it is darkened to
+  `#1D4ED8` so white button text passes; in the dark scheme it is the reference Nogra Blue
+  `#3B82F6` with Midnight text on buttons.
+- Indigo marks AI capability: the Model context card (`.card-ai`). Indigo as text on dark uses
+  `#818CF8`, because `#6366F1` alone is below 4.5:1 there.
+- Success, needs approval and denied (`--good`, `--wait`, `--bad`) always appear with text.
+
+`src/brand.test.tsx` reads the stylesheets and checks the WCAG contrast of every text and
+control pair in both schemes, that no rule has a hard-coded colour, that every variable used is
+defined, and that the mark and favicon are present. The page layout and the links to Market,
+Agent identity and the order view are unchanged.
+
+To look at it in the two desktop sizes, light and dark (Chrome or Chromium needed):
+
+```sh
+npm run build
+node scripts/capture-ui.mjs docs/brand        # 1366x768 and 1920x1080, light and dark
+```
+
+The files land in `docs/brand/`. `os/branding/tools/desktop-preview.mjs` composes them over the
+wallpaper (see `os/branding/README.md`).
+
 ## Notes
 
 - UI font: [Vazirmatn](https://github.com/rastikerdar/vazirmatn), SIL Open Font
