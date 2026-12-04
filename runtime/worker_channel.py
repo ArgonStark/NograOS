@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import sqlite3
 import sys
@@ -220,6 +221,8 @@ def post(port, endpoint, credential, payload):
                      {"Authorization": "Bearer " + credential, "Content-Type": "application/json"})
         response = conn.getresponse()
         data = response.read(MAX_BODY + 1)
+        if response.status in (401, 403):
+            raise PermissionError("worker credential rejected")
         if response.status not in (200, 204) or len(data) > MAX_BODY:
             raise ValueError(f"worker channel returned HTTP {response.status}")
         return json.loads(data) if data else None
@@ -303,14 +306,43 @@ def work_once(port, credential, model, model_port, *, require_ready_slot=False):
     return "checkpointed"
 
 
+def work_loop(port, credential, model, model_port, stopping):
+    previous = None
+    retry_seconds = 1
+    while not stopping():
+        try:
+            outcome = work_once(port, credential, model, model_port, require_ready_slot=True)
+        except PermissionError:
+            raise
+        except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, http.client.HTTPException):
+            # Report only the state. Model replies and network errors can contain private job data.
+            outcome = "attempt_unavailable"
+        if outcome != previous:
+            print(outcome, flush=True)
+            previous = outcome
+        if outcome == "checkpointed":
+            retry_seconds = 1
+            continue
+        if outcome in ("idle", "model_busy"):
+            retry_seconds = 1
+        for _ in range(retry_seconds):
+            if stopping():
+                return
+            time.sleep(1)
+        if outcome not in ("idle", "model_busy"):
+            retry_seconds = min(15, retry_seconds * 2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8766)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("serve").add_argument("database", type=Path)
     work = sub.add_parser("work-once")
-    work.add_argument("--model", required=True)
-    work.add_argument("--model-port", type=int, default=8080)
+    loop = sub.add_parser("work-loop", help="poll a private queue while the local model is ready")
+    for action in (work, loop):
+        action.add_argument("--model", required=True)
+        action.add_argument("--model-port", type=int, default=8080)
     work.add_argument("--require-ready-slot", action="store_true",
                       help="before claiming, check the warm one-slot, 4096-token llama.cpp profile")
     args = parser.parse_args()
@@ -322,6 +354,16 @@ def main():
             db.executescript(SCHEMA)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.database, credential)) as server:
             server.serve_forever()
+    elif args.action == "work-loop":
+        stop_requested = False
+
+        def finish_poll(signum, frame):
+            nonlocal stop_requested
+            stop_requested = True
+
+        signal.signal(signal.SIGTERM, finish_poll)
+        signal.signal(signal.SIGINT, finish_poll)
+        work_loop(args.port, credential, args.model, args.model_port, lambda: stop_requested)
     else:
         outcome = work_once(args.port, credential, args.model, args.model_port,
                             require_ready_slot=args.require_ready_slot)
