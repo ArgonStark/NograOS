@@ -116,7 +116,8 @@ class InferenceQuoteRolloutSmoke(QuoteSmokeFixture):
     def assert_v2_disabled(self, port, order, *, had_quote=False):
         self.assertEqual(self.public_request(port, "/api/quotes", order=order), (400, {"error": "invalid_order"}))
         prefix = f"/api/orders/{order['order_id']}"
-        self.assertEqual(self.public_request(port, prefix + "/payment"), (404, None))
+        payment = (503, {"error": "payments_disabled"}) if had_quote else (404, None)
+        self.assertEqual(self.public_request(port, prefix + "/payment"), payment)
         # A buyer binding survives rollback. Intake still withholds the private result.
         missing_result = {"error": "result_unavailable"} if had_quote else None
         self.assertEqual(self.public_request(port, prefix + "/result", method="GET"), (404, missing_result))
