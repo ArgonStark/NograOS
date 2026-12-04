@@ -307,11 +307,56 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
                                          for scope in SCOPES if scope != "independent"}}
 
 
-def report(database, evidence_path, *, market_summary=False):
+def qualify_sale(order_id, buyer, owned_accounts, sales, market, items, unused, invalid):
+    report = {"order_id": order_id, "status": "unqualified", "external_gross_atomic": None}
+    if invalid or len(sales) != 1:
+        return dict(report, reason="no_unique_delivered_settlement")
+    sale, = sales
+    tx = sale["transaction_id"]
+    if any(order_id == other_order or tx == other_tx for other_order, other_tx in unused):
+        return dict(report, reason="conflicting_invoice_evidence")
+    if sale["classification"] != "independent":
+        return dict(report, reason="independent_buyer_not_attested")
+    if sale["recipient"] not in owned_accounts:
+        return dict(report, reason="recipient_not_in_operator_inventory")
+
+    payer, timestamp = tx.split("@")
+    mirror_id = payer + "-" + timestamp.replace(".", "-")
+    mirror_ref = f"{MIRROR_DETAIL}{mirror_id}?nonce=0&scheduled=false"
+    hashscan = f"https://hashscan.io/mainnet/transaction/{mirror_id}"
+    archived = market.get("purchase_proofs", [])
+    if not isinstance(archived, list):
+        raise ValueError("invalid purchase archive")
+    if (any(proof["review"]["transactionId"] == tx for proof in archived)
+            or any(item["id"] == "buyer-payment:hedera:mainnet:" + tx or item["ref"] in (mirror_ref, hashscan)
+                   for item in items)):
+        return dict(report, reason="transaction_already_recorded_as_expense_or_refund")
+
+    internal = market.get("internal_recipients", {})
+    if not isinstance(internal, dict):
+        raise ValueError("invalid operator accounts")
+    accounts = list(owned_accounts) + list(internal)
+    if "buyer_account" in market:
+        accounts.append(market["buyer_account"])
+    # The operator's own accounts are private inputs. Only the expected transfer goes to Mirror.
+    expected = {"orderId": order_id, "buyerAccount": buyer, "payTo": sale["recipient"],
+                "feePayer": payer, "transactionId": tx, "amountAtomic": sale["gross_atomic"], "owned": accounts}
+    proc = subprocess.run(["node", str(Path(__file__).with_name("verify-sale-transfer.ts").resolve())],
+                          input=json.dumps(expected), capture_output=True, text=True, check=True, timeout=12)
+    result = decode(proc.stdout)
+    if result["status"] != "confirmed":
+        return dict(report, reason=result["reason"])
+    return {"order_id": order_id, "transaction_id": tx, "status": "qualified",
+            "network": "hedera:mainnet", "asset": "0.0.0", "unit": "tinybar",
+            "external_gross_atomic": sale["gross_atomic"], "consensus_timestamp": result["consensus_timestamp"],
+            "mirror_url": mirror_ref, "hashscan_url": hashscan}
+
+
+def report(database, evidence_path, *, market_summary=False, qualification=None):
     manifest = decode(evidence_path.read_text(encoding="utf-8")) if evidence_path else {"version": 1, "sales": []}
     used_items = {}
     evidence = load_evidence(manifest, used_items)
-    market = manifest.get("market", {}) if market_summary else {}
+    market = manifest.get("market", {}) if market_summary or qualification else {}
     if not isinstance(market, dict):
         raise ValueError("expected market ledger")
     shared = coverage(market.get("unallocated_costs"), used_items, ("market",))
@@ -320,6 +365,15 @@ def report(database, evidence_path, *, market_summary=False):
     sales, invalid = [], 0
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
+        # For a single invoice, scope reads of private documents to that order. Also
+        # reject a transaction that any other stored attempt or delivery claims.
+        invoice_filter = "" if qualification is None else """
+            AND a.order_id = ? AND
+                (SELECT COUNT(*) FROM payment_attempts other WHERE other.order_id=a.order_id) = 1 AND
+                (SELECT COUNT(*) FROM paid_deliveries other WHERE other.order_id=l.order_id) = 1 AND
+                (SELECT COUNT(*) FROM payment_attempts other WHERE other.transaction_id=a.transaction_id) = 1 AND
+                (SELECT COUNT(*) FROM paid_deliveries other WHERE other.transaction_id=l.transaction_id) = 1
+        """
         candidates = db.execute("""
             SELECT a.order_id, a.transaction_id, s.request_json, s.snapshot_json, d.result_json, p.quote, l.receipt_json
             FROM payment_attempts a
@@ -328,8 +382,7 @@ def report(database, evidence_path, *, market_summary=False):
             JOIN admissions s ON s.order_id = a.order_id
             JOIN deliveries d ON d.order_id = a.order_id
             WHERE a.status = 'settled' AND d.state = 'delivered'
-            ORDER BY a.order_id, a.transaction_id
-        """)
+        """ + invoice_filter + " ORDER BY a.order_id, a.transaction_id", (qualification[0],) if qualification else ())
         for row in candidates:
             sale = matched_receipt(row)
             if sale is None:
@@ -361,6 +414,8 @@ def report(database, evidence_path, *, market_summary=False):
             if costs["complete"]:
                 sale["net_profit_atomic"] = str(net - int(costs["recorded_atomic"]))
         output.append(sale)
+    if qualification:
+        return qualify_sale(*qualification, output, market, all_items + shared["items"], evidence, invalid)
     totals = {}
     for scope in SCOPES:
         group = [s for s in output if s["classification"] == scope]
@@ -385,10 +440,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("--evidence", type=Path)
-    parser.add_argument("--market-summary", action="store_true", help="summarize the local market operating ledger")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--market-summary", action="store_true", help="summarize the local market operating ledger")
+    mode.add_argument("--qualify-sale", metavar="ORDER_ID", help="check one delivered invoice against mainnet")
+    parser.add_argument("--buyer", help="independently identified external debit account for this invoice")
+    parser.add_argument("--owned-account", action="append", default=[], help="operator-owned HBAR account (repeatable)")
     args = parser.parse_args()
+    qualification = None
+    if args.qualify_sale is not None:
+        if not (ORDER.fullmatch(args.qualify_sale) and args.buyer and args.owned_account and args.evidence):
+            parser.error("--qualify-sale requires an order ID, --evidence, --buyer and --owned-account")
+        qualification = (args.qualify_sale, args.buyer, args.owned_account)
+    elif args.buyer or args.owned_account:
+        parser.error("--buyer and --owned-account apply to --qualify-sale")
     try:
-        print(json.dumps(report(args.database, args.evidence, market_summary=args.market_summary), indent=2))
+        result = report(args.database, args.evidence, market_summary=args.market_summary, qualification=qualification)
+        print(json.dumps(result, indent=2))
+        if qualification and result["status"] != "qualified":
+            sys.exit(3)
     except EvidenceConflict as exc:
         sys.exit(str(exc))
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, subprocess.SubprocessError):

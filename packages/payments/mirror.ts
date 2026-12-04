@@ -61,7 +61,7 @@ export async function readNativeHbarPayment(read: MirrorNodeReader, transactionI
         !emptyArray(record.get('token_transfers')) || !emptyArray(record.get('nft_transfers'))) return null;
     const list = record.get('transfers');
     if (list?.type !== 'array') return null;
-    const transfers = [];
+    const transfers: {account: string; amount: bigint; direct: boolean}[] = [];
     for (const row of list.children ?? []) {
       const entry = fields(row);
       const account = entry?.get('account')?.value;
@@ -69,9 +69,13 @@ export async function readNativeHbarPayment(read: MirrorNodeReader, transactionI
       if (!entry || typeof account !== 'string' || amount === null) return null;
       transfers.push({ account, amount, direct: entry.get('is_approval')?.value === false });
     }
+    // The single-transaction handler queries assessed_custom_fee and omits the key when
+    // there are no rows. The list handler does not provide equivalent fee evidence.
+    const assessed = record.get('assessed_custom_fees');
+    const noAssessedFees = emptyArray(assessed) || (assessed === undefined && root?.size === 1);
     return {
       url, timestamp, transfers, fee: int64(record.get('charged_tx_fee'), text),
-      noCustomFeesOrRewards: emptyArray(record.get('assessed_custom_fees')) && emptyArray(record.get('staking_reward_transfers')),
+      noCustomFeesOrRewards: noAssessedFees && emptyArray(record.get('staking_reward_transfers')),
     };
   } catch {
     return null;

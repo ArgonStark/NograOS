@@ -2,6 +2,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -142,6 +143,73 @@ class RevenueCLI(unittest.TestCase):
                                 "ref": f"https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/{mirror_id}"
                                        "?nonce=0&scheduled=false"})
         return review, record, item, replay["cost_item"]
+
+    def test_qualify_sale_requires_external_principal_delivered_invoice_and_no_cost_overlap(self):
+        review, wire, item, _ = self.verified_purchase_fixture()
+        key = self.sale(review["orderId"], tx=review["transactionId"], price=review["amountAtomic"], pay_to=review["payTo"])
+        self.db.commit()
+        sale = dict(key, classification="independent", classification_ref="private/client-contract")
+        patch = self.manifest.with_suffix(".mjs")
+        patch.write_text(r"""
+            import {appendFileSync, readFileSync} from "node:fs";
+            globalThis.fetch = async request => {
+              appendFileSync(process.env.READ_LOG, JSON.stringify([request.method, request.url]) + "\n");
+              return new Response(readFileSync(process.env.MIRROR_FIXTURE));
+            };
+        """)
+        archive = self.manifest.with_suffix(".mirror")
+        log = self.manifest.with_suffix(".log")
+        del wire["assessed_custom_fees"]  # Mainnet detail omits an empty fee aggregation.
+        archive.write_text(json.dumps({"transactions": [wire]}))
+        env = dict(os.environ, NODE_OPTIONS=f"--import={patch.as_uri()}", MIRROR_FIXTURE=str(archive), READ_LOG=str(log))
+        before = self.database.read_bytes()
+
+        def run(rows=(sale,), market=None, buyer=None, owned=None, status=3):
+            self.manifest.write_text(json.dumps({"version": 1, "sales": rows, "market": market or {}}))
+            proc = subprocess.run([sys.executable, "-B", str(CLI), str(self.database), "--evidence", str(self.manifest),
+                                   "--qualify-sale", key["order_id"], "--buyer", buyer or review["buyerAccount"],
+                                   "--owned-account", owned or review["payTo"]], env=env, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, status, proc.stderr)
+            self.assertNotIn(PRIVATE, proc.stdout + proc.stderr)
+            self.assertNotIn("private/client-contract", proc.stdout + proc.stderr)
+            self.assertEqual(self.database.read_bytes(), before)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["status"], "qualified" if status == 0 else "unqualified")
+            if status:
+                self.assertIsNone(report["external_gross_atomic"])
+                self.assertNotIn("hashscan_url", report)
+            return report
+
+        for scope in ("unknown", "internal", "fixture", "test"):
+            self.assertEqual(run([dict(sale, classification=scope)])["reason"], "independent_buyer_not_attested")
+        self.assertEqual(run([dict(sale, classification_ref=None)])["reason"], "independent_buyer_not_attested")
+        self.assertEqual(run([sale, dict(sale, order_id="another-invoice")])["reason"], "conflicting_invoice_evidence")
+        self.assertEqual(run(market={"buyer_account": review["buyerAccount"]})["reason"], "account_roles_conflict")
+        self.assertEqual(run(buyer=review["feePayer"])["reason"], "account_roles_conflict")
+        self.assertEqual(run(owned="0.0.999")["reason"], "recipient_not_in_operator_inventory")
+        internal = {review["buyerAccount"]: "private/ownership"}
+        self.assertEqual(run(market={"internal_recipients": internal})["reason"], "account_roles_conflict")
+        alias = dict(item, id="invoice-fee", ref=item["ref"].replace("nonce=0&scheduled=false","scheduled=false&nonce=0"))
+        self.assertEqual(run(market={"unallocated_costs": {"complete": False, "items": [alias]}})["reason"],
+                         "transaction_already_recorded_as_expense_or_refund")
+        self.assertEqual(run(market={"purchase_proofs": [{"review": review}]})["reason"],
+                         "transaction_already_recorded_as_expense_or_refund")
+        self.assertFalse(log.exists())
+        result = run([sale, sale], status=0)
+        self.assertEqual(result["external_gross_atomic"], review["amountAtomic"])
+        self.assertEqual(result["consensus_timestamp"], wire["consensus_timestamp"])
+        self.assertEqual(result["hashscan_url"], "https://hashscan.io/mainnet/transaction/" + wire["transaction_id"])
+        self.assertEqual(result["mirror_url"], item["ref"])
+        self.assertEqual(result, run(status=0))
+        self.assertEqual(run(buyer="0.0.966")["reason"], "mainnet_transfer_unverified")
+        archive.write_text(json.dumps({"transactions": [dict(wire, memo_base64="d3Jvbmc=")]}))
+        self.assertEqual(run()["reason"], "mainnet_transfer_unverified")
+        self.assertEqual([json.loads(line) for line in log.read_text().splitlines()], [["GET", item["ref"]]] * 4)
+        self.db.execute("UPDATE deliveries SET state='queued'")
+        self.db.commit()
+        before = self.database.read_bytes()
+        self.assertEqual(run()["reason"], "no_unique_delivered_settlement")
+        self.assertEqual(len(log.read_text().splitlines()), 4)
 
     def test_verified_buyer_debit_flows_once_to_operator_selected_sale(self):
         sale = self.sale("operator-selected-sale")

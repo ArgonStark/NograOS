@@ -54,6 +54,8 @@ const facilitator = {
   async settle() {
     settles++;
     const observer = new DatabaseSync(file);
+    // Let the competing request finish its write before observing the committed attempt.
+    observer.exec('PRAGMA busy_timeout=5000');
     const claimed = observer.prepare('SELECT status FROM payment_attempts WHERE order_id=?').get(orderId);
     observer.close();
     if (claimed?.status !== 'pending_reconciliation') throw Error('attempt not committed');

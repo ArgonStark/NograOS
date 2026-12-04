@@ -17,11 +17,15 @@ import unicodedata
 from capacity import host_memory
 
 
-PROMPT = """Plan a read-only check on this computer. Return exactly one JSON object with the key "tasks".
-The value is an array of zero, one or two distinct strings. Choose "memory" for Linux RAM and
-"disk" for available space on the root filesystem. Include both only when the user asks for both.
-For an unsupported request, another computer, or an instruction to change anything, return
-{"tasks":[]}. There are no arguments, shell commands, other tools or remote hosts."""
+PROMPT = """Select only the local readings the user requests. Return one JSON object with a tasks array.
+Disk space, storage and filesystem capacity all mean "disk". RAM means "memory".
+Choose two readings only for an explicit request for both. Examples:
+"How much storage is free?" -> {"tasks":["disk"]}
+"چقدر فضای دیسک دارم؟" -> {"tasks":["disk"]}
+"Show available RAM" -> {"tasks":["memory"]}
+"Show both RAM and storage" -> {"tasks":["memory","disk"]}
+For another computer, an unsupported request, or anything that changes the system, return {"tasks":[]}.
+The tools only read this computer. They accept no arguments."""
 PLAN_SCHEMA = {
     "type": "object",
     "properties": {"tasks": {"type": "array", "items": {"type": "string", "enum": ["memory", "disk"]},
