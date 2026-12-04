@@ -67,12 +67,11 @@ export async function readNativeHbarPayment(read: MirrorNodeReader, transactionI
       const account = entry?.get('account')?.value;
       const amount = int64(entry?.get('amount'), text);
       if (!entry || typeof account !== 'string' || amount === null) return null;
-      transfers.push({ account, amount, direct: !entry.has('is_approval') || entry.get('is_approval')?.value === false });
+      transfers.push({ account, amount, direct: entry.get('is_approval')?.value === false });
     }
     return {
       url, timestamp, transfers, fee: int64(record.get('charged_tx_fee'), text),
-      hasOtherFeesOrRewards: ['assessed_custom_fees', 'staking_reward_transfers'].some(
-        key => record.has(key) && !emptyArray(record.get(key))),
+      noCustomFeesOrRewards: emptyArray(record.get('assessed_custom_fees')) && emptyArray(record.get('staking_reward_transfers')),
     };
   } catch {
     return null;

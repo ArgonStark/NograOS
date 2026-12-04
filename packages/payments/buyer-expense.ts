@@ -17,7 +17,7 @@ export async function verifyBuyerExpense(review: BuyerReview, transactionId: str
       !positiveTinybar(amountAtomic) || !positiveTinybar(maxTinybar) || BigInt(amountAtomic) > BigInt(maxTinybar)) return unverified;
 
   const record = await readNativeHbarPayment(read, transactionId, orderId);
-  if (!record || record.fee === null || record.fee < 0n || record.hasOtherFeesOrRewards) return unverified;
+  if (!record || record.fee === null || record.fee < 0n || !record.noCustomFeesOrRewards) return unverified;
 
   const principal = BigInt(amountAtomic);
   let buyerDebited = false;

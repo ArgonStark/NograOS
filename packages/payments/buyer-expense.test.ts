@@ -17,8 +17,11 @@ const row = JSON.stringify({
   memo_base64: Buffer.from('task-7').toString('base64'), charged_tx_fee: 7,
   token_transfers: [], nft_transfers: [], staking_reward_transfers: [], assessed_custom_fees: [],
   transfers: [
-    { account: review.buyerAccount, amount: 'debit' }, { account: review.payTo, amount: 'credit' },
-    { account: review.feePayer, amount: -7 }, { account: '0.0.3', amount: 2 }, { account: '0.0.98', amount: 5 },
+    { account: review.buyerAccount, is_approval: false, amount: 'debit' },
+    { account: review.payTo, is_approval: false, amount: 'credit' },
+    { account: review.feePayer, is_approval: false, amount: -7 },
+    { account: '0.0.3', is_approval: false, amount: 2 },
+    { account: '0.0.98', is_approval: false, amount: 5 },
   ],
 }).replace('"debit"', '-' + amount).replace('"credit"', amount);
 const response = (...rows: string[]) => new Response('{"transactions":[' + rows.join(',') + ']}');
@@ -68,7 +71,7 @@ test('wrong buyer, seller, principal, order or fee evidence cannot confirm a pur
     row.replace('-' + amount, '-9223372036854775806'), row.replace(':' + amount, ':9223372036854775806'),
     row.replace('-' + amount, '"-' + amount + '"'), row.replace('-' + amount, '-9223372036854775809'),
     row.replace(':-7', ':-8'), row.replace(':5}', ':4}'), row.replace(':-7', ':"-7"'),
-    row.replace(':-7', ':-7,"is_approval":true'), row.replace(':-7', ':-7,"amount":-7'),
+    row.replace('"is_approval":false', '"is_approval":true'), row.replace(':-7', ':-7,"amount":-7'),
     row.replace(':"SUCCESS"', ':"FAIL","result":"SUCCESS"'),
     row.replace('dGFzay03', 'dGFzay04'),
     row.replace(mirrorId, '0.0.93-1796323950-000000002'), row.replace(':false', ':true'),
@@ -76,12 +79,29 @@ test('wrong buyer, seller, principal, order or fee evidence cannot confirm a pur
     row.replace('"token_transfers":[]', '"token_transfers":[{}]'),
     row.replace('"assessed_custom_fees":[]', '"assessed_custom_fees":[{}]'),
     row.replace('"staking_reward_transfers":[]', '"staking_reward_transfers":[{}]'),
-    row.replace('"amount":-7', '"amount":-7},{"account":"0.0.91","amount":0'),
+    row.replace('"amount":-7', '"amount":-7},{"account":"0.0.91","is_approval":false,"amount":0'),
   ]) {
     assert.notEqual(changed, row);
     assert.deepEqual(await verifyBuyerExpense(review, review.transactionId, async () => response(changed)), unverified);
   }
 });
+
+for (const account of [review.buyerAccount, review.payTo, review.feePayer, '0.0.3', '0.0.98']) {
+  test(`missing is_approval on the HBAR transfer for ${account} leaves the purchase unverified`, async () => {
+    const field = `"account":"${account}"`;
+    const incomplete = row.replace(field + ',"is_approval":false', field);
+    assert.notEqual(incomplete, row);
+    assert.deepEqual(await verifyBuyerExpense(review, review.transactionId, async () => response(incomplete)), unverified);
+  });
+}
+
+for (const field of ['assessed_custom_fees', 'staking_reward_transfers']) {
+  test(`missing ${field} leaves the purchase unverified`, async () => {
+    const incomplete = row.replace(`"${field}":[],`, '');
+    assert.notEqual(incomplete, row);
+    assert.deepEqual(await verifyBuyerExpense(review, review.transactionId, async () => response(incomplete)), unverified);
+  });
+}
 
 test('ambiguous records, pagination and unavailable proof produce no ledger evidence', async () => {
   for (const read of [
