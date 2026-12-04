@@ -1,0 +1,17 @@
+# NograOS defaults. These sit in the system dconf database "nogra", below
+# anything the user has set, so a wallpaper or accent colour the user picked
+# stays. Nothing here is locked.
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/nogra/nogra-light.png'
+picture-uri-dark='file:///usr/share/backgrounds/nogra/nogra-dark.png'
+picture-options='zoom'
+primary-color='#e6ecfa'
+secondary-color='#080c20'
+
+[org/gnome/desktop/screensaver]
+picture-uri='file:///usr/share/backgrounds/nogra/nogra-dark.png'
+picture-options='zoom'
+primary-color='#080c20'
+
+[org/gnome/desktop/interface]
+accent-color='blue'

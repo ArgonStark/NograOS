@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>NograOS</name>
+    <filename>/usr/share/backgrounds/nogra/nogra-light.png</filename>
+    <filename-dark>/usr/share/backgrounds/nogra/nogra-dark.png</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#e6ecfa</pcolor>
+    <scolor>#080c20</scolor>
+  </wallpaper>
+</wallpapers>
