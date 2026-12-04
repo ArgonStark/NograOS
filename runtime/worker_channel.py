@@ -7,11 +7,13 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -170,7 +172,50 @@ def complete(db, owner, body):
         return True
 
 
-def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN):
+# Creating this table opts this database into renewable capacity. Checkout fails
+# closed on an empty/expired row, including after a queue restart or lost worker.
+OFFER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS worker_offer_heartbeat (
+    slot INTEGER PRIMARY KEY CHECK(slot=1), owner BLOB NOT NULL,
+    profile TEXT NOT NULL, max_window_s INTEGER NOT NULL, fresh_until_s INTEGER NOT NULL
+)
+"""
+OFFER_INTERVAL = 5
+OFFER_FRESH_SECONDS = 15
+
+
+def publish_capacity(db, owner, profile, expected_profile, max_window):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        busy = db.execute("""
+            SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('queued','running')) OR
+                   EXISTS(SELECT 1 FROM worker_leases WHERE completed=0 AND expires_s>unixepoch())
+        """).fetchone()[0]
+        if profile != expected_profile or busy:
+            db.execute("DELETE FROM worker_offer_heartbeat WHERE slot=1")
+            return False
+        db.execute("""
+            INSERT INTO worker_capacity(slot, available_until_s) VALUES(1, unixepoch()+?)
+            ON CONFLICT(slot) DO UPDATE SET available_until_s=
+                max(excluded.available_until_s, coalesce(worker_capacity.reserved_until_s,0))
+        """, (max_window + OFFER_INTERVAL,))
+        db.execute("""
+            INSERT OR REPLACE INTO worker_offer_heartbeat
+                (slot,owner,profile,max_window_s,fresh_until_s) VALUES(1,?,?,?,unixepoch()+?)
+        """, (owner, profile, max_window, OFFER_FRESH_SECONDS))
+        return True
+
+
+def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN,
+                capacity_window=None, capacity_profile=None):
+    if capacity_window is not None or capacity_profile is not None:
+        if (type(capacity_window) is not int or not 1 <= capacity_window <= 300 or
+                not isinstance(capacity_profile, str) or not re.fullmatch(r"[a-f0-9]{64}", capacity_profile)):
+            raise ValueError("capacity publication needs a 1-300 second window and a pinned profile")
+        with closing(connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(OFFER_SCHEMA)
+            db.execute("DELETE FROM worker_offer_heartbeat")
     if settled_recipient is not None:
         validate_recipient(settled_recipient)
         if not intake_bin.is_file() or not os.access(intake_bin, os.X_OK):
@@ -218,7 +263,9 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), ("Bearer " + credential).encode()):
                 return self.reply(401)
-            if self.path not in ("/worker/claim", "/worker/renew", "/worker/complete",
+            if self.path == "/worker/capacity" and capacity_window is None:
+                return self.reply(404)
+            if self.path not in ("/worker/capacity", "/worker/claim", "/worker/renew", "/worker/complete",
                                  "/worker/context/claim", "/worker/context/complete", "/worker/context/release"):
                 return self.reply(404)
             lengths = self.headers.get_all("Content-Length", [])
@@ -240,6 +287,13 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
                 if not isinstance(body, dict):
                     raise ValueError("invalid body")
                 with closing(connect(path)) as db:
+                    if self.path == "/worker/capacity":
+                        if set(body) != {"profile_sha256"} or (body["profile_sha256"] is not None and
+                                (not isinstance(body["profile_sha256"], str) or
+                                 not re.fullmatch(r"[a-f0-9]{64}", body["profile_sha256"]))):
+                            raise ValueError("invalid capacity readiness")
+                        offered = publish_capacity(db, owner, body["profile_sha256"], capacity_profile, capacity_window)
+                        return self.reply(200, {"available": offered})
                     if self.path == "/worker/context/claim":
                         if body:
                             raise ValueError("invalid context claim")
@@ -390,7 +444,25 @@ def check_once(port, credential, model, model_port, intake_bin):
     return report["decision"]
 
 
-def work_loop(port, credential, model, model_port, stopping, *, context_intake_bin=None):
+def idle_profile(model, port):
+    # Bound the whole probe, including slow status bodies. The child never
+    # inherits a queue credential and only sends loopback model metadata GETs.
+    from context_fit import __file__ as profile_module
+    try:
+        probe = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import sys; from context_fit import profile; print(profile(int(sys.argv[2]), sys.argv[1]))",
+             model, str(port)], cwd=Path(profile_module).parent, env={}, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=3, text=True)
+        measured = probe.stdout.strip()
+        return measured if re.fullmatch(r"[a-f0-9]{64}", measured) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def work_loop(port, credential, model, model_port, stopping, *, context_intake_bin=None, publish=False):
+    next_offer = 0.0
+    offered = False
     previous = None
     retry_seconds = 1
     while not stopping():
@@ -403,6 +475,20 @@ def work_loop(port, credential, model, model_port, stopping, *, context_intake_b
         except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, http.client.HTTPException):
             # Report only the state. Model replies and network errors can contain private job data.
             outcome = "attempt_unavailable"
+        if publish and not stopping():
+            try:
+                if outcome in ("idle", "fits", "too_large") and time.monotonic() >= next_offer:
+                    measured = idle_profile(model, model_port)
+                    response = post(port, "capacity", credential, {"profile_sha256": measured})
+                    offered = isinstance(response, dict) and response.get("available") is True
+                    next_offer = time.monotonic() + OFFER_INTERVAL
+                elif offered and outcome not in ("idle", "fits", "too_large"):
+                    post(port, "capacity", credential, {"profile_sha256": None})
+                    offered = False
+            except PermissionError:
+                raise
+            except (OSError, ValueError, http.client.HTTPException):
+                next_offer = time.monotonic() + OFFER_INTERVAL
         if outcome != previous:
             print(outcome, flush=True)
             previous = outcome
@@ -425,11 +511,14 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     serve = sub.add_parser("serve")
     serve.add_argument("database", type=Path)
+    serve.add_argument("--capacity-window-seconds", type=int, help="maximum renewable order window (1-300 seconds)")
+    serve.add_argument("--capacity-profile-sha256", help="operator-pinned worker profile for renewable offers")
     serve.add_argument("--settled-recipient", help="hand off the current settled reservation for this merchant on claim")
     serve.add_argument("--intake-bin", type=Path, default=DEFAULT_INTAKE_BIN,
                        help="trusted order validator for settled reservation handoff")
     work = sub.add_parser("work-once")
     loop = sub.add_parser("work-loop", help="poll a private queue while the local model is ready")
+    loop.add_argument("--publish-capacity", action="store_true", help="publish the actual idle profile to an opted-in queue")
     check = sub.add_parser("check-once", help="measure one requested order on the local model")
     for action in (work, loop, check):
         action.add_argument("--model", required=True)
@@ -447,7 +536,8 @@ def main():
         with closing(connect(args.database)) as db:
             db.executescript(SCHEMA + context_channel.SCHEMA)
         handler = handler_for(args.database, credential, settled_recipient=args.settled_recipient,
-                              intake_bin=args.intake_bin.resolve())
+                              intake_bin=args.intake_bin.resolve(), capacity_window=args.capacity_window_seconds,
+                              capacity_profile=args.capacity_profile_sha256)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     elif args.action == "work-loop":
@@ -460,7 +550,8 @@ def main():
         signal.signal(signal.SIGTERM, finish_poll)
         signal.signal(signal.SIGINT, finish_poll)
         work_loop(args.port, credential, args.model, args.model_port, lambda: stop_requested,
-                  context_intake_bin=args.context_intake_bin.resolve(strict=True) if args.context_intake_bin else None)
+                  context_intake_bin=args.context_intake_bin.resolve(strict=True) if args.context_intake_bin else None,
+                  publish=args.publish_capacity)
     elif args.action == "check-once":
         outcome = check_once(args.port, credential, args.model, args.model_port, args.intake_bin.resolve(strict=True))
         print(outcome)
