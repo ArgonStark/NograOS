@@ -26,7 +26,7 @@ export function ModelContextView({ check, source }: { check: ModelContext; sourc
     too_large: "Exceeds context window",
   };
   return (
-    <section className="card" aria-labelledby="model-context-h">
+    <section className="card card-ai" aria-labelledby="model-context-h">
       <h3 id="model-context-h">Model context</h3>
       <p className="big" role="status">{expired ? "Measurement expired" : labels[check.state]}</p>
       {!live && <p className="muted">{source.kind === "runtime" ? "Last received state" :

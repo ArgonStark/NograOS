@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Brand } from "./components/Brand";
 import { MissionView } from "./components/MissionView";
 import { ResultPanel, type ResultState } from "./components/ResultPanel";
 import { RuntimeForm } from "./components/RuntimeForm";
@@ -193,10 +194,7 @@ export function App({ load = fetchSnapshot, loadResult = fetchResult, now = Date
   return (
     <div className="shell">
       <header className="top">
-        <div>
-          <p className="eyebrow">NograOS</p>
-          <h1>Mission Control</h1>
-        </div>
+        <Brand title="Mission Control" />
         <div className="top-actions">
           <a className="market-link" href="?view=market">Market</a>
           <span className="readonly">Read-only</span>

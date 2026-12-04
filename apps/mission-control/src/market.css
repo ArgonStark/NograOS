@@ -1,5 +1,5 @@
 .market-link, .market-links a, .market-contract a {
-  color: var(--ember);
+  color: var(--accent);
   font-weight: 600;
   text-underline-offset: 3px;
 }
