@@ -2,6 +2,8 @@
 
 For a single enrolled worker, run `python3 runtime/worker_channel.py serve orders.sqlite3` on the queue host. Set `NOGRA_WORKER_TOKEN` to the same independently generated, high-entropy alphanumeric secret (at least 32 characters) in the server and worker environments. The server requires an existing queue database and binds only to IPv4 loopback on port 8766. The operator can forward that port through an authenticated SSH connection initiated from the worker LAN. The worker's model server remains on its own loopback port.
 
+To hand off a paid reservation on the next authenticated worker claim, start the queue server with `serve orders.sqlite3 --settled-recipient 0.0.1234 --intake-bin /path/to/nogra-intake`, substituting the configured checkout recipient and built validator. The claim checks the current slot, original checkout binding, settled receipt and validated request before issuing a lease. An unconfirmed, expired or mismatched reservation creates no delivery. The default server consumes the existing queue. Use `delivery.py recover-settled` to reconcile historical or expired reservations separately.
+
 Run `python3 runtime/worker_channel.py work-once --model MODEL_ALIAS --require-ready-slot` for the measured llama.cpp profile on the worker side of the tunnel. After a successful check it processes at most one document and prints `checkpointed` or `idle`. Use `--port PORT` before the subcommand to select a different local tunnel port. The public web server continues serving its demo and has no worker, order, status or result proxy.
 
 With `--require-ready-slot`, the worker reads the model alias from `/v1/models` and the current slot state from `/slots` on its local model port before contacting the queue. A busy slot prints `model_busy` and exits successfully so a polling operator can try again. An unreachable server, mismatched model or unexpected slot configuration exits with status 1. In both cases the order stays available to another worker. This measures availability at poll time; a separate process can still start inference afterward. Omit the option for compatible inference servers without llama.cpp slot telemetry.
@@ -49,3 +51,26 @@ Read the result on the queue host:
 `pending` and `checking` indicate work in progress. A completed check returns `fits` or `too_large`, the prompt token count for each document, the request and model-profile digests, and an expiration time. The queue checks the original quote and request again when accepting and reading the result. Reports expire at the earliest of 20 seconds after completion, the end of the 40-second worker lease, or the quote deadline. To refresh an expired report while the quote remains valid, request another check. A worker that cannot measure the request releases its lease for retry. If the worker disconnects, another worker can reclaim unfinished work after lease expiry.
 
 This channel measures prompt size. A purchase implementation must match the expected profile, obtain a capacity reservation, and verify both at the point it accepts a first payment attempt. The context check itself never creates a delivery or payment.
+
+## Private buyer result reads
+
+Start the private quote service with the rebuilt `nogra-intake` binary and `--buyer-results`
+to support order-specific result reads. A buyer generates 32 random bytes with a cryptographic
+random source and keeps their 64-character lowercase hex encoding. Use a fresh secret for
+each order and retain it across retries.
+
+| Request | Credentials | Response |
+| --- | --- | --- |
+| `POST /api/quotes` | Existing intake bearer plus `Nogra-Result-Token: <buyer secret>` | The original admission snapshot. An approved quote also includes `Link: </api/orders/ORDER_ID/result>; rel="result"`. |
+| `GET /api/orders/ORDER_ID/result` on the same quote listener | `Authorization: Bearer <buyer secret>` | The existing order result JSON once a paid delivery has completed. |
+
+Admission and the SHA-256 digest of the decoded secret commit in one SQLite transaction.
+A retry must present the original order content and secret. A conflicting request returns
+409. Orders created without a buyer token keep their original quote workflow and cannot
+acquire one later. Losing the secret also loses access to this reader. Send the secret
+only in the named headers over the private tunnel or a trusted TLS connection.
+
+Result responses use `Cache-Control: no-store`. Missing or malformed credentials return 401.
+Unknown orders, mismatched credentials and undelivered results share a 404 response.
+The option is off by default. This listener binds to loopback; the public Caddy routes keep
+the order API disabled.

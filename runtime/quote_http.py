@@ -2,6 +2,7 @@
 """Accept authenticated quote requests on loopback and delegate admission to nogra-intake."""
 import argparse
 from contextlib import closing
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -15,6 +16,7 @@ import threading
 import time
 
 import context_channel
+from serve import read_delivery
 
 MAX_BODY = 256 * 1024
 RECEIVE_SECONDS = 5
@@ -39,9 +41,47 @@ def request_quoted_check(database, raw, snapshot_bytes):
         raise ValueError("quote expired")
 
 
-def handler_for(database, binary, token, *, request_context_check=False):
+def result_digest(value):
+    # A canonical hex encoding of 32 buyer-generated random bytes.
+    if not re.fullmatch(r"[a-f0-9]{64}", value):
+        return None
+    return hashlib.sha256(bytes.fromhex(value)).hexdigest()
+
+
+def read_buyer_result(database, order_id, digest):
+    missing = (404, b'{"error":"result_unavailable"}')
+    if not Path(database).is_file():
+        return missing
+    with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("BEGIN")
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='result_readers' AND type='table'").fetchone():
+            return missing
+        reader = db.execute("""SELECT token_digest FROM result_readers JOIN admissions USING(order_id)
+                               WHERE order_id=?""", (order_id,)).fetchone()
+        if not reader or not hmac.compare_digest(reader[0], digest):
+            return missing
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='paid_deliveries' AND type='table'").fetchone():
+            return missing
+        if not db.execute("SELECT 1 FROM paid_deliveries WHERE order_id=?", (order_id,)).fetchone():
+            return missing
+        delivery = read_delivery(db, order_id)
+        if not delivery or delivery[0] != "delivered":
+            return missing
+        result = json.loads(delivery[5])
+        if not isinstance(result, dict) or result.get("order_id") != order_id:
+            raise ValueError("stored result does not match the admission")
+        return 200, delivery[5].encode("utf-8")
+
+
+def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False, min_order_tinybar=None):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
         raise ValueError("Set NOGRA_INTAKE_TOKEN to a dedicated random alphanumeric token of at least 32 characters.")
+    command = [binary]
+    if min_order_tinybar is not None:
+        if (not isinstance(min_order_tinybar, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", min_order_tinybar)
+                or int(min_order_tinybar) > 2**63 - 1):
+            raise ValueError("--min-order-tinybar requires an integer from 1 to 9223372036854775807 in canonical decimal form")
+        command.extend(["--min-order-tinybar", min_order_tinybar])
     authorization = ("Bearer " + token).encode("ascii")
 
     class Handler(BaseHTTPRequestHandler):
@@ -69,13 +109,15 @@ def handler_for(database, binary, token, *, request_context_check=False):
         def log_message(self, fmt, *args):
             pass
 
-        def reply(self, status, data):
+        def reply(self, status, data, *, result_link=None):
             self.close_connection = True
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                if result_link:
+                    self.send_header("Link", f'<{result_link}>; rel="result"')
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(data)
@@ -86,12 +128,34 @@ def handler_for(database, binary, token, *, request_context_check=False):
             # The standard HTML error page can echo parts of the request line.
             self.reply(code, b'{"error":"http_error"}')
 
+        def do_GET(self):
+            route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/result", self.path)
+            if not buyer_results or not route:
+                return self.reply(404, b'{"error":"not_found"}')
+            auth = self.headers.get_all("Authorization", [])
+            match = re.fullmatch(r"Bearer ([a-f0-9]{64})", auth[0]) if len(auth) == 1 else None
+            if not match:
+                return self.reply(401, b'{"error":"unauthorized"}')
+            try:
+                status, data = read_buyer_result(database, route[1], result_digest(match[1]))
+                return self.reply(status, data)
+            except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
+                return self.reply(503, b'{"error":"result_unavailable"}')
+
         def do_POST(self):
             if self.path != "/api/quotes":
                 return self.reply(404, b'{"error":"not_found"}')
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), authorization):
                 return self.reply(401, b'{"error":"unauthorized"}')
+            readers = self.headers.get_all("Nogra-Result-Token", [])
+            reader = None
+            if readers:
+                if not buyer_results:
+                    return self.reply(400, b'{"error":"buyer_results_disabled"}')
+                reader = result_digest(readers[0]) if len(readers) == 1 else None
+                if reader is None or hmac.compare_digest(readers[0], token):
+                    return self.reply(400, b'{"error":"invalid_result_token"}')
             media = self.headers.get_all("Content-Type", [])
             if len(media) != 1 or not re.fullmatch(
                 r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', media[0], re.I | re.ASCII
@@ -112,7 +176,8 @@ def handler_for(database, binary, token, *, request_context_check=False):
                 return self.reply(400, b'{"error":"incomplete_request"}')
 
             try:
-                proc = subprocess.run([binary, "--stdin", database], input=raw, stdout=subprocess.PIPE,
+                args = [*command, "--stdin-with-result", database, reader] if reader else [*command, "--stdin", database]
+                proc = subprocess.run(args, input=raw, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env={}, timeout=10)
             except (OSError, subprocess.TimeoutExpired):
                 return self.reply(503, b'{"error":"intake_unavailable"}')
@@ -127,7 +192,13 @@ def handler_for(database, binary, token, *, request_context_check=False):
                     request_quoted_check(database, raw, proc.stdout)
                 except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
                     return self.reply(503, b'{"error":"context_check_unavailable"}')
-            self.reply(200, proc.stdout)
+            link = None
+            if reader:
+                # The buyer already holds the token; the response carries only the authorized result path.
+                order = json.loads(proc.stdout)
+                if order["status"] == "quoted":
+                    link = "/api/orders/" + order["order_id"] + "/result"
+            self.reply(200, proc.stdout, result_link=link)
 
     return Handler
 
@@ -137,13 +208,17 @@ if __name__ == "__main__":
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument("--intake-bin", type=Path, default=DEFAULT_BINARY)
+    parser.add_argument("--min-order-tinybar", help="operator minimum quote in tinybar for newly admitted orders")
     parser.add_argument("--request-context-check", action="store_true",
                         help="request a private worker context check for each approved quote")
+    parser.add_argument("--buyer-results", action="store_true",
+                        help="bind a buyer-supplied result token to a new order and enable private result reads")
     args = parser.parse_args()
     try:
         binary = args.intake_bin.resolve(strict=True)
         handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""),
-                              request_context_check=args.request_context_check)
+                              request_context_check=args.request_context_check, buyer_results=args.buyer_results,
+                              min_order_tinybar=args.min_order_tinybar)
         with HTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     except (OSError, ValueError) as error:

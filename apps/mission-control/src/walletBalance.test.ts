@@ -42,6 +42,59 @@ it("distinguishes a missing account, an outage and an invalid balance", async ()
   }
 });
 
+const limit = 256 * 1024;
+function mirrorStream(size: number, declaredLength?: number) {
+  // Split both the UTF-8 BOM and the two-byte memo character between reads.
+  const json = new TextEncoder().encode('\uFEFF{"memo":"é",' + reply("42").slice(1));
+  const bytes = new Uint8Array(size).fill(0x20);
+  bytes.set(json);
+  const split = json.indexOf(0xc3) + 1;
+  const chunks = [bytes.subarray(0, 1), bytes.subarray(1, split), bytes.subarray(split, limit)];
+  if (size > limit) chunks.push(bytes.subarray(limit));
+  const cancel = vi.fn();
+  const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+    const chunk = chunks.shift();
+    if (chunk) controller.enqueue(chunk);
+    else controller.close();
+  });
+  const stream = new ReadableStream({ pull, cancel }, { highWaterMark: 0 });
+  const headers = declaredLength === undefined ? undefined : { "Content-Length": String(declaredLength) };
+  return { response: new Response(stream, { headers }), pull, cancel };
+}
+
+it.each([limit, undefined])("accepts exactly 256 KiB of split UTF-8 with declared length %s", async length => {
+  const { response } = mirrorStream(limit, length);
+  const result = await readWalletBalance(config, signal, vi.fn().mockResolvedValue(response));
+  expect(result).toMatchObject({ kind: "ready", tinybar: "42" });
+});
+
+it("rejects a declared length one byte over the cap before pulling the body", async () => {
+  const { response, pull, cancel } = mirrorStream(limit + 1, limit + 1);
+  expect(await readWalletBalance(config, signal, vi.fn().mockResolvedValue(response))).toEqual({ kind: "invalid-response" });
+  expect(pull).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, limit])("cancels on the first excess byte even with declared length %s", async length => {
+  const { response, cancel } = mirrorStream(limit + 1, length);
+  expect(await readWalletBalance(config, signal, vi.fn().mockResolvedValue(response))).toEqual({ kind: "invalid-response" });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(response.body?.locked).toBe(false);
+});
+
+it("keeps a timeout during the body read unavailable", async () => {
+  const deadline = new AbortController();
+  const stream = new ReadableStream({
+    start(controller) {
+      deadline.signal.addEventListener("abort", () => controller.error(deadline.signal.reason));
+    },
+    pull() { deadline.abort(); },
+  }, { highWaterMark: 0 });
+  const fetcher = vi.fn().mockResolvedValue(new Response(stream));
+  expect(await readWalletBalance(config, deadline.signal, fetcher)).toEqual({ kind: "unavailable" });
+  expect(stream.locked).toBe(false);
+});
+
 it.each([
   ["1800000000", "2027-01-15T08:00:00.000000000Z"],
   ["1800000000.1", "2027-01-15T08:00:00.100000000Z"],
