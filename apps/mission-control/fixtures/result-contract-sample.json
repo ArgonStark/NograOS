@@ -1,0 +1,7 @@
+{
+  "order_id": "sample-001",
+  "rows": [
+    {"id": "notice", "answer": "09:00 on weekdays", "evidence": "The library opens at 09:00 on weekdays."},
+    {"id": "poster", "answer": null, "evidence": null}
+  ]
+}

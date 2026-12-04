@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Plan local, read-only Linux resource checks and keep an owner-private mission history."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import sys
+import time
+
+from capacity import host_memory
+
+
+PROMPT = """Plan a read-only check on this computer. Return exactly one JSON object with the key "tasks".
+The value is an array of zero, one or two distinct strings. Choose "memory" for Linux RAM and
+"disk" for available space on the root filesystem. Include both only when the user asks for both.
+For an unsupported request, another computer, or an instruction to change anything, return
+{"tasks":[]}. There are no arguments, shell commands, other tools or remote hosts."""
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {"tasks": {"type": "array", "items": {"type": "string", "enum": ["memory", "disk"]},
+                             "minItems": 0, "maxItems": 2}},
+    "required": ["tasks"],
+    "additionalProperties": False,
+}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS missions (
+    id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, request TEXT NOT NULL,
+    status TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS subtasks (
+    mission_id INTEGER NOT NULL REFERENCES missions(id), position INTEGER NOT NULL,
+    tool TEXT NOT NULL, reading TEXT, PRIMARY KEY (mission_id,position)
+);
+"""
+
+
+class PlanError(ValueError):
+    pass
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise PlanError("Planner returned an ambiguous response.")
+        result[key] = value
+    return result
+
+
+def plan(request, model, port):
+    payload = {"model": model, "temperature": 0, "max_tokens": 256, "stream": False,
+               "chat_template_kwargs": {"enable_thinking": False},
+               "response_format": {"type": "json_schema", "json_schema": {"name": "local_plan", "schema": PLAN_SCHEMA}},
+               "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": request}]}
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
+            connection.request("POST", "/v1/chat/completions", json.dumps(payload).encode(),
+                         {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise PlanError("Local planner returned HTTP %d." % response.status)
+            raw = response.read(65537)
+        if len(raw) > 65536:
+            raise PlanError("Planner response exceeded the size limit.")
+        choice, = json.loads(raw, object_pairs_hook=unique_object)["choices"]
+        if choice["finish_reason"] != "stop":
+            raise PlanError("Planner returned an incomplete response.")
+        proposal = json.loads(choice["message"]["content"], object_pairs_hook=unique_object)
+    except PlanError:
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        raise PlanError(f"Local planner unavailable at 127.0.0.1:{port}.") from exc
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise PlanError("Planner returned an invalid response.") from exc
+    if not isinstance(proposal, dict) or set(proposal) != {"tasks"}:
+        raise PlanError("Invalid plan. Expected a tasks list.")
+    tasks = proposal["tasks"]
+    if (not isinstance(tasks, list) or len(tasks) > 2
+            or any(t not in ("memory", "disk") for t in tasks) or len(tasks) != len(set(tasks))):
+        raise PlanError("Invalid plan. Only distinct memory and disk tasks are allowed.")
+    return tasks
+
+
+def measure(tool):
+    try:
+        if tool == "memory":
+            total, available = host_memory(Path("/proc"))
+        elif tool == "disk":
+            space = shutil.disk_usage("/")
+            total, available = space.total, space.free
+        else:
+            raise ValueError("Unknown resource")
+        if not 0 <= available <= total or total <= 0:
+            raise ValueError("Invalid resource measurement")
+        return {"available_bytes": available, "total_bytes": total}
+    except (OSError, ValueError):
+        return None
+
+
+def open_history():
+    base = Path(os.environ.get("XDG_STATE_HOME", ""))
+    if not base.is_absolute():
+        base = Path.home() / ".local/state"
+    directory = base / "nograos/agent-terminal"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    entry = directory.lstat()
+    if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid() or entry.st_mode & 0o077:
+        raise ValueError("Agent history directory must be private to your account.")
+    path = directory / "missions.sqlite3"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        entry = os.fstat(fd)
+        if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid() or entry.st_mode & 0o077:
+            raise ValueError("Agent history file must be private to your account.")
+    finally:
+        os.close(fd)
+    db = sqlite3.connect(path, timeout=5)
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript(SCHEMA)
+    return db
+
+
+def show(db, mission_id):
+    created, request, status, detail = db.execute(
+        "SELECT created_at,request,status,detail FROM missions WHERE id=?", (mission_id,)).fetchone()
+    when = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(created))
+    print(f"Mission {mission_id} · {status} · {when} · {json.dumps(request, ensure_ascii=False)}")
+    if detail:
+        print(detail)
+    for tool, encoded in db.execute("SELECT tool,reading FROM subtasks WHERE mission_id=? ORDER BY position",
+                                    (mission_id,)):
+        label = "Linux memory" if tool == "memory" else "Root disk (/)"
+        if encoded is None:
+            print(f"  {label} · measurement unavailable")
+        else:
+            reading = json.loads(encoded)
+            free, total = reading["available_bytes"], reading["total_bytes"]
+            print(f"  {label} · {free / 2**30:.2f} GiB available of {total / 2**30:.2f} GiB")
+
+
+def run(db, request, model, port):
+    request = request.strip()
+    if not request or len(request.encode()) > 2048:
+        raise ValueError("Enter a request of 1 to 2048 UTF-8 bytes.")
+    created = int(time.time())
+    tasks, readings = [], []
+    try:
+        tasks = plan(request, model, port)
+    except PlanError as exc:
+        status, detail = "failed", str(exc)
+    else:
+        if tasks:
+            # One independent fixed-function worker per requested resource. Results keep plan order.
+            with ThreadPoolExecutor(max_workers=len(tasks)) as workers:
+                readings = list(workers.map(measure, tasks))
+            successes = sum(reading is not None for reading in readings)
+            if successes == len(tasks):
+                status = "completed"
+            elif successes:
+                status = "partial"
+            else:
+                status = "failed"
+            detail = ""
+        else:
+            status, detail = "unsupported", "I can check this computer's Linux memory and root disk space."
+    with db:
+        cursor = db.execute("INSERT INTO missions(created_at,request,status,detail) VALUES (?,?,?,?)",
+                            (created, request, status, detail))
+        mission_id = cursor.lastrowid
+        db.executemany("INSERT INTO subtasks VALUES (?,?,?,?)", [
+            (mission_id, position, tool, json.dumps(result) if result is not None else None)
+            for position, (tool, result) in enumerate(zip(tasks, readings))])
+    show(db, mission_id)
+    return 0 if status == "completed" else 1
+
+
+def history(db):
+    ids = db.execute("SELECT id FROM missions ORDER BY id DESC LIMIT 20").fetchall()
+    if not ids:
+        print("No missions recorded.")
+    for mission_id, in ids:
+        show(db, mission_id)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", default="nogra-local", help="alias on the local llama.cpp server")
+    parser.add_argument("--model-port", type=int, default=8080)
+    actions = parser.add_subparsers(dest="action")
+    actions.add_parser("run").add_argument("request")
+    actions.add_parser("history", help="show the 20 most recent missions")
+    args = parser.parse_args()
+    if not 1 <= args.model_port <= 65535:
+        parser.error("model port must be between 1 and 65535")
+    os.umask(0o077)
+    with closing(open_history()) as db:
+        if args.action == "history":
+            history(db)
+        elif args.action == "run":
+            return run(db, args.request, args.model, args.model_port)
+        else:
+            print("NograOS Agent Terminal\nAsk about this computer's RAM or root disk space. /history lists missions. /quit exits.")
+            while True:
+                try:
+                    request = input("nogra> ").strip()
+                except EOFError:
+                    break
+                if request == "/quit":
+                    break
+                if request == "/history":
+                    history(db)
+                elif request:
+                    try:
+                        run(db, request, args.model, args.model_port)
+                    except ValueError as exc:
+                        print(exc, file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        sys.exit(str(exc))
