@@ -30,8 +30,18 @@ export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; sourc
         </div>
         <div className="head-side">
           <Badge status={s.status} />
-          <p className={`source source-${source.kind}`}>
-            {source.kind === "demo" ? "Demo data" : "Imported snapshot"}: {source.label}
+          <p className={`source source-${source.kind}${source.kind === "runtime" && source.stale ? " source-stale" : ""}`}>
+            {source.kind === "demo" && <>Demo data: {source.label}</>}
+            {source.kind === "imported" && <>Imported snapshot: {source.label}</>}
+            {source.kind === "runtime" && (
+              <>
+                Runtime: {source.label}
+                {source.stale && <span className="stale-tag">Stale</span>}
+                <span className="source-time">
+                  Last received {formatUnix(Math.floor(source.receivedAtMs / 1000))}
+                </span>
+              </>
+            )}
           </p>
         </div>
       </header>
