@@ -13,7 +13,7 @@ const LIMITS = { quote: [3, 12], payment: [12, 48], result: [60, 240] };
 function reply(res, status, data = Buffer.alloc(0), headers = {}) {
   res.writeHead(status, { ...headers, 'content-type': 'application/json', 'content-length': data.length,
     'cache-control': 'no-store', 'referrer-policy': 'no-referrer', connection: 'close' });
-  res.end(data);
+  res.end(res.req?.method === 'HEAD' || status === 204 ? undefined : data);
 }
 
 // The per-client map only grows on globally admitted requests and expires every minute.
@@ -40,6 +40,7 @@ export function buyerLedger(file, capacity) {
     approved INTEGER NOT NULL DEFAULT 0)`);
   const lookup = db.prepare('SELECT digest, approved FROM buyers WHERE id=?');
   const insert = db.prepare('INSERT INTO buyers(id,digest) SELECT ?,? WHERE (SELECT COUNT(*) FROM buyers) < ?');
+  const release = db.prepare('DELETE FROM buyers WHERE id=? AND digest=? AND approved=0');
   const approve = db.prepare('UPDATE buyers SET approved=1 WHERE id=? AND digest=?');
   return {
     access(id, digest, quote) {
@@ -47,8 +48,9 @@ export function buyerLedger(file, capacity) {
       if (row && timingSafeEqual(row.digest, digest)) return quote || row.approved ? 200 : 404;
       if (!quote) return 404;
       if (row) return 409;
-      return insert.run(id, digest, capacity).changes ? 200 : 503;
+      return insert.run(id, digest, capacity).changes ? 201 : 503;
     },
+    release: (id, digest) => release.run(id, digest),
     approve: (id, digest) => approve.run(id, digest), close: () => db.close(),
   };
 }
@@ -77,8 +79,10 @@ async function upstream(port, path, method, headers, body) {
 export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 18768, checkout = 'disabled', ledger }) {
   if (!['disabled', 'challenge', 'enabled'].includes(checkout) || typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host) || !/^[A-Za-z0-9]{32,}$/.test(token) || intakePort === checkoutPort) throw Error('Invalid settings');
   const permit = rateWindow();
+  const quoteLocks = new Map();
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000,
     connectionsCheckingInterval: 1000, maxHeaderSize: 73728 }, async (req, res) => {
+    let releaseQuote;
     try {
       res.setHeader('nogra-checkout-mode', checkout === 'challenge' ? 'challenge-only' : checkout);
       const h = req.headers;
@@ -131,14 +135,28 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
           headers['payment-signature'] = signature;
         }
       }
+      if (kind === 'quote') {
+        // Serialize admission and cleanup per ID; a valid concurrent retry cannot lose its claim.
+        const previous = quoteLocks.get(id);
+        const lock = Promise.withResolvers();
+        quoteLocks.set(id, lock.promise);
+        releaseQuote = () => {
+          if (quoteLocks.get(id) === lock.promise) quoteLocks.delete(id);
+          lock.resolve();
+        };
+        await previous;
+      }
       const access = ledger.access(id, digest, kind === 'quote');
-      if (access !== 200) return reply(res, access);
+      if (access !== 200 && access !== 201) return reply(res, access);
       if (kind === 'payment') {
         // A queue restored independently from this ledger can revoke or change a binding.
-        const binding = await upstream(intakePort, `/api/orders/${id}/result`, 'HEAD', { authorization: `Bearer ${reader}` });
+        const binding = await upstream(intakePort, `/api/orders/${id}/result-binding`, 'HEAD', { authorization: `Bearer ${reader}` });
         if (binding.status !== 204) return reply(res, binding.status === 404 ? 404 : 503);
       }
       const result = await upstream(port, req.url, method, headers, body);
+      if (kind === 'quote' && access === 201 && [400, 409, 413, 415].includes(result.status)) {
+        ledger.release(id, digest);
+      }
       const out = {};
       if (kind === 'quote' && result.status === 200) {
         const snapshot = JSON.parse(result.body);
@@ -155,6 +173,7 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
       }
       reply(res, result.status, result.body, out);
     } catch { if (!res.headersSent) reply(res, 503); else res.destroy(); }
+    finally { releaseQuote?.(); }
   });
   server.maxConnections = 32;
   server.maxHeadersCount = 0;

@@ -1,4 +1,5 @@
 """Exercise the buyer gateway with real loopback Rust intake and an offline checkout."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import base64
 import json
@@ -110,6 +111,26 @@ class BuyerGatewayTests(CapacityFixture):
         raw = self.ledger.read_bytes()
         for value in (self.key, self.token, self.order['documents'][0]['text']):
             self.assertNotIn(value.encode(), raw)
+
+    def test_invalid_orders_release_slots_and_concurrent_valid_replay_keeps_binding(self):
+        def submit(port, order, client):
+            return self.buyer(port, '/api/quotes', order=order, extra=[('X-Nogra-Peer', client)])[0]
+
+        with self.gateway() as port:
+            bad = dict(self.order, documents=[])
+            for i in range(3):
+                self.assertEqual(submit(port, dict(bad, order_id=f'typo-{i}'), '127.0.0.2'), 400)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                invalid = pool.submit(submit, port, bad, '127.0.0.3')
+                valid = pool.submit(submit, port, self.order, '127.0.0.4')
+                self.assertEqual(invalid.result(), 400)
+                self.assertEqual(valid.result(), 200)
+            self.assertEqual(submit(port, self.order, '127.0.0.3'), 200)
+            self.assertEqual(self.buyer(port, '/api/quotes', key=secrets.token_hex(32),
+                            order=dict(self.order, order_id='second'))[0], 200)
+        with self.gateway() as port:
+            self.assertEqual(submit(port, self.order, '127.0.0.3'), 200)
+            self.assertEqual(submit(port, dict(self.order, order_id='over-capacity'), '127.0.0.3'), 503)
 
     def test_limits_method_conflict_and_default_closed_checkout(self):
         with self.gateway('disabled') as port:

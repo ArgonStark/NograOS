@@ -122,6 +122,21 @@ class QuoteHTTPTests(unittest.TestCase):
             self.assertNotIn(secret.encode(), self.db.read_bytes())
             self.assertNotIn(secret, self.log.getvalue())
 
+    def test_private_binding_resource_checks_reader_without_fetching_delivery(self):
+        self.server.RequestHandlerClass = quote_http.handler_for(self.db, self.binary, TOKEN, buyer_results=True)
+        key = secrets.token_hex(32)
+        self.assertEqual(self.bind(self.order, key)[0], 200)
+        route = f"/api/orders/{self.order['order_id']}"
+        with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)) as conn:
+            for method in ('GET', 'HEAD'):
+                conn.request(method, route + '/result-binding', headers={'Authorization': 'Bearer ' + key})
+                res = conn.getresponse()
+                self.assertEqual((res.status, res.getheader('Content-Length'), res.read()), (204, None, b''))
+            for path, token in [('/result-binding', secrets.token_hex(32)), ('/result', key)]:
+                conn.request('HEAD', route + path, headers={'Authorization': 'Bearer ' + token})
+                res = conn.getresponse()
+                self.assertEqual((res.status, res.read()), (404, b''))
+
     def test_result_read_requires_that_orders_bearer_and_a_paid_delivery(self):
         self.server.RequestHandlerClass = quote_http.handler_for(self.db, self.binary, TOKEN, buyer_results=True)
         keys = [secrets.token_hex(32) for _ in range(2)]
@@ -333,7 +348,12 @@ class QuoteHTTPTests(unittest.TestCase):
         self.assertEqual(self.send(body, path="/api/quotes?token=" + TOKEN)[0], 404)
         self.assertNotEqual(self.send(body, method="GET")[0], 200)
         self.assertEqual(self.send(body, media="text/plain")[0], 415)
-        self.assertEqual(self.send(b" " * (quote_http.MAX_BODY + 1))[0], 413)
+        # The server rejects the declared length before reading any body. Sending a large
+        # body after that close can reset the client socket before it reads the 413.
+        with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)) as conn:
+            conn.request('POST', '/api/quotes', headers={'Authorization': 'Bearer ' + TOKEN,
+                         'Content-Type': 'application/json', 'Content-Length': str(quote_http.MAX_BODY + 1)})
+            self.assertEqual(conn.getresponse().status, 413)
         self.assertFalse(self.db.exists())
 
     def test_ambiguous_framing_and_incomplete_body_never_reach_admission(self):

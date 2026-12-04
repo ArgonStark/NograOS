@@ -116,12 +116,13 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
+                if status != 204:
+                    self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 if result_link:
                     self.send_header("Link", f'<{result_link}>; rel="result"')
                 self.end_headers()
-                if self.command != "HEAD":
+                if self.command != "HEAD" and status != 204:
                     self.wfile.write(data)
             except OSError:
                 pass
@@ -131,13 +132,13 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             self.reply(code, b'{"error":"http_error"}')
 
         def do_HEAD(self):
-            self.get_result(binding_only=True)
+            self.get_result()
 
         def do_GET(self):
-            self.get_result(binding_only=False)
+            self.get_result()
 
-        def get_result(self, *, binding_only):
-            route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/result", self.path)
+        def get_result(self):
+            route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/(result|result-binding)", self.path)
             if not buyer_results or not route:
                 return self.reply(404, b'{"error":"not_found"}')
             auth = self.headers.get_all("Authorization", [])
@@ -145,7 +146,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             if not match:
                 return self.reply(401, b'{"error":"unauthorized"}')
             try:
-                status, data = read_buyer_result(database, route[1], result_digest(match[1]), binding_only=binding_only)
+                status, data = read_buyer_result(database, route[1], result_digest(match[1]),
+                                                     binding_only=route[2] == "result-binding")
                 return self.reply(status, data)
             except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
                 return self.reply(503, b'{"error":"result_unavailable"}')
