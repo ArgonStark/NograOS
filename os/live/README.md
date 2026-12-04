@@ -4,6 +4,8 @@ The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake
 
 Open **NograOS New Mission Quote** from Activities to quote one document of your own. Enter the question, document text, maximum price in tinybar and delivery window, then select **Get quote**. The Rust intake saves the question, document and Guard decision in your account's `$XDG_STATE_HOME/nograos/desktop-missions/orders.sqlite3` (by default under `~/.local/state`). Select **Open in Mission Control** to inspect the saved decision. Keep the form open while using its read-only viewer. Each new form gets a new order ID. This step requests a quote and incurs no charge. State on a live session lasts for the lifetime of its writable storage.
 
+For an approved quote, select **Count document bytes** to run the local Linux tool on the saved document. Mission Control shows the Guard decision and the UTF-8 byte count under **Local tool activity** when you open or refresh the order. The order retains its quote and its original deadline.
+
 ## Build on Debian 13 amd64
 
 Install live-build, debootstrap, cargo, build-essential, Node.js with npm, and qemu-system-x86 on the Debian build host. The build downloads Debian packages and the Rust crates pinned in Cargo.lock. Run from the repository root as a regular user with sudo access. Pass a new directory on a Linux filesystem with space for the chroot and image.

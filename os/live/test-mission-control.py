@@ -51,20 +51,33 @@ def main():
                 patch.object(desktop_quote, "INTAKE", args.intake.resolve()):
             personal = desktop_quote.personal_database()
             order = json.loads((src / "contracts/examples/order.json").read_text())
-            order.update(order_id="own-quote", documents=order["documents"][:1])
+            document = {"id": "document", "text": "کافه opens at 09:00."}
+            order.update(order_id="own-quote", documents=[document])
             own = desktop_quote.submit(personal, order)
             assert own["status"] == "quoted" and own["receipt"] is None
             assert desktop_quote.submit(personal, order) == own
             rejected = desktop_quote.submit(personal, dict(order, order_id="over-budget", max_amount_atomic="1"))
             assert rejected["guard"]["reason"] == "over_budget"
             assert personal.stat().st_mode & 0o077 == 0 and personal.parent.stat().st_mode & 0o077 == 0
+            counted = desktop_quote.count_document(personal, "own-quote")
+            assert counted["status"] == "completed" and counted["byte_count"] == len(document["text"].encode())
+            assert desktop_quote.count_document(personal, "own-quote") == counted
+            expiring = desktop_quote.submit(personal, dict(order, order_id="expired-on-click"))
+            with patch("local_tool.time.time", return_value=expiring["quote"]["deadline_unix_s"]), \
+                    patch("local_tool.subprocess.run") as child:
+                refused = desktop_quote.count_document(personal, "expired-on-click")
+                assert (refused["status"], refused["reason"], refused["byte_count"]) == ("denied", "deadline_elapsed", None)
+                child.assert_not_called()
         with serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.handler_for(personal, order_id="own-quote")) as http:
             thread = threading.Thread(target=http.serve_forever)
             thread.start()
             try:
                 orders = f"http://127.0.0.1:{http.server_port}/api/orders"
                 with urlopen(orders + "/own-quote/snapshot", timeout=5) as response:
-                    assert json.load(response) == own
+                    snapshot = json.load(response)
+                    event, = snapshot.pop("local_tool_events")
+                    assert event["event_id"] == counted["event_id"] and event["byte_count"] == counted["byte_count"]
+                    assert snapshot == own
                 try:
                     urlopen(orders + "/over-budget/snapshot", timeout=5)
                 except HTTPError as exc:
