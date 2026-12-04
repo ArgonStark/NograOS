@@ -209,6 +209,59 @@ class QuoteHTTPTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
                              [("admissions",)])
 
+    def test_operator_floor_replay_and_budget_with_real_intake(self):
+        def set_floor(value):
+            self.server.RequestHandlerClass = quote_http.handler_for(
+                self.db, self.binary, TOKEN, min_order_tinybar=value)
+
+        set_floor("7001")
+        self.order["max_amount_atomic"] = "7000"
+        body = json.dumps(self.order)
+        status, first = self.send(body)
+        self.assertEqual((status, first["quote"]["amount_atomic"], first["guard"]["reason"]),
+                         (200, "7001", "over_budget"))
+        set_floor("1")
+        self.assertEqual(self.send(body), (200, first))
+        status, fresh = self.send(json.dumps(dict(self.order, order_id="fresh")))
+        self.assertEqual((status, fresh["status"], fresh["quote"]["amount_atomic"]), (200, "quoted", "6600"))
+        set_floor("9223372036854775807")
+        self.assertEqual(self.send(json.dumps(dict(self.order, order_id="fresh"))), (200, fresh))
+        self.assertEqual(self.send(json.dumps(dict(self.order, order_id="fresh", question="changed")))[0], 409)
+
+    def test_bound_order_keeps_initial_price_and_reader_under_policy_changes(self):
+        def set_floor(value):
+            self.server.RequestHandlerClass = quote_http.handler_for(
+                self.db, self.binary, TOKEN, buyer_results=True, min_order_tinybar=value)
+
+        set_floor("7001")
+        key = secrets.token_hex(32)
+        order = dict(self.order, max_amount_atomic="7001")
+        original = self.bind(order, key)
+        self.assertEqual((original[0], original[1]["status"], original[1]["quote"]["amount_atomic"]),
+                         (200, "quoted", "7001"))
+        self.assertEqual(original[2], f'</api/orders/{order["order_id"]}/result>; rel="result"')
+        below = dict(order, order_id="below-floor", max_amount_atomic="7000")
+        second_key = secrets.token_hex(32)
+        denied = self.bind(below, second_key)
+        self.assertEqual((denied[0], denied[1]["guard"]["reason"], denied[1]["quote"]["amount_atomic"], denied[2]),
+                         (200, "over_budget", "7001", None))
+        set_floor("8000")
+        self.assertEqual(self.bind(order, key), original)
+        self.assertEqual(self.bind(order, secrets.token_hex(32))[0], 409)
+        self.assertEqual(self.send(json.dumps(order))[0], 409)
+        set_floor(None)
+        self.assertEqual(self.bind(below, second_key), denied)
+
+    def test_invalid_floor_fails_before_http_listener_or_database_creation(self):
+        for value in ("0", "1.0", "01", " 5", "9223372036854775808"):
+            with self.subTest(value=value):
+                proc = subprocess.run(["python3", str(ROOT / "runtime/quote_http.py"), self.db,
+                                       "--port", "0", "--intake-bin", self.binary, "--min-order-tinybar", value],
+                                      env={"NOGRA_INTAKE_TOKEN": TOKEN}, capture_output=True, timeout=3)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(b"--min-order-tinybar", proc.stderr)
+                self.assertFalse(self.db.exists())
+
     def test_context_queue_retry_preserves_rust_snapshot_and_active_lease(self):
         self.enable_context_checks()
         body = json.dumps(self.order)

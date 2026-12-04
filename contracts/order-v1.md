@@ -10,7 +10,7 @@ See [an example request](examples/order.json) and [the expected result for that 
 
 ## Initial admission policy
 
-The local CLI estimates a single available worker's processing time as two seconds per document plus one second per started 512 bytes of total model input text. Each document contributes its UTF-8 bytes plus the UTF-8 bytes of the question asked with that document. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The quote adds a 20% margin on cost, rounded up. The estimate models sequential calls on a warm local worker. The cost and margin are provisional pricing inputs. Replays return the stored quote, including quotes admitted under an earlier estimator.
+The local CLI estimates a single available worker's processing time as two seconds per document plus one second per started 512 bytes of total model input text. Each document contributes its UTF-8 bytes plus the UTF-8 bytes of the question asked with that document. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The default quote adds a 20% margin on cost, rounded up. When the operator sets a minimum order price, the new quote takes the larger of that minimum and the default quote. Guard compares this amount with the buyer’s ceiling. The estimated cost stays the same. The estimate models sequential calls on a warm local worker. The cost and margin are provisional pricing inputs. Replays return the stored quote, including quotes admitted under an earlier estimator.
 
 Reject an over-budget quote or an estimate exceeding the delivery window. Otherwise record an approval for quoting. This step precedes capacity reservation, payment and execution. Record the decision, reason, estimated duration, estimated cost, quoted amount and absolute deadline in SQLite. An identical request returns its first recorded decision even after restart. A changed request using the same order ID returns a conflict. Replaying a historic decision never extends the original deadline.
 
@@ -24,6 +24,14 @@ Start the intake HTTP service as a separate process. Set `NOGRA_INTAKE_TOKEN` in
 cargo build --offline --locked -p nogra-intake
 python3 runtime/quote_http.py ./orders.sqlite3
 ```
+
+To set a minimum for new orders, supply the operator’s chosen value as a canonical positive decimal integer in tinybar, up to 9223372036854775807. Omit the option for the default estimator. Both ordinary and private-result quotes use the same setting. Restarting with a different value preserves each existing order’s recorded amount, decision and deadline.
+
+```sh
+python3 runtime/quote_http.py ./orders.sqlite3 --min-order-tinybar "$MIN_ORDER_TINYBAR"
+```
+
+For direct admission, place the same option and value immediately after `nogra-intake` and before its file or stdin arguments. The standalone `nogra-intake --validate-stdin` checks the request contract without pricing it.
 
 The service binds to `127.0.0.1:8767`. Supply `--port` to change the port or `--intake-bin` to select an installed CLI binary. From a second local shell with the token set, submit the example order:
 

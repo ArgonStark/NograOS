@@ -73,9 +73,15 @@ def read_buyer_result(database, order_id, digest):
         return 200, delivery[5].encode("utf-8")
 
 
-def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False):
+def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False, min_order_tinybar=None):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
         raise ValueError("Set NOGRA_INTAKE_TOKEN to a dedicated random alphanumeric token of at least 32 characters.")
+    command = [binary]
+    if min_order_tinybar is not None:
+        if (not isinstance(min_order_tinybar, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", min_order_tinybar)
+                or int(min_order_tinybar) > 2**63 - 1):
+            raise ValueError("--min-order-tinybar requires an integer from 1 to 9223372036854775807 in canonical decimal form")
+        command.extend(["--min-order-tinybar", min_order_tinybar])
     authorization = ("Bearer " + token).encode("ascii")
 
     class Handler(BaseHTTPRequestHandler):
@@ -170,7 +176,7 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 return self.reply(400, b'{"error":"incomplete_request"}')
 
             try:
-                args = [binary, "--stdin-with-result", database, reader] if reader else [binary, "--stdin", database]
+                args = [*command, "--stdin-with-result", database, reader] if reader else [*command, "--stdin", database]
                 proc = subprocess.run(args, input=raw, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env={}, timeout=10)
             except (OSError, subprocess.TimeoutExpired):
@@ -202,6 +208,7 @@ if __name__ == "__main__":
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument("--intake-bin", type=Path, default=DEFAULT_BINARY)
+    parser.add_argument("--min-order-tinybar", help="operator minimum quote in tinybar for newly admitted orders")
     parser.add_argument("--request-context-check", action="store_true",
                         help="request a private worker context check for each approved quote")
     parser.add_argument("--buyer-results", action="store_true",
@@ -210,7 +217,8 @@ if __name__ == "__main__":
     try:
         binary = args.intake_bin.resolve(strict=True)
         handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""),
-                              request_context_check=args.request_context_check, buyer_results=args.buyer_results)
+                              request_context_check=args.request_context_check, buyer_results=args.buyer_results,
+                              min_order_tinybar=args.min_order_tinybar)
         with HTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     except (OSError, ValueError) as error:
