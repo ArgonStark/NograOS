@@ -71,6 +71,8 @@ def cli(argv=None):
     actions.add_parser("tools", help="list available local tools")
     actions.add_parser("workspace-inspect", help="inspect project markers in a workspace").add_argument(
         "directory", type=Path)
+    actions.add_parser("workspace-test", help="run the fixed unittest target in an isolated temporary project").add_argument(
+        "directory", type=Path)
     actions.add_parser("recall").add_argument("query")
     for name in ("get", "resume", "cancel"):
         actions.add_parser(name).add_argument("mission_id", type=int)
@@ -87,11 +89,14 @@ def cli(argv=None):
         result = call("list")
     elif args.action == "tools":
         result = call("tools.list")
-    elif args.action == "workspace-inspect":
-        result = call("workspace.inspect", path=str(args.directory.absolute()))
+    elif args.action in {"workspace-inspect", "workspace-test"}:
+        method = "workspace.test" if args.action == "workspace-test" else "workspace.inspect"
+        result = call(method, path=str(args.directory.absolute()))
     else:
         result = call(args.action, mission_id=args.mission_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.action == "workspace-test":
+        return result["exit"]
     return int(args.action in {"run", "resume"} and result["status"] != "completed")
 
 
