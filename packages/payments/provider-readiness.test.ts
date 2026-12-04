@@ -120,6 +120,23 @@ test('evidence for another order, asset, network, recipient, amount or fee payer
   }
 });
 
+test('evidence with another expiry or buyer ceiling is not accepted; the matching control is', async () => {
+  const cases: Array<[string, Partial<OrderTerms>, string]> = [
+    ['expired before it was observed', {expiresAtUnixS: t0 / 1000 - 60}, 'expired'],
+    ['later expiry than the order', {expiresAtUnixS: t0 / 1000 + 600}, 'expiresAtUnixS'],
+    ['lower ceiling than the order', {ceiling: '5000'}, 'ceiling'],
+    ['higher ceiling than the order', {ceiling: '20000'}, 'ceiling'],
+  ];
+  for (const [name, change, word] of cases) {
+    const report = await run(async () => body(captured), {evidence: evidence({terms: {...terms, ...change}}), terms});
+    assert.equal(report.state, 'advertised', name);
+    assert.equal(report.evidence?.accepted, false, name);
+    assert.ok(report.evidence?.mismatches?.some(line => line.includes(word)), `${name}: ${report.evidence?.mismatches}`);
+  }
+  const control = await run(async () => body(captured), {evidence: evidence(), terms});
+  assert.equal(control.state, 'native_hbar_verified');
+});
+
 test('evidence without the order terms under review cannot be bound and is not accepted', async () => {
   const report = await run(async () => body(captured), {evidence: evidence()});
   assert.equal(report.state, 'advertised');
@@ -249,6 +266,15 @@ test('the real command: only a bound, past, hosted answer exits 0; every other f
 
   const differentOrder = run({...good, terms: {...order, orderId: 'qa-order-2', resultPath: '/api/orders/qa-order-2/result'}});
   assert.equal(differentOrder.status, 3);
+
+  const expired = run({...good, terms: {...order, expiresAtUnixS: seen - 60}});
+  assert.equal(expired.status, 3);
+  assert.equal(expired.report.state, 'advertised');
+  assert.ok(expired.report.evidence.mismatches.some((line: string) => line.includes('expired')));
+
+  const ceiling = run({...good, terms: {...order, ceiling: '5000'}});
+  assert.equal(ceiling.status, 3);
+  assert.ok(ceiling.report.evidence.mismatches.some((line: string) => line.includes('ceiling')));
 
   const note = run({...good, basis: 'operator_reported', response: undefined});
   assert.equal(note.status, 3);

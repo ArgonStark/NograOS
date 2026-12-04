@@ -155,7 +155,7 @@ export async function providerReadiness(options: ReadinessOptions) {
     // The saved answer must be about the order under review, field by field.
     if (!options.terms) evidenceMismatches.push('no order terms were given, so the evidence cannot be bound to an order');
     else {
-      for (const field of ['orderId', 'network', 'asset', 'recipient', 'feePayer', 'amount', 'resultPath'] as const) {
+      for (const field of ['orderId', 'network', 'asset', 'recipient', 'feePayer', 'amount', 'ceiling', 'expiresAtUnixS', 'resultPath'] as const) {
         if (e.terms[field] !== options.terms[field]) {
           evidenceMismatches.push(`evidence ${field} does not match the order under review`);
         }
