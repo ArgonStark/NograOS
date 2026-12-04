@@ -27,6 +27,7 @@ INFERENCE_RESULT = "/contracts/text-inference-result-v2.schema.json"
 
 CATALOG = "/contracts/services.json"
 CSV_SAMPLE = "/contracts/examples/observations.csv"
+CSV_SUMMARY_MANIFEST = "/contracts/csv-summary.service.json"
 
 
 class ServiceLinks(HTMLParser):
@@ -79,6 +80,9 @@ class PublicContractTests(unittest.TestCase):
         self.assertEqual((inference["version"], inference["service_id"], inference["model"],
                           inference["prompt"], inference["max_output_tokens"]),
                          (2, "text-inference", "nogra-local", "Summarize this sentence", 32))
+        inference_guide = markdown.split("### Text-inference quotes\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("When enabled, the same `POST /api/quotes` accepts", inference_guide)
+        self.assertIn("Its payment route returns 503.", inference_guide)
         schema = json.loads(self.get_public_file(INFERENCE_RESULT))
         self.assertIn("output_sha256", schema["required"])
         self.assertIn("usage", schema["required"])
@@ -90,6 +94,8 @@ class PublicContractTests(unittest.TestCase):
         self.assertEqual([urljoin("/", path) for path in parser.links], [CATALOG])
         catalog = json.loads(self.get_public_file(CATALOG))
         extraction, conversion, inference = catalog["services"]
+        self.assertEqual([service["id"] for service in catalog["services"]],
+                         ["evidence-extraction", "csv-to-records", "text-inference"])
         for descriptor in catalog["services"]:
             self.assertIs(descriptor["purchase_enabled"], False)
             self.assertIs(descriptor["public_invoke_enabled"], False)
@@ -111,6 +117,13 @@ class PublicContractTests(unittest.TestCase):
         self.assertEqual((guide.path, guide.fragment), (CONTRACT, "public-price-quote"))
         self.assertIn(b"## Public price quote", self.get_public_file(guide.path))
         self.assertEqual(conversion["output"]["schema"]["type"], "array")
+
+        local_summary, = json.loads((ROOT / CSV_SUMMARY_MANIFEST.lstrip("/")).read_bytes())["services"]
+        self.assertEqual((local_summary["id"], local_summary["status"]), ("csv-summary", "local"))
+        self.assertIs(local_summary["purchase_enabled"], False)
+        self.assertIs(local_summary["public_invoke_enabled"], False)
+        self.assertNotIn("public_quote", local_summary)
+        self.assertEqual(urljoin(CSV_SUMMARY_MANIFEST, local_summary["sample_input"]), CSV_SAMPLE)
 
     def test_installed_runtime_serves_catalog_and_invocable_example(self):
         with tempfile.TemporaryDirectory() as work:
@@ -148,7 +161,8 @@ class PublicContractTests(unittest.TestCase):
         self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE, "/contracts/examples/text-inference.json",
                                  INFERENCE_QUOTE, INFERENCE_RESULT} | EXAMPLES)
         for path in ("/contracts/service-profile/README.md", "/contracts/service-profile/test_profile.py",
-                     "/deploy/web/Caddyfile", "/runtime/serve.py", "/api/orders/sample-001/result", "/.env"):
+                     CSV_SUMMARY_MANIFEST, "/contracts/csv-private-delivery.md", "/deploy/web/Caddyfile",
+                     "/runtime/serve.py", "/api/orders/sample-001/result", "/api/csv-orders", "/.env"):
             with self.subTest(path=path):
                 with self.assertRaises(HTTPError) as failure:
                     urlopen(self.origin + path, timeout=5)
