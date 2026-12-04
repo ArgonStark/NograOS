@@ -320,6 +320,15 @@ def warm_slot_status(model, port):
 
 
 def work_once(port, credential, model, model_port, *, require_ready_slot=False, stopping=None):
+    from extract import ModelSlotBusy, model_slot
+    try:
+        with model_slot(model_port):
+            return work_in_slot(port, credential, model, model_port, require_ready_slot, stopping)
+    except ModelSlotBusy:
+        return "model_busy"
+
+
+def work_in_slot(port, credential, model, model_port, require_ready_slot, stopping):
     if require_ready_slot:
         status = warm_slot_status(model, model_port)
         if status != "ready":
@@ -443,6 +452,15 @@ def main():
     credential = os.environ.get("NOGRA_WORKER_TOKEN", "")
     if not credential.isascii() or not credential.isalnum() or len(credential) < 32:
         raise ValueError("set NOGRA_WORKER_TOKEN to a random alphanumeric secret (32+ characters)")
+    if args.action == "work-loop":
+        from extract import model_slot
+        # Enrollment protects the slot between polls, including while a buyer holds a reservation.
+        with model_slot(args.model_port):
+            return run_command(args, credential)
+    return run_command(args, credential)
+
+
+def run_command(args, credential):
     if args.action == "serve":
         with closing(connect(args.database)) as db:
             db.executescript(SCHEMA + context_channel.SCHEMA)
