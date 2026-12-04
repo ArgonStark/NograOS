@@ -221,6 +221,43 @@ A cost in another unit can carry its asset label, its canonical `amount_atomic` 
 
 For operator or agent use, take `quote.amount_atomic` from the saved [admission snapshot](../../contracts/order-v1.md#initial-admission-policy) and retain the buyer's original `max_amount_atomic`. Add current local expense assumptions before committing to a supplier. Treat the admission's `estimated_cost_atomic` as one provisional cost input if its scope matches. Allocate each expense once, including any facilitator fee borne by the merchant. Keep the existing Guard decision, deadline and capacity checks in force. Save the input assumptions with the estimate if later review is needed. The estimate reads neither the order database nor any rate service, and realized revenue continues to use completed deliveries and recorded expense evidence.
 
+## Preview contribution for a saved Guard quote
+
+Pass the trusted local admission export and a [cost-only file](fixtures/contribution-quote-costs.json). The export contains the `order_id` from one saved intake row, its `request` facts and its original Rust `snapshot`. Rust stores the buyer's ceiling in the request from that same row. The cost file accepts `minimum_margin_bps` and `costs`.
+
+```sh
+node packages/payments/contribution-quote-preview.ts ADMISSION.json COSTS.json
+```
+
+The preview validates the bound order IDs, service, Guard approval, native HBAR terms, buyer ceiling and original deadline. At least the saved `estimated_seconds` must remain before the deadline. A rejected or expired quote, insufficient time, contradictory facts or extra fields in the cost file produce exit 2 with no decision. Missing cost evidence produces `decision: "unknown"`. An adequate margin produces `decision: "meets_minimum"` for the bound `order_id`. The command reads the two local files and writes the preview to stdout. Checkout remains subject to its existing capacity and settlement requirements.
+
+To reproduce the 6,600-tinybar example from the repository root, create a disposable admission and export its pricing facts from one read-only SQLite query. Run the preview while at least five seconds remain in the original 60-second order window.
+
+```sh
+preview_dir=$(mktemp -d)
+cargo run --offline --locked --quiet -p nogra-intake -- "$preview_dir/orders.sqlite3" contracts/examples/order.json >/dev/null
+python3 -B - "$preview_dir/orders.sqlite3" sample-001 > "$preview_dir/admission.json" <<'PY'
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+with closing(sqlite3.connect(uri, uri=True)) as db:
+    order_id, request, snapshot = db.execute(
+        "SELECT order_id, request_json, snapshot_json FROM admissions WHERE order_id=?", (sys.argv[2],)
+    ).fetchone()
+keys = {"order_id", "version", "network", "asset", "max_amount_atomic", "delivery_window_secs",
+        "service_id", "model", "max_output_tokens"}
+facts = {key: value for key, value in json.loads(request).items() if key in keys}
+print(json.dumps({"order_id": order_id, "request": facts, "snapshot": json.loads(snapshot)}))
+PY
+node packages/payments/contribution-quote-preview.ts "$preview_dir/admission.json" packages/payments/fixtures/contribution-quote-costs.json
+```
+
+Expect `order_id: "sample-001"`, `proposed_amount_atomic: "6600"`, `max_amount_atomic: "10000"`, `estimated_total_cost_atomic: "5500"`, `estimated_contribution_atomic: "1100"` and `decision: "meets_minimum"`.
+
 ## Report independent sales and realized profit
 
 Run from the repository root with Python 3.9+:
