@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -99,6 +100,41 @@ class ContextFitTests(unittest.TestCase):
         self.props["chat_template"] += " changed"
         with self.assertRaisesRegex(context_fit.Unavailable, "model_profile_mismatch"):
             self.check()
+
+    @unittest.skipUnless(INTAKE.is_file(), "build nogra-intake for direct request validation")
+    def test_direct_and_cli_measure_the_same_exact_bytes(self):
+        self.validator.stop()
+        self.order["documents"] = self.order["documents"][:1]
+        self.order["documents"][0]["text"] += " é"
+        raw = json.dumps(self.order, indent=2, ensure_ascii=False) + "\n"
+        order_id = self.order["order_id"]
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE admissions SET request_json=?", (raw,))
+        args = ["context_fit.py", str(self.db), order_id, "--model", MODEL, "--intake-bin", str(INTAKE)]
+        with patch("context_fit.request_json", self.fake):
+            with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(context_fit.main(), 0)
+            self.pending_doc = 0
+            with patch("context_fit.sqlite3.connect", side_effect=AssertionError("unexpected database access")):
+                direct = context_fit.check_request(raw.encode(), order_id, MODEL, 8080, INTAKE)
+        self.assertEqual(direct, json.loads(output.getvalue()))
+        self.assertEqual(direct["request_sha256"], hashlib.sha256(raw.encode()).hexdigest())
+        self.assertEqual(len(direct["documents"]), 1)
+
+    @unittest.skipUnless(INTAKE.is_file(), "build nogra-intake for direct request validation")
+    def test_direct_rejects_mismatch_and_invalid_input_before_model_access(self):
+        self.validator.stop()
+        order_id = self.order["order_id"]
+        raw = self.raw.encode()
+        with patch("context_fit.request_json") as model:
+            for data, expected_id in [(raw, "other-order"), (raw, "../invalid"), (b"{", order_id),
+                                      (json.dumps(dict(self.order, documents=[])).encode(), order_id)]:
+                with self.subTest(order_id=expected_id), self.assertRaises(context_fit.Unavailable):
+                    context_fit.check_request(data, expected_id, MODEL, 8080, INTAKE)
+            with patch("context_fit.subprocess.run") as validator, self.assertRaises(context_fit.Unavailable):
+                context_fit.check_request(raw.ljust(context_fit.MAX_BYTES + 1), order_id, MODEL, 8080, INTAKE)
+            validator.assert_not_called()
+            model.assert_not_called()
 
     @unittest.skipUnless(INTAKE.is_file(), "build nogra-intake or set NOGRA_INTAKE_BIN for Rust interoperability")
     def test_real_validator_accepts_archived_record_and_rejects_bad_inputs(self):
@@ -212,3 +248,32 @@ class ContextFitTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(context_fit.main(), 2)
         self.assertEqual(json.loads(output.getvalue())["decision"], "unknown")
+
+    @unittest.skipUnless(INTAKE.is_file(), "build nogra-intake for the bounded worker check")
+    def test_worker_deadline_interrupts_blocked_model_from_a_thread(self):
+        self.validator.stop()
+        reached = threading.Event()
+        release = threading.Event()
+
+        class StalledModel(BaseHTTPRequestHandler):
+            def do_GET(self):
+                reached.set()
+                release.wait(5)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), StalledModel) as server, ThreadPoolExecutor(1) as pool:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                args = (self.raw.encode(), self.order["order_id"], MODEL, server.server_port, INTAKE)
+                with patch.object(context_fit, "CHECK_SECONDS", 1.5):
+                    report = pool.submit(context_fit.check_request_bounded, *args).result(timeout=3)
+                self.assertTrue(reached.is_set())
+                self.assertEqual(report, {"decision": "unknown", "reason": "check_timeout"})
+                reached.clear()
+                report = pool.submit(context_fit.check_request_bounded, b"{}", *args[1:]).result(timeout=3)
+                self.assertEqual(report, {"decision": "unknown", "reason": "invalid_stored_request"})
+                self.assertFalse(reached.is_set())
+            finally:
+                release.set()
+                server.shutdown()
+                thread.join()
