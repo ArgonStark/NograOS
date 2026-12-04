@@ -19,12 +19,13 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 MERCHANT = "0.0.1234"
 
-# Run the actual payment handler on the same database used by intake and delivery.
+# Generate pre-gate receipts with the standalone adapter and restore their original ledger rows.
+# Replay exercises the operational database directly, with no present-day capacity requirement.
 FACILITATOR_FIXTURE = """
 import { DatabaseSync } from 'node:sqlite';
 import { createPaymentEndpoint } from './packages/payments/adapter.ts';
 const [file, orderId, amountAtomic, mode, transaction] = process.argv.slice(1);
-const db = new DatabaseSync(file);
+const db = new DatabaseSync(mode === 'replay' ? file : ':memory:');
 const resourceUrl = 'https://worker.example/jobs/' + orderId;
 const quote = {orderId, amountAtomic, resourceUrl, asset:'0.0.0', recipient:'0.0.1234', feePayer:'0.0.5678'};
 let settleCalls = 0;
@@ -32,13 +33,31 @@ const handle = createPaymentEndpoint(quote, {
   async verify() { return {transactionId: transaction, signedOrderId: orderId}; },
   async settle() { settleCalls++; return {success: mode === 'settled', network:'hedera:mainnet', transaction}; },
 }, db);
-const challenge = await handle(new Request(resourceUrl, {method:'POST'}));
-if (challenge.status !== 402) throw Error('Expected challenge');
-const {resource, accepts} = await challenge.json();
+let challenge;
+if (mode === 'replay') {
+  challenge = JSON.parse(db.prepare('SELECT quote FROM payment_orders WHERE order_id=?').get(orderId).quote);
+} else {
+  const response = await handle(new Request(resourceUrl, {method:'POST'}));
+  if (response.status !== 402) throw Error('Expected challenge');
+  challenge = await response.json();
+}
+const {resource, accepts} = challenge;
 const payment = {x402Version:2, resource, accepted:accepts[0], payload:{}};
 const signature = Buffer.from(JSON.stringify(payment)).toString('base64');
 const response = await handle(new Request(resourceUrl, {method:'POST', headers:{'PAYMENT-SIGNATURE':signature}}));
 if (settleCalls !== (mode === 'replay' ? 0 : 1)) throw Error('Unexpected settle call count: ' + settleCalls);
+if (mode !== 'replay') {
+  const archive = new DatabaseSync(file);
+  archive.exec('BEGIN IMMEDIATE');
+  for (const table of ['payment_orders', 'payment_attempts']) {
+    const ddl = db.prepare("SELECT sql FROM sqlite_master WHERE name=?").get(table).sql;
+    archive.exec(ddl.replace('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS '));
+    const row = Object.values(db.prepare('SELECT * FROM ' + table + ' WHERE order_id=?').get(orderId));
+    archive.prepare('INSERT INTO ' + table + ' VALUES (' + row.map(() => '?').join(',') + ')').run(...row);
+  }
+  archive.exec('COMMIT');
+  archive.close();
+}
 console.log(JSON.stringify(await response.json()));
 db.close();
 """

@@ -42,6 +42,13 @@ function attempt(db: DatabaseSync, id: string, seconds: number, status = 'settle
 test('audit separates settled, expired, unknown and pending and excludes only exact paid links', t => {
   const path = database(t);
   const db = new DatabaseSync(path);
+  // Legacy payment-ledger records precede creation of the operational tables.
+  for (const [index, id] of ['active', 'expired', 'missing', 'linked', 'wrong-link', 'demo-later-paid'].entries()) {
+    attempt(db, id, index + 10);
+  }
+  const linkedTx = db.prepare("SELECT transaction_id FROM payment_attempts WHERE order_id='linked'").get()!.transaction_id;
+  attempt(db, 'active', 10);
+  attempt(db, 'pending', 20, 'pending_reconciliation');
   db.exec(`
     CREATE TABLE admissions(order_id TEXT PRIMARY KEY, request_json TEXT NOT NULL, snapshot_json TEXT NOT NULL);
     CREATE TABLE deliveries(order_id TEXT PRIMARY KEY, state TEXT, result_json TEXT);
@@ -56,13 +63,8 @@ test('audit separates settled, expired, unknown and pending and excludes only ex
   }
   db.prepare('INSERT INTO deliveries VALUES (?,?,?)').run('demo', 'delivered', privateText);
   db.prepare('INSERT INTO deliveries VALUES (?,?,?)').run('demo-later-paid', 'delivered', privateText);
-  for (const [index, id] of ['active', 'expired', 'missing', 'linked', 'wrong-link', 'demo-later-paid'].entries()) {
-    const tx = attempt(db, id, index + 10);
-    if (id === 'linked') db.prepare('INSERT INTO paid_deliveries VALUES (?,?,?)').run(id, tx, privateText);
-  }
+  db.prepare('INSERT INTO paid_deliveries VALUES (?,?,?)').run('linked', linkedTx, privateText);
   db.prepare('INSERT INTO paid_deliveries VALUES (?,?,?)').run('wrong-link', '0.0.200@99.000000001', privateText);
-  attempt(db, 'active', 10); // same durable attempt after replay
-  attempt(db, 'pending', 20, 'pending_reconciliation');
   db.close();
   const before = readFileSync(path);
   const report = readReport(path);

@@ -1,3 +1,4 @@
+import { currentCheckoutWindow, isCheckoutDatabase, reserveCheckout } from './checkout-capacity.ts';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -44,11 +45,67 @@ const object = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
 
+function signedPayment(signature: string, resourceUrl: string, requirements: Requirements): JsonObject | null {
+  if (signature.length > 65_536) return null;
+  let payment: unknown;
+  try {
+    payment = JSON.parse(Buffer.from(signature, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!object(payment) || payment.x402Version !== 2 ||
+      !object(payment.resource) || payment.resource.url !== resourceUrl ||
+      !object(payment.payload) || !object(payment.accepted) ||
+      !object(payment.accepted.extra)) return null;
+
+  const { accepted } = payment;
+  const extra = accepted.extra as JsonObject;
+  if (accepted.scheme !== requirements.scheme || accepted.network !== network ||
+      accepted.amount !== requirements.amount || accepted.asset !== requirements.asset ||
+      accepted.payTo !== requirements.payTo || accepted.maxTimeoutSeconds !== requirements.maxTimeoutSeconds ||
+      extra.feePayer !== requirements.extra.feePayer || extra.orderId !== requirements.extra.orderId ||
+      (extra.assetTransferMethod !== undefined && extra.assetTransferMethod !== 'cryptoTransfer')) return null;
+  return payment;
+}
+
+function attemptResponse(orderId: string, requirements: Requirements, attempt: Attempt) {
+  const settled = attempt.status === 'settled';
+  return Response.json(receipt(orderId, requirements, attempt), {
+    status: settled ? 200 : 202,
+    headers: settled ? { 'PAYMENT-RESPONSE': encode({
+      success: true, network, transaction: attempt.transaction_id,
+    }) } : undefined,
+  });
+}
+
+// A replay is read-only. The original signed terms and the actual HTTP resource must
+// match even if the configured fee payer or merchant has rotated since settlement.
+export function storedPaymentReplay(db: DatabaseSync, orderId: string, request: Request): Response | null {
+  const signature = request.headers.get('PAYMENT-SIGNATURE');
+  if (request.method !== 'POST' || !signature ||
+      !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='payment_attempts' AND type='table'").get()) return null;
+  const row = db.prepare(`
+    SELECT a.fingerprint,a.status,a.transaction_id,o.quote FROM payment_attempts a
+    LEFT JOIN payment_orders o USING(order_id) WHERE a.order_id=?`).get(orderId) as (Attempt & {quote: string}) | undefined;
+  if (!row) return null;
+  const saved = JSON.parse(row.quote);
+  if (saved?.resource?.url !== request.url) return new Response(null, {status: 404});
+  const terms: Requirements = saved.accepts?.[0];
+  if (saved.x402Version !== 2 || !Array.isArray(saved.accepts) || saved.accepts.length !== 1 ||
+      terms?.scheme !== 'exact' || terms.network !== network || terms.extra?.orderId !== orderId ||
+      !['settled', 'pending_reconciliation'].includes(row.status) || !mirrorTransactionId(row.transaction_id) ||
+      !row.transaction_id.startsWith(terms.extra.feePayer + '@') || signature.length > 65_536 ||
+      createHash('sha256').update(signature).digest('hex') !== row.fingerprint ||
+      !signedPayment(signature, request.url, terms)) return Response.json({error: 'receipt_conflict'}, {status: 409});
+  return attemptResponse(orderId, terms, row);
+}
+
 export function createPaymentEndpoint(
   quote: Quote,
   facilitator: Facilitator,
   db: DatabaseSync,
   settlementTimeoutMs = 5_000,
+  expectedProfileSha256?: string,
 ) {
   quote = { ...quote };
   const entity = /^\d+\.\d+\.\d+$/;
@@ -80,10 +137,31 @@ export function createPaymentEndpoint(
       status TEXT NOT NULL CHECK (status IN ('pending_reconciliation', 'settled'))
     );
   `);
-  db.prepare('INSERT OR IGNORE INTO payment_orders VALUES (?, ?)').run(quote.orderId, quoteKey);
-  if (db.prepare('SELECT quote FROM payment_orders WHERE order_id = ?').get(quote.orderId)?.quote !== quoteKey) {
-    throw new Error('Order ID already belongs to a different quote');
-  }
+  const checkout = () => expectedProfileSha256 !== undefined || isCheckoutDatabase(db);
+  const matchesStoredQuote = () => {
+    const row = db.prepare('SELECT quote FROM payment_orders WHERE order_id=?').get(quote.orderId);
+    return object(row) && row.quote === quoteKey;
+  };
+  const bindQuote = () => {
+    db.prepare('INSERT OR IGNORE INTO payment_orders VALUES (?, ?)').run(quote.orderId, quoteKey);
+    if (!matchesStoredQuote()) {
+      throw new Error('Order ID already belongs to a different quote');
+    }
+  };
+  if (!checkout()) bindQuote(); // Standalone payment-ledger callers register their quote on construction.
+  const transaction = <T>(action: () => T, commit: (result: T) => boolean = () => true): T => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      db.exec(commit(result) ? 'COMMIT' : 'ROLLBACK');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+  const authorized = (acquire: boolean) => !checkout() || reserveCheckout(db, quote, expectedProfileSha256, acquire);
+  const unavailable = () => Response.json({ error: 'checkout_unavailable' }, {status: 409});
   const find = db.prepare('SELECT * FROM payment_attempts WHERE order_id = ?');
   const claim = db.prepare("INSERT OR IGNORE INTO payment_attempts VALUES (?, ?, ?, 'pending_reconciliation')");
   const settle = db.prepare("UPDATE payment_attempts SET status = 'settled' WHERE order_id = ?");
@@ -92,45 +170,27 @@ export function createPaymentEndpoint(
     if (request.method !== 'POST' || request.url !== resource.url) {
       return Response.json({ error: 'unknown payment endpoint' }, { status: 404 });
     }
-    const required = () => Response.json(challenge, {
-      status: 402, headers: { 'PAYMENT-REQUIRED': encode(challenge) },
-    });
     const signature = request.headers.get('PAYMENT-SIGNATURE');
+    const required = () => transaction(() => {
+      if ((checkout() && find.get(quote.orderId)) || !authorized(signature === null)) return unavailable();
+      bindQuote();
+      if (checkout() && !db.prepare('SELECT 1 ' + currentCheckoutWindow).get(quote.orderId)) return unavailable();
+      return Response.json(challenge, { status: 402, headers: { 'PAYMENT-REQUIRED': encode(challenge) } });
+    }, response => response.status === 402);
     if (!signature) return required();
 
-    let payment: unknown;
-    try {
-      if (signature.length > 65_536) return required();
-      payment = JSON.parse(Buffer.from(signature, 'base64').toString('utf8'));
-    } catch {
-      return required();
-    }
-    if (!object(payment) || payment.x402Version !== 2 ||
-        !object(payment.resource) || payment.resource.url !== resource.url ||
-        !object(payment.payload) || !object(payment.accepted) ||
-        !object(payment.accepted.extra)) return required();
-
-    const { accepted } = payment;
-    const extra = accepted.extra as JsonObject;
-    if (accepted.scheme !== requirements.scheme || accepted.network !== network ||
-        accepted.amount !== quote.amountAtomic || accepted.asset !== quote.asset ||
-        accepted.payTo !== quote.recipient || accepted.maxTimeoutSeconds !== requirements.maxTimeoutSeconds ||
-        extra.feePayer !== quote.feePayer || extra.orderId !== quote.orderId ||
-        (extra.assetTransferMethod !== undefined && extra.assetTransferMethod !== 'cryptoTransfer')) return required();
+    const payment = signedPayment(signature, resource.url, requirements);
+    if (!payment) return required();
 
     const fingerprint = createHash('sha256').update(signature).digest('hex');
     const respond = (attempt: Attempt) => {
-      if (attempt.fingerprint !== fingerprint) return required();
-      const settled = attempt.status === 'settled';
-      return Response.json(receipt(quote.orderId, requirements, attempt), {
-        status: settled ? 200 : 202,
-        headers: settled ? { 'PAYMENT-RESPONSE': encode({
-          success: true, network, transaction: attempt.transaction_id,
-        }) } : undefined,
-      });
+      if (attempt.fingerprint !== fingerprint) return checkout() ? unavailable() : required();
+      if (!matchesStoredQuote()) return unavailable();
+      return attemptResponse(quote.orderId, requirements, attempt);
     };
-    const existing = find.get(quote.orderId) as Attempt | undefined;
-    if (existing) return respond(existing);
+    const ready = transaction(() => (find.get(quote.orderId) as Attempt | undefined) ?? authorized(false));
+    if (typeof ready === 'object') return respond(ready);
+    if (!ready) return unavailable();
 
     let verified: unknown;
     try {
@@ -146,11 +206,22 @@ export function createPaymentEndpoint(
 
     // Claim before any network side effect. A crash or uncertain outcome leaves a
     // durable pending row. Every worker must use the same SQLite database.
-    const acquired = claim.run(quote.orderId, fingerprint, verified.transactionId);
-    if (!acquired.changes) {
-      const current = find.get(quote.orderId) as Attempt | undefined;
-      return current ? respond(current) : required();
-    }
+    const transactionId = verified.transactionId;
+    const acquired = transaction(() => {
+      // A concurrent request may have finished verification and claimed first.
+      const prior = find.get(quote.orderId) as Attempt | undefined;
+      if (prior) return prior;
+      if (!authorized(false)) return false;
+      bindQuote();
+      if (checkout()) {
+        const insert = db.prepare(`INSERT OR IGNORE INTO payment_attempts
+          (order_id,fingerprint,transaction_id,status) SELECT ?,?,?, 'pending_reconciliation' ` + currentCheckoutWindow);
+        return insert.run(quote.orderId, fingerprint, transactionId, quote.orderId).changes === 1;
+      }
+      return claim.run(quote.orderId, fingerprint, transactionId).changes === 1;
+    }, result => result !== false);
+    if (typeof acquired === 'object') return respond(acquired);
+    if (!acquired) return checkout() ? unavailable() : required();
 
     const timer = new AbortController();
     try {
@@ -158,7 +229,7 @@ export function createPaymentEndpoint(
         facilitator.settle(payment, requirements),
         sleep(settlementTimeoutMs, undefined, { signal: timer.signal }),
       ]);
-      if (result?.success === true && result.network === network && result.transaction === verified.transactionId) {
+      if (result?.success === true && result.network === network && result.transaction === transactionId) {
         settle.run(quote.orderId);
       }
     } catch {
