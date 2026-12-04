@@ -6,6 +6,7 @@ import "./market.css";
 function ServiceCard({ service }: { service: Service }) {
   const [copy, setCopy] = useState("");
   const command = cliExample(service);
+  const quote = service.public_quote;
   const profile = contractPath(service.input.$ref)?.split("#")[0];
   const title = service.id === "csv-to-records" ? "CSV to records" : service.id.replaceAll("-", " ");
   async function copyCommand(text: string) {
@@ -31,8 +32,25 @@ function ServiceCard({ service }: { service: Service }) {
       <dt>Public invocation</dt><dd>{service.public_invoke_enabled ? "Enabled" : "Disabled"}</dd>
       <dt>Public purchase</dt><dd>{service.purchase_enabled ? "Enabled" : "Disabled"}</dd>
     </dl>
+    {quote && <section className="market-example" aria-label="Public price quote">
+      <h3>Public price quote</h3>
+      <p>Get a price for your documents in tinybar. Purchases and payment signatures are disabled.</p>
+      <details className="market-contract">
+        <summary>How to request a quote</summary>
+        <ol>
+          <li>Generate a fresh order ID and a random 32-byte secret encoded as 64 lowercase hex characters. Keep the secret for this order.</li>
+          <li>Submit the sample order with your ID, documents and spending ceiling as JSON. Put the secret in the <code>Authorization: Bearer</code> header.</li>
+        </ol>
+        <pre dir="ltr">{quote.method} {quote.url}</pre>
+        <p>After approval, an unsigned x402 challenge is available only while worker capacity is offered. Use the same bearer and an empty body.</p>
+        <pre dir="ltr">{quote.unsigned_challenge.method} {quote.unsigned_challenge.url_template}</pre>
+        <a href={contractPath(quote.instructions)}>Quote contract and curl example</a>
+      </details>
+    </section>}
     <div className="market-links">
-      <a href={contractPath(service.sample_input)}>Sample input</a>
+      {service.id === "csv-to-records"
+        ? <span className="muted">Local sample: <code>contracts/{service.sample_input}</code></span>
+        : <a href={contractPath(service.sample_input)}>Sample input</a>}
       {profile && <a href={profile}>Input and output contract</a>}
     </div>
     {!profile && <details className="market-contract">

@@ -4,6 +4,29 @@ A buyer supplies a question and a batch of public texts. For each document the w
 
 The [demo service profile](service-profile/profile.json) describes the input and delivered result for machine consumers and links to a sample order.
 
+## Public price quote
+
+The evidence-extraction pilot accepts price requests at `https://nograos.com/api/quotes`. You can request a quote without connecting a wallet. Purchases, signed payments and public execution are disabled. CSV conversion is available locally.
+
+1. Generate a fresh random order ID and a fresh 32-byte secret encoded as 64 lowercase hex characters. Keep the secret on the buyer's device for this order and its retries. Every buyer request uses `Authorization: Bearer <secret>`. Send the secret only over HTTPS to `nograos.com`.
+2. Submit the JSON order with an explicit spending ceiling and delivery window. A 200 response contains `status` (`quoted` or `rejected`), Guard's reason, `quote.amount_atomic` in tinybar and the deadline. Rate limits return 429 with `Retry-After`.
+3. While a worker is offering a slot that covers the requested window, an approved order can request an unsigned x402 challenge. POST an empty body to `https://nograos.com/api/orders/{order_id}/payment` with the same bearer. A 402 response gives the terms in the JSON body and `Payment-Required` header. A 409 means capacity or a current sizing report is unavailable. Within the original deadline, repeat the same quote to refresh sizing if needed. The pilot returns `Nogra-Checkout-Mode: challenge-only`. Keep `Payment-Signature` absent.
+
+From the repository root, this example uses a synthetic document batch, a ceiling of 10,000 tinybar and a 40-second window. The temporary directory stores the per-order credential with owner-only permissions. Keep it if you want to retry the same order.
+
+```sh
+quote_dir=$(mktemp -d)
+(umask 077; printf 'Authorization: Bearer %s\n' "$(openssl rand -hex 32)" > "$quote_dir/header")
+order_id=$(openssl rand -hex 16)
+python3 -c 'import json,sys; o=json.load(sys.stdin); o.update(order_id=sys.argv[1],delivery_window_secs=40); print(json.dumps(o))' \
+  "$order_id" < contracts/service-profile/order.json > "$quote_dir/order.json"
+curl -sS -i -H @"$quote_dir/header" -H 'Content-Type: application/json' \
+  --data-binary @"$quote_dir/order.json" https://nograos.com/api/quotes
+# After the quote is approved and capacity is offered:
+curl -sS -i -H @"$quote_dir/header" --data '' \
+  "https://nograos.com/api/orders/$order_id/payment"
+```
+
 ## Request
 
 See [an example request](examples/order.json) and [the expected result for that request](examples/result.json). The order ID is the idempotency key. IDs use 1–64 ASCII letters, digits, hyphens or underscores. Document IDs must be unique within the order. The question must contain visible text and fit in 512 UTF-8 bytes. Supply 1–16 nonblank documents, each at most 8,192 bytes and at most 32,768 bytes in total. The request network is `hedera:mainnet` and the asset is native HBAR (`0.0.0`). Amounts are canonical, unsigned, base-10 strings in tinybar. The buyer's ceiling is positive and fits a signed 64-bit integer. The delivery window is 1–86,400 seconds from first submission.

@@ -89,6 +89,16 @@ class PublicContractTests(unittest.TestCase):
             target = urlsplit(urljoin(CATALOG, extraction[key]["$ref"]))
             profile = json.loads(self.get_public_file(target.path))
             self.assertIn(target.fragment.lstrip("/"), profile)
+        pilot = extraction["public_quote"]
+        self.assertEqual((pilot["mode"], pilot["method"], pilot["url"]),
+                         ("quote-only", "POST", "https://nograos.com/api/quotes"))
+        challenge = pilot["unsigned_challenge"]
+        self.assertTrue(challenge["requires_available_capacity"])
+        self.assertFalse(challenge["accepts_payment_signatures"])
+        self.assertNotIn("public_quote", conversion)
+        guide = urlsplit(urljoin(CATALOG, pilot["instructions"]))
+        self.assertEqual((guide.path, guide.fragment), (CONTRACT, "public-price-quote"))
+        self.assertIn(b"## Public price quote", self.get_public_file(guide.path))
         self.assertEqual(conversion["output"]["schema"]["type"], "array")
 
     def test_installed_runtime_serves_catalog_and_invocable_example(self):
