@@ -262,11 +262,13 @@ def warm_slot_status(model, port):
         return "model_unavailable"
 
 
-def work_once(port, credential, model, model_port, *, require_ready_slot=False):
+def work_once(port, credential, model, model_port, *, require_ready_slot=False, stopping=None):
     if require_ready_slot:
         status = warm_slot_status(model, model_port)
         if status != "ready":
             return status
+    if stopping is not None and stopping():
+        return "stopped"
     job = post(port, "claim", credential, {"renewable": True})
     if job is None:
         return "idle"
@@ -277,9 +279,10 @@ def work_once(port, credential, model, model_port, *, require_ready_slot=False):
         raise ValueError("job expired or unsupported")
     stop = threading.Event()
     lost = threading.Event()
+    credential_rejected = False
 
     def heartbeat():
-        nonlocal expires
+        nonlocal expires, credential_rejected
         while expires < deadline and not stop.wait(HEARTBEAT_SECONDS):
             try:
                 reply = post(port, "renew", credential, {"lease": job["lease"]})
@@ -287,6 +290,9 @@ def work_once(port, credential, model, model_port, *, require_ready_slot=False):
                 if type(until) is not int or until < expires or not time.time() < until <= deadline:
                     raise ValueError("invalid renewal")
                 expires = until
+            except PermissionError:
+                credential_rejected = True
+                return
             except (OSError, ValueError, RecursionError, http.client.HTTPException):
                 lost.set()
                 return
@@ -300,6 +306,8 @@ def work_once(port, credential, model, model_port, *, require_ready_slot=False):
     finally:
         stop.set()
         thread.join()
+        if credential_rejected:
+            raise PermissionError("worker credential rejected")
     if lost.is_set() or time.time() >= expires:
         raise ValueError("worker lease lost")
     post(port, "complete", credential, {"lease": job["lease"], "output": output, "inference_ms": elapsed})
@@ -311,7 +319,7 @@ def work_loop(port, credential, model, model_port, stopping):
     retry_seconds = 1
     while not stopping():
         try:
-            outcome = work_once(port, credential, model, model_port, require_ready_slot=True)
+            outcome = work_once(port, credential, model, model_port, require_ready_slot=True, stopping=stopping)
         except PermissionError:
             raise
         except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, http.client.HTTPException):
