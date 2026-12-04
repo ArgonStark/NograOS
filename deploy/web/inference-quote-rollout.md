@@ -22,7 +22,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/smoke-inference-quotes.py -v Par
 
 Both cases hold a v1 extraction open with a real worker lease while a v2 sampler measures a prompt on a different loopback model port. The v1 result uses a synthetic paid-delivery link in the disposable SQLite database. With one queue database, the v2 quote keeps its original price and deadline but stays `unavailable` until v1 completes because capacity and worker leases are checked against the shared slot. With separate queue databases, v2 is `available` during the v1 lease and becomes `unavailable` when its heartbeat expires, even while the prompt measurement is fresh. In both cases the original v1 quote and authorized result remain readable, a different buyer receives 404 for the result, and v2 payment returns 503 before checkout.
 
-The worker concurrency smoke uses two loopback gateway listeners with a common buyer ledger. The gateway tests below independently exercise one listener with two intake upstreams.
+The worker concurrency smoke uses one loopback gateway in each case. With separate queues it restarts the gateway with the v2 port removed, verifies that the pinned v2 quote returns 503 while the v1 result remains readable, and restores the v2 port to recover the original quote. The gateway integration suite also withholds the response of an offline settled checkout until the buyer times out. After a restart it recovers the same receipt and private v1 result with one mock settlement and one delivery.
 
 ## Stage a separate v2 intake
 

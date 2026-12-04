@@ -138,7 +138,7 @@ class InferenceDispatchFixture(unittest.TestCase):
         return self.http(self.worker, "POST", "/worker/" + endpoint, TOKEN, body)
 
     @contextmanager
-    def running_gateway(self, intake_port):
+    def running_gateway(self, intake_port, *, inference_intake_port=None):
         requests = []
 
         class NoCheckout(BaseHTTPRequestHandler):
@@ -155,6 +155,8 @@ class InferenceDispatchFixture(unittest.TestCase):
         ledger = self.path.with_name("buyer-gateway.sqlite3")
         command = ["node", "--input-type=module", "-e", GATEWAY.replace("buyerLedger(file, 2)", "buyerLedger(file, 8)"),
                    ledger, str(intake_port), str(checkout), "challenge"]
+        if inference_intake_port is not None:
+            command.append(str(inference_intake_port))
         gateway = subprocess.Popen(command, cwd=ROOT, env={"PATH": os.environ["PATH"], "NOGRA_INTAKE_TOKEN": INTAKE},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:

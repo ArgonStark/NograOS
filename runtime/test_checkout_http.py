@@ -55,6 +55,16 @@ const facilitator = {
   },
 };
 const server = createCheckoutServer(checkoutConfig(process.env), facilitator, db);
+if (process.env.FIXTURE_WITHHOLD_SETTLED_RESPONSE === '1') {
+  server.prependListener('request', (req, res) => {
+    if (!req.headers['payment-signature']) return;
+    const end = res.end;
+    res.end = function (...args) {
+      if (res.statusCode === 200) return res;
+      return end.apply(res, args);
+    };
+  });
+}
 server.listen(0, '127.0.0.1', () => console.log('127.0.0.1:' + server.address().port));
 process.once('SIGTERM', () => server.close(() => db.close()));
 '''
