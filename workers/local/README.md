@@ -124,3 +124,18 @@ python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --contex
 Exit 0 selects a budget for this observation. Exit 1 gives an unavailable reason and a null selection. Exit 2 indicates invalid arguments. An explicit size from 8192 through 131072 returns `context_not_benchmarked`. Auto currently has one benchmarked candidate. The probe checks the on-disk GGUF digest, current server profile and idle slot, the NograOS worker lock, and the conservative cold-start RAM allowance including cgroup limits. Reading the weights takes up to their recorded size in 1 MiB chunks. The command has a 30-second deadline. Treat the model file as immutable while serving.
 
 Supply the count for the fully templated prompt, or omit it to inspect the available budget. Start inference through the usual worker entry point, which checks its slot and input again. This report does not reserve a slot or update the server.
+
+## Standalone CSV summary smoke
+
+Run the [local worker manifest](../../contracts/csv-summary.service.json) from the repository root on Linux with Python 3.9 or later. The shell feeds the sample into stdin. The worker takes no file or endpoint arguments and returns a typed result to its caller on stdout.
+
+```sh
+python3 -B -m workers.local.csv_summary < contracts/examples/observations.csv
+python3 -B -m unittest -v workers.local.test_csv_summary workers.local.test_services
+```
+
+The sample returns `{"version": 1, "service_id": "csv-summary", "headers": ["record_id", "amount", "note"], "column_count": 3, "row_count": 2}`. Headers preserve input order. Data cell values are omitted.
+
+The worker accepts at most 64 KiB of UTF-8 CSV, with an optional BOM, up to 500 records beyond the header, 32 columns and 128 UTF-8 bytes per header. It allows one second of wall time for reading stdin and validating the CSV. Exit 2 indicates invalid arguments, malformed input or a size limit. Exit 124 indicates timeout. Exit 1 indicates an input error. A failed invocation emits no result.
+
+This smoke exercises the worker through a local process pipe. The marketplace's buyer result route requires a supported admission, a settled delivery link and the matching reader capability.
