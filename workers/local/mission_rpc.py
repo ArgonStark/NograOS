@@ -66,6 +66,8 @@ def cli(argv=None):
         sub = actions.add_parser(name)
         sub.add_argument("goal")
         sub.add_argument("--file", help="Grant this mission a local snapshot of one UTF-8 document (8 KiB)")
+        sub.add_argument("--allow-tool", action="append", choices=tuple(supervisor.ROLES),
+                         help="Grant only the named tools (repeat for each tool); summary requires --file")
         sub.add_argument("--lifetime", type=int, default=900)
     actions.add_parser("list")
     actions.add_parser("discover-service", help="send your explicit query to the public HOL registry").add_argument("query")
@@ -84,7 +86,10 @@ def cli(argv=None):
     args = parser.parse_args(argv)
     if args.action in {"create", "run"}:
         document = read_attachment(args.file) if args.file else None
-        result = call("create", goal=args.goal, document=document, lifetime=args.lifetime)
+        params = {"goal": args.goal, "document": document, "lifetime": args.lifetime}
+        if args.allow_tool is not None:
+            params["allow_tools"] = args.allow_tool
+        result = call("create", **params)
         if args.action == "run":
             print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
             result = call("resume", mission_id=result["mission_id"])

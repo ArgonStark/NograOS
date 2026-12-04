@@ -15,6 +15,7 @@ from extract import model_slot
 from workspace_info import inspect_workspace
 
 
+DEFAULT_GRANTS = object()
 ROLES = {"memory": "resource-inspector", "disk": "storage-inspector", "summary": "document-reader"}
 TOOL_DESCRIPTIONS = {
     "memory": "Inspect memory capacity on this device.",
@@ -52,12 +53,20 @@ def bounded_text(value, limit):
     return value
 
 
-def create(db, goal, document=None, lifetime=900):
+def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS):
     goal = bounded_text(goal, 2048)
     allowed = ["memory", "disk"]
     if document is not None:
         document = bounded_text(document, 8192)
         allowed.append("summary")
+    if allow_tools is not DEFAULT_GRANTS:
+        if (not isinstance(allow_tools, list) or len(allow_tools) > len(allowed)
+                or any(not isinstance(tool, str) or tool not in allowed for tool in allow_tools)
+                or len(set(allow_tools)) != len(allow_tools)):
+            raise ValueError("allow_tools must be a list of distinct available mission tools; summary requires a document.")
+        allowed = allow_tools
+        if "summary" not in allowed:
+            document = None
     if type(lifetime) is not int or not 1 <= lifetime <= 86400:
         raise ValueError("Mission lifetime must be 1..86400 seconds.")
     now = int(time.time())
@@ -127,6 +136,8 @@ def active(db, mission):
 
 
 def plan(goal, allowed):
+    if not allowed:
+        return []
     schema = {"type":"object", "properties":{"tasks":{"type":"array", "maxItems":len(allowed),
               "items":{"type":"string","enum":allowed}}}, "required":["tasks"], "additionalProperties":False}
     instruction = ("Plan this local mission. Pick each necessary tool once in execution order. "
@@ -213,7 +224,7 @@ def dispatch(request):
     if not isinstance(request, dict) or request.get("version") != 1 or type(request["version"]) is not int:
         raise ValueError("Expected version 1.")
     method = request.get("method")
-    fields = {"create": {"goal","document","lifetime"}, "list": set(), "recall":{"query"},
+    fields = {"create": {"goal","document","lifetime","allow_tools"}, "list": set(), "recall":{"query"},
               "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
               "tools.list": set(), "workspace.inspect": {"path"}, "workspace.test": {"path"},
               "workspace.suggest": {"path", "filename", "goal"}, "service.discover": {"query"}}
@@ -252,7 +263,8 @@ def dispatch(request):
     with closing(terminal.open_history()) as db:
         db.executescript(SCHEMA)
         if method == "create":
-            return create(db, request.get("goal"), request.get("document"), request.get("lifetime",900))
+            return create(db, request.get("goal"), request.get("document"), request.get("lifetime",900),
+                          request.get("allow_tools", DEFAULT_GRANTS))
         if method in {"list", "recall"}:
             db.execute("BEGIN")
         if method == "list":

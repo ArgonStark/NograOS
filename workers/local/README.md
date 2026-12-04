@@ -104,6 +104,14 @@ the user goal, tool measurements, validated summary and source excerpt.
     nogra-shell cancel 1
     nogra-shell recall 'disk space'
 
+To restrict a mission to disk inspection and the attached document, grant each tool explicitly:
+
+```sh
+nogra-shell run 'Report disk space and summarize my note.' --allow-tool disk --allow-tool summary --file ./notes.txt
+```
+
+`create` and `run` accept repeated `--allow-tool` flags. The equivalent version 1 `create` RPC field is `"allow_tools":["disk","summary"]`. The mission snapshot stores the selected tools under `capabilities`. The planner may choose any subset of these tools. A request for an additional tool fails before any child executes. Omitting the list keeps the default memory and disk grants plus summary when a document is attached. An explicit empty RPC list grants no tools. Cancellation still stops further dispatch and discards late results.
+
 Pass `{"version":1,"method":"create","goal":"Report free disk space"}` and then
 `{"version":1,"method":"resume","mission_id":1}`, substituting the returned ID. Each child
 carries its parent ID, role, single allowed capability, execution state and validated result.
