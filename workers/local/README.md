@@ -46,3 +46,15 @@ The same warm CPU profile processed eight orders at concurrency one. Each run us
 | 16 | 28.398 | 29.827 | 4 | 35 |
 
 All 54 rows passed the fixture's answer and evidence checks. These observations cover short documents and short outputs on one warm model. Longer generations, model startup and queued work require separate measurements. The admission policy applies the per-document overhead and counts the question on each model call. [Admission policy](../../contracts/order-v1.md)
+
+## Check an admitted order's context budget
+
+On the worker with a local copy of the admissions database and the pinned model server running, run:
+
+    python3 workers/local/context_fit.py orders.sqlite3 ORDER_ID --intake-bin ./target/release/nogra-intake --model nogra-local --port 8080
+
+Build the validator with `cargo build --locked --release -p nogra-intake`. The command opens SQLite read-only, passes the exact stored request to `nogra-intake --validate-stdin`, and measures each document separately. It builds the same messages as inference, applies the server template on loopback, and tokenizes the rendered prompt with special-token parsing enabled and no additional BOS token. It reserves 256 output tokens for each 4096-token slot. A 3840-token prompt fits. A 3841-token prompt exceeds the budget. Long documents can fit.
+
+Exit 0 means every document fits. Exit 1 reports an over-budget document. Exit 2 means the measurement is unknown. The output includes document positions and token counts, the SHA-256 of the UTF-8 bytes of the stored Rust request, a digest of the server profile and prompt configuration, and a digest binding both to the rendered prompts and measurements. Saved, approved orders can be rechecked after their admission deadline. The report measures the saved request independently of current eligibility. Offering capacity and accepting a payment are separate operations.
+
+The check requires the configured model alias, one idle 4096-token slot, llama.cpp build b12969-74e7f4465, the measured Qwen chat template and reasoning format `none`. It reads model metadata before and after the batch. The operator supplies verified model weights when starting the server. The profile digest identifies the configuration observed over the local API. The check has a 30-second overall deadline and sends requests only to the loopback model server's metadata, template and tokenizer endpoints.
