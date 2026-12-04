@@ -152,6 +152,8 @@ The worker accepts at most 64 KiB of UTF-8 CSV, with an optional BOM, up to 500 
 
 This smoke exercises the worker through a local process pipe. The marketplace's buyer result route requires a supported admission, a settled delivery link and the matching reader capability.
 
+The [loopback CSV demo](../../contracts/csv-private-delivery.md) exercises buyer-bound result delivery with a separate local database.
+
 ### Run an isolated Python project test
 
 On x86-64 Debian with Bubblewrap, unprivileged user namespaces and libseccomp, run from the repository root:
