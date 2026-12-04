@@ -232,6 +232,8 @@ node packages/payments/quote-economics-export.ts DATABASE ORDER_ID > ADMISSION.j
 
 The preview validates the bound order IDs, service, Guard approval, native HBAR terms, buyer ceiling and original deadline. At least the saved `estimated_seconds` must remain before the deadline. The export can preserve a consistent Guard denial for review. A rejected or expired quote, insufficient time, contradictory facts or extra fields in the cost file produce exit 2 with no preview decision. The cost file accepts `minimum_margin_bps` and `costs`. Missing cost evidence produces `decision: "unknown"`. An adequate margin produces `decision: "meets_minimum"` for the bound `order_id`. Checkout remains subject to its existing capacity and settlement requirements.
 
+`pricing_guidance` reports a separate read-only recommendation. At positive cost and a margin below 100%, it rounds `total_cost * 10000 / (10000 - minimum_margin_bps)` up to a whole tinybar. At zero cost the floor is one tinybar, including at a 100% margin. The action is `accept` if the saved price is sufficient, `reprice` if the minimum is higher and still within the buyer ceiling, or `reject` if the minimum exceeds the ceiling or native HBAR range. A 100% margin with positive costs is unattainable. `minimum_price_atomic` is null for an unrepresentable or unattainable minimum. Incomplete costs produce `unknown` with a null minimum. The existing quote and preview `decision` fields retain their original meanings.
+
 To reproduce the 6,600-tinybar example from the repository root, create a disposable admission and export its pricing facts from one read-only SQLite query. Run the preview while at least five seconds remain in the original 60-second order window.
 
 ```sh
@@ -241,7 +243,7 @@ node packages/payments/quote-economics-export.ts "$preview_dir/orders.sqlite3" s
   node packages/payments/contribution-quote-preview.ts "$preview_dir/admission.json" packages/payments/fixtures/contribution-quote-costs.json
 ```
 
-Expect `order_id: "sample-001"`, `proposed_amount_atomic: "6600"`, `max_amount_atomic: "10000"`, `estimated_total_cost_atomic: "5500"`, `estimated_contribution_atomic: "1100"` and `decision: "meets_minimum"`.
+Expect `order_id: "sample-001"`, `proposed_amount_atomic: "6600"`, `max_amount_atomic: "10000"`, `estimated_total_cost_atomic: "5500"`, `estimated_contribution_atomic: "1100"` and `decision: "meets_minimum"`. Pricing guidance reports `accept` with a minimum of `6471` tinybar.
 
 Run the integration tests with Node 24 and the locked Rust dependencies cached. The tests create their own intake databases.
 

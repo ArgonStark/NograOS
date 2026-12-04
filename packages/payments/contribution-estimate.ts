@@ -78,6 +78,31 @@ export function estimateQuoteContribution(price: string, budget: string, costTex
   return estimateContribution(atomic(price, 'proposed sale'), atomic(budget, 'buyer budget'), policy, costText);
 }
 
+export function quotePricingGuidance(estimate: ReturnType<typeof estimateQuoteContribution>) {
+  if (estimate.estimated_total_cost_atomic === null) {
+    return { action: 'unknown', minimum_price_atomic: null, reason: 'unknown_costs' };
+  }
+  const cost = BigInt(estimate.estimated_total_cost_atomic);
+  const costShareBps = BASIS_POINTS - BigInt(estimate.minimum_margin_bps);
+  if (cost > 0n && costShareBps === 0n) {
+    return { action: 'reject', minimum_price_atomic: null, reason: 'margin_unattainable' };
+  }
+
+  // The portion of the sale price outside the margin must cover the cost.
+  const minimum = cost === 0n ? 1n : ceilDivide(cost * BASIS_POINTS, costShareBps);
+  const minimumPrice = minimum.toString();
+  if (!positiveTinybar(minimumPrice)) {
+    return { action: 'reject', minimum_price_atomic: null, reason: 'outside_native_hbar_range' };
+  }
+  if (minimum > BigInt(estimate.max_amount_atomic)) {
+    return { action: 'reject', minimum_price_atomic: minimumPrice, reason: 'above_buyer_ceiling' };
+  }
+  if (estimate.budget_status === 'within_budget' && BigInt(estimate.proposed_amount_atomic) >= minimum) {
+    return { action: 'accept', minimum_price_atomic: minimumPrice, reason: 'price_meets_minimum' };
+  }
+  return { action: 'reprice', minimum_price_atomic: minimumPrice, reason: 'minimum_within_ceiling' };
+}
+
 function estimateContribution(price: bigint, budget: bigint, input: Map<string, Node>, text: string) {
   const margin = input.get('minimum_margin_bps');
   if (margin?.type !== 'number' || !/^(?:0|[1-9]\d{0,4})$/.test(text.slice(margin.offset, margin.offset + margin.length)) ||

@@ -1,4 +1,4 @@
-import { estimateQuoteContribution, InputError } from './contribution-estimate.ts';
+import { estimateQuoteContribution, InputError, quotePricingGuidance } from './contribution-estimate.ts';
 import { readQuoteAdmission } from './quote-admission.ts';
 import { readEstimateFile } from './read-estimate-file.ts';
 
@@ -18,7 +18,8 @@ if (args.length !== 2) {
     if (deadline_unix_s - now < estimated_seconds) {
       throw new InputError('The Guard quote has less time remaining than its execution estimate.');
     }
-    console.log(JSON.stringify({ ...estimate, kind: 'quote_contribution_preview', order_id, deadline_unix_s }, null, 2));
+    console.log(JSON.stringify({ ...estimate, kind: 'quote_contribution_preview', order_id, deadline_unix_s,
+      pricing_guidance: quotePricingGuidance(estimate) }, null, 2));
   } catch (error) {
     console.error(error instanceof InputError ? error.message : 'Could not read the local admission or cost JSON.');
     process.exitCode = 2;
