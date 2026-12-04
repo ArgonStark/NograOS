@@ -46,8 +46,6 @@ def measure_prompt(request, port):
     profile = context_fit.profile(port, MODEL)
     messages = [{"role": "user", "content": request["prompt"]}]
     _, tokens = context_fit.prompt_tokens(port, messages)
-    if len(tokens) + request["max_output_tokens"] > context_fit.CONTEXT_TOKENS:
-        raise ValueError("prompt and output budget exceed model context")
     return profile, messages, len(tokens)
 
 
@@ -65,6 +63,8 @@ def run(request, port, *, expected_profile=None, expected_prompt_tokens=None):
     with extract.model_slot(port, exclusive=True):
         started = time.monotonic_ns()
         profile, messages, prompt_count = measure_prompt(request, port)
+        if prompt_count + request["max_output_tokens"] > context_fit.CONTEXT_TOKENS:
+            raise ValueError("prompt and output budget exceed model context")
         if ((expected_profile is not None and profile != expected_profile)
                 or (expected_prompt_tokens is not None and prompt_count != expected_prompt_tokens)):
             raise ValueError("model profile or prompt size changed since reservation")
