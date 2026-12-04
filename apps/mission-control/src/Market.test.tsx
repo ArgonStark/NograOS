@@ -1,9 +1,13 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import catalog from "../../../contracts/services.json";
-import inferenceQuote from "../fixtures/text-inference-public-quote-v2.json";
+import { inferenceQuoteCatalog } from "../fixtures/inference-quote-catalog.mjs";
 import { MissionControlRouter } from "./MissionControlRouter";
-import { contractPath, readServices } from "./marketCatalog";
+import { contractPath, readServices, type Service } from "./marketCatalog";
+
+const optInCatalog: { version: number; services: (Service & { public_quote_v2?: Record<string, unknown> })[] } =
+  inferenceQuoteCatalog;
+const inferenceQuote = optInCatalog.services.find(service => service.id === "text-inference")?.public_quote_v2;
 
 function open(search: string) {
   window.history.replaceState({}, "", "/" + search);
@@ -14,11 +18,11 @@ function reply(value: unknown) {
   return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 }
 
-function inferenceCatalog(overrides: Record<string, unknown> = {}) {
+function inferenceCatalog(overrides: Record<string, unknown>) {
   return {
-    ...catalog,
-    services: catalog.services.map(service => service.id === "text-inference"
-      ? { ...service, public_quote_v2: inferenceQuote, ...overrides }
+    ...optInCatalog,
+    services: optInCatalog.services.map(service => service.id === "text-inference"
+      ? { ...service, ...overrides }
       : service),
   };
 }
@@ -75,7 +79,7 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
 });
 
 it("advertises the documented v2 quote alongside the local inference runtime and sample", async () => {
-  const fetcher = vi.fn().mockResolvedValue(reply(inferenceCatalog()));
+  const fetcher = vi.fn().mockResolvedValue(reply(optInCatalog));
   vi.stubGlobal("fetch", fetcher);
   open("?view=market");
 
