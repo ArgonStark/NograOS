@@ -21,6 +21,8 @@ PROFILE = "/contracts/service-profile/profile.json"
 SAMPLE = "/contracts/service-profile/order.json"
 CONTRACT = "/contracts/order-v1.md"
 EXAMPLES = {"/contracts/examples/order.json", "/contracts/examples/result.json"}
+INFERENCE_QUOTE = "/contracts/examples/text-inference-quote.json"
+INFERENCE_RESULT = "/contracts/text-inference-result-v2.schema.json"
 
 
 CATALOG = "/contracts/services.json"
@@ -70,9 +72,16 @@ class PublicContractTests(unittest.TestCase):
             urljoin(CONTRACT, ref) for ref in re.findall(r"\[[^\]]+\]\(([^)]+)\)", markdown)
             if not urlsplit(ref).scheme
         }
-        self.assertEqual(links, {PROFILE} | EXAMPLES)
+        self.assertEqual(links, {PROFILE, INFERENCE_QUOTE, INFERENCE_RESULT} | EXAMPLES)
         for path in sorted(EXAMPLES):
             self.get_public_file(path)
+        inference = json.loads(self.get_public_file(INFERENCE_QUOTE))
+        self.assertEqual((inference["version"], inference["service_id"], inference["model"],
+                          inference["prompt"], inference["max_output_tokens"]),
+                         (2, "text-inference", "nogra-local", "Summarize this sentence", 32))
+        schema = json.loads(self.get_public_file(INFERENCE_RESULT))
+        self.assertIn("output_sha256", schema["required"])
+        self.assertIn("usage", schema["required"])
 
     def test_discover_services_from_built_home_page(self):
         with urlopen(self.origin + "/", timeout=5) as response:
@@ -136,7 +145,8 @@ class PublicContractTests(unittest.TestCase):
             "/" + path.relative_to(DIST).as_posix()
             for path in (DIST / "contracts").rglob("*") if path.is_file()
         }
-        self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE, "/contracts/examples/text-inference.json"} | EXAMPLES)
+        self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE, "/contracts/examples/text-inference.json",
+                                 INFERENCE_QUOTE, INFERENCE_RESULT} | EXAMPLES)
         for path in ("/contracts/service-profile/README.md", "/contracts/service-profile/test_profile.py",
                      "/deploy/web/Caddyfile", "/runtime/serve.py", "/api/orders/sample-001/result", "/.env"):
             with self.subTest(path=path):

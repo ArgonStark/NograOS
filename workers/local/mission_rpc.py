@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""NograOS user mission client and systemd socket-activated RPC handler."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import stat
+import sys
+
+import supervisor
+from agent_terminal import unique_object
+
+
+REQUEST_LIMIT = 65536
+RESPONSE_LIMIT = 4 * 1024 * 1024
+
+
+def read_message(stream, limit):
+    raw = stream.readline(limit + 1)
+    if len(raw) > limit or not raw.endswith(b"\n"):
+        raise ValueError("Invalid RPC frame length.")
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def serve(reader, writer):
+    try:
+        result = supervisor.dispatch(read_message(reader, REQUEST_LIMIT))
+        response = {"result": result}
+    except (OSError, ValueError, sqlite3.Error, RecursionError) as exc:
+        response = {"error": str(exc)}
+    writer.write(json.dumps(response, ensure_ascii=False).encode() + b"\n")
+    writer.flush()
+
+
+def call(method, **params):
+    root = os.environ.get("XDG_RUNTIME_DIR")
+    if not root or not Path(root).is_absolute():
+        raise ValueError("No user runtime directory. Start a login session.")
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(160)
+        sock.connect(str(Path(root) / "nogra-supervisor.sock"))
+        with sock.makefile("rwb") as stream:
+            stream.write(json.dumps({"version":1,"method":method, **params}, ensure_ascii=False).encode()+b"\n")
+            stream.flush()
+            reply = read_message(stream, RESPONSE_LIMIT)
+    if "error" in reply:
+        raise ValueError(reply["error"])
+    return reply["result"]
+
+
+def read_attachment(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Choose a regular text file.")
+        raw = stream.read(8193)
+    return supervisor.bounded_text(raw.decode("utf-8"), 8192)
+
+
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description="Manage local, permission-scoped NograOS missions.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("run", "create"):
+        sub = actions.add_parser(name)
+        sub.add_argument("goal")
+        sub.add_argument("--file", help="Grant this mission a local snapshot of one UTF-8 document (8 KiB)")
+        sub.add_argument("--lifetime", type=int, default=900)
+    actions.add_parser("list")
+    actions.add_parser("recall").add_argument("query")
+    for name in ("get", "resume", "cancel"):
+        actions.add_parser(name).add_argument("mission_id", type=int)
+    args = parser.parse_args(argv)
+    if args.action in {"create", "run"}:
+        document = read_attachment(args.file) if args.file else None
+        result = call("create", goal=args.goal, document=document, lifetime=args.lifetime)
+        if args.action == "run":
+            print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
+            result = call("resume", mission_id=result["mission_id"])
+    elif args.action == "recall":
+        result = call("recall", query=args.query)
+    elif args.action == "list":
+        result = call("list")
+    else:
+        result = call(args.action, mission_id=args.mission_id)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int(args.action in {"run", "resume"} and result["status"] != "completed")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if sys.argv[1:] == ["--serve"]:
+        serve(sys.stdin.buffer, sys.stdout.buffer)
+    else:
+        try:
+            sys.exit(cli())
+        except (OSError, ValueError) as exc:
+            sys.exit(str(exc))

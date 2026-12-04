@@ -27,6 +27,14 @@ curl -sS -i -H @"$quote_dir/header" --data '' \
   "https://nograos.com/api/orders/$order_id/payment"
 ```
 
+### Text-inference quotes
+
+When enabled, the same `POST /api/quotes` accepts a [version 2 text-inference order](examples/text-inference-quote.json). Use the same per-order bearer and randomly generated order ID. Include `version: 2`, `service_id: "text-inference"`, the model alias, a nonblank prompt up to 8,192 UTF-8 bytes and an integer `max_output_tokens` from 1 to 256. The network, native HBAR asset, canonical tinybar budget and delivery window follow the rules below. The worker currently measures the `nogra-local` alias.
+
+A quoted v2 response reports `inference_capacity`. Its `state` is `unavailable` while evidence or free capacity is missing, `checking` while a worker holds a sizing lease, or `too_large` when the measured prompt and requested output exceed the context. `available` includes `valid_until_unix_s` and requires both a matching prompt measurement and a fresh authenticated offer for a free slot. It describes current capacity without reserving it. Repeat the same request and bearer within the original deadline to refresh this field. The recorded price and deadline stay fixed.
+
+The v2 pilot supports quotes and result reads. Its payment route returns 503. If a privately settled order is delivered, `GET /api/orders/{order_id}/result` with that order's bearer returns the [v2 result](text-inference-result-v2.schema.json) with generated text, actual token usage and the output SHA-256. A wrong bearer or unfinished result returns 404.
+
 ## Request
 
 See [an example request](examples/order.json) and [the expected result for that request](examples/result.json). The order ID is the idempotency key. IDs use 1–64 ASCII letters, digits, hyphens or underscores. Document IDs must be unique within the order. The question must contain visible text and fit in 512 UTF-8 bytes. Supply 1–16 nonblank documents, each at most 8,192 bytes and at most 32,768 bytes in total. The request network is `hedera:mainnet` and the asset is native HBAR (`0.0.0`). Amounts are canonical, unsigned, base-10 strings in tinybar. The buyer's ceiling is positive and fits a signed 64-bit integer. The delivery window is 1–86,400 seconds from first submission.

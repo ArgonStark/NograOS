@@ -134,6 +134,9 @@ def handler_for(database, web_root=None, *, order_id=None):
                         snapshot = json.loads(row[0])
                         if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
                             raise ValueError("mismatched stored snapshot")
+                        if route[2] == "result" and snapshot.get("service_id") == "text-inference":
+                            self.reply(404, b'{"error":"result_unavailable"}')
+                            return
                         if route[2] == "snapshot":
                             add_model_context(db, snapshot)
                             events = read_tool_events(db, route[1], snapshot.get("mission_id"))

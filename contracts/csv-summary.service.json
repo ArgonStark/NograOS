@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "csv-summary",
+      "description": "Return CSV headers in input order and count data rows and columns.",
+      "status": "local",
+      "public_invoke_enabled": false,
+      "purchase_enabled": false,
+      "local_requirements": ["Python 3.9+ on Linux"],
+      "worker": {
+        "command": ["python3", "-B", "-m", "workers.local.csv_summary"],
+        "input": "stdin",
+        "output": "stdout",
+        "max_seconds": 1
+      },
+      "input": {
+        "media_type": "text/csv",
+        "encoding": "utf-8",
+        "optional_bom": true,
+        "delimiter": ",",
+        "quote": "\"",
+        "header": "Unique, case-sensitive, nonblank names preserved verbatim",
+        "record_width": "Must match the header; a header alone yields zero rows",
+        "limits": { "max_input_bytes": 65536, "max_data_rows": 500, "max_columns": 32, "max_header_name_bytes": 128 }
+      },
+      "output": {
+        "media_type": "application/json",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "service_id", "headers", "column_count", "row_count"],
+          "properties": {
+            "version": { "const": 1 },
+            "service_id": { "const": "csv-summary" },
+            "headers": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+            },
+            "column_count": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "row_count": { "type": "integer", "minimum": 0, "maximum": 500 }
+          }
+        }
+      },
+      "sample_input": "examples/observations.csv"
+    }
+  ]
+}

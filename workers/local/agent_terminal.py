@@ -58,11 +58,11 @@ def unique_object(pairs):
     return result
 
 
-def plan(request, model, port):
+def model_json(instructions, request, schema, name, model, port):
     payload = {"model": model, "temperature": 0, "max_tokens": 256, "stream": False,
                "chat_template_kwargs": {"enable_thinking": False},
-               "response_format": {"type": "json_schema", "json_schema": {"name": "local_plan", "schema": PLAN_SCHEMA}},
-               "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": request}]}
+               "response_format": {"type": "json_schema", "json_schema": {"name": name, "schema": schema}},
+               "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request}]}
     try:
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
             connection.request("POST", "/v1/chat/completions", json.dumps(payload).encode(),
@@ -86,6 +86,11 @@ def plan(request, model, port):
                         f"{json.dumps(model, ensure_ascii=False)}, then retry the request.") from exc
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise PlanError("Planner returned an invalid response.") from exc
+    return proposal
+
+
+def plan(request, model, port):
+    proposal = model_json(PROMPT, request, PLAN_SCHEMA, "local_plan", model, port)
     if not isinstance(proposal, dict) or set(proposal) != {"tasks"}:
         raise PlanError("Invalid plan. Expected a tasks list.")
     tasks = proposal["tasks"]
@@ -306,7 +311,8 @@ def main():
         return command(args.action, text, args.model, args.model_port)
 
     print("NograOS Agent Terminal\nAsk about this computer's RAM or root disk space. "
-          "/status checks the local model. /history lists missions. /recall QUERY searches them. /quit exits.")
+          "/mission GOAL delegates a supervised mission. /status checks the local model. "
+          "/history lists missions. /recall QUERY searches them. /quit exits.")
     while True:
         try:
             request = input("nogra> ").strip()
@@ -317,6 +323,13 @@ def main():
         if not request:
             continue
         parts = request.split(maxsplit=1)
+        if parts[0] == "/mission":
+            from mission_rpc import cli
+            try:
+                cli(["run", parts[1] if len(parts) == 2 else ""])
+            except (OSError, ValueError) as exc:
+                print(exc, file=sys.stderr)
+            continue
         if parts[0] == "/recall":
             action, text = "recall", parts[1] if len(parts) == 2 else ""
         elif request in ("/history", "/status"):

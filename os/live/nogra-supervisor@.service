@@ -1,0 +1,11 @@
+[Unit]
+Description=NograOS private mission request
+
+[Service]
+ExecStart=/usr/local/bin/nogra-shell --serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+UMask=0077
+RuntimeMaxSec=180

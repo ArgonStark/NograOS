@@ -88,3 +88,54 @@ The response contains the exact assistant text, `stop` or `length`, the reported
 The text executor takes an exclusive, nonblocking per-user lock for the model port. The upgraded extraction work-loop holds a shared lock throughout enrollment, including while its model appears idle; direct local extraction and one-shot queue workers hold it during their work. Use the same OS account and local lock directory for clients of a given model instance. Before repurposing an older unenrolled server, drain outstanding capacity, reservations and jobs and park its other model clients, or provision a separate instance with its own compute resources. This command has no public admission, payment, or delivery route.
 
 A single private Acer run returned 19 prompt tokens and 2 completion tokens in 306 ms. Its stored result preserves the empty reasoning tags emitted by this llama.cpp template. [Request, output, usage and independently checked weight hash](benchmarks/text-inference-acer.json)
+## Run a supervised mission from the GNOME user session
+
+The installed user socket `$XDG_RUNTIME_DIR/nogra-supervisor.sock` accepts one newline-terminated
+UTF-8 JSON request per connection. The owner can create, inspect, resume and cancel missions using
+the same RPC as the Shell. Each response contains either `result` or `error`. The user service
+talks only to the loopback planner. File selection grants this mission the supplied text (up to
+8 KiB). The original text is released at completion or cancellation. The private history retains
+the user goal, tool measurements, validated summary and source excerpt.
+
+    nogra-shell run 'Report free disk space and summarize my attached document.' --file ./notes.txt
+    nogra-shell list
+    nogra-shell get 1
+    nogra-shell resume 1
+    nogra-shell cancel 1
+    nogra-shell recall 'disk space'
+
+Pass `{"version":1,"method":"create","goal":"Report free disk space"}` and then
+`{"version":1,"method":"resume","mission_id":1}`, substituting the returned ID. Each child
+carries its parent ID, role, single allowed capability, execution state and validated result.
+The mission's deadline and zero external budget apply to every child. Local resource reads
+and summaries can be retried after interruption. Revoking a mission blocks further dispatch and
+discards late results. Use `/mission GOAL` in the interactive Agent Terminal for resource-only
+missions. Model alias and port default to nogra-local and 8080 in the systemd user environment.
+
+### Select a local model context
+
+From the repository root on x86-64 Linux, use the same user and resource limits as the local model. Supply the absolute path passed to `llama-server -m`. The command probes its loopback port and prints one JSON object. The first example checks the full measured extraction budget. The second explicitly requests the measured 4K context with a smaller output reserve.
+
+```sh
+python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --context auto --prompt-tokens 3840
+python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --context 4096 --prompt-tokens 4000 --output-tokens 96
+```
+
+Exit 0 selects a budget for this observation. Exit 1 gives an unavailable reason and a null selection. Exit 2 indicates invalid arguments. An explicit size from 8192 through 131072 returns `context_not_benchmarked`. Auto currently has one benchmarked candidate. The probe checks the on-disk GGUF digest, current server profile and idle slot, the NograOS worker lock, and the conservative cold-start RAM allowance including cgroup limits. Reading the weights takes up to their recorded size in 1 MiB chunks. The command has a 30-second deadline. Treat the model file as immutable while serving.
+
+Supply the count for the fully templated prompt, or omit it to inspect the available budget. Start inference through the usual worker entry point, which checks its slot and input again. This report does not reserve a slot or update the server.
+
+## Standalone CSV summary smoke
+
+Run the [local worker manifest](../../contracts/csv-summary.service.json) from the repository root on Linux with Python 3.9 or later. The shell feeds the sample into stdin. The worker takes no file or endpoint arguments and returns a typed result to its caller on stdout.
+
+```sh
+python3 -B -m workers.local.csv_summary < contracts/examples/observations.csv
+python3 -B -m unittest -v workers.local.test_csv_summary workers.local.test_services
+```
+
+The sample returns `{"version": 1, "service_id": "csv-summary", "headers": ["record_id", "amount", "note"], "column_count": 3, "row_count": 2}`. Headers preserve input order. Data cell values are omitted.
+
+The worker accepts at most 64 KiB of UTF-8 CSV, with an optional BOM, up to 500 records beyond the header, 32 columns and 128 UTF-8 bytes per header. It allows one second of wall time for reading stdin and validating the CSV. Exit 2 indicates invalid arguments, malformed input or a size limit. Exit 124 indicates timeout. Exit 1 indicates an input error. A failed invocation emits no result.
+
+This smoke exercises the worker through a local process pipe. The marketplace's buyer result route requires a supported admission, a settled delivery link and the matching reader capability.

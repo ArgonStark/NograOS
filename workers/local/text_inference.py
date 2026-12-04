@@ -42,17 +42,33 @@ def read_request(stream):
     return request
 
 
-def run(request, port):
+def measure_prompt(request, port):
+    profile = context_fit.profile(port, MODEL)
+    messages = [{"role": "user", "content": request["prompt"]}]
+    _, tokens = context_fit.prompt_tokens(port, messages)
+    return profile, messages, len(tokens)
+
+
+def measure(request, port):
+    with extract.model_slot(port, exclusive=True):
+        profile, _, count = measure_prompt(request, port)
+        if context_fit.profile(port, MODEL) != profile:
+            raise ValueError("model profile changed during measurement")
+        return {"profile_sha256": profile, "prompt_tokens": count}
+
+
+def run(request, port, *, expected_profile=None, expected_prompt_tokens=None):
     if not 1 <= port <= 65535:
         raise ValueError("invalid loopback model port")
     with extract.model_slot(port, exclusive=True):
         started = time.monotonic_ns()
-        profile = context_fit.profile(port, MODEL)
-        messages = [{"role": "user", "content": request["prompt"]}]
-        _, tokens = context_fit.prompt_tokens(port, messages)
-        limit = request["max_output_tokens"]
-        if len(tokens) + limit > context_fit.CONTEXT_TOKENS:
+        profile, messages, prompt_count = measure_prompt(request, port)
+        if prompt_count + request["max_output_tokens"] > context_fit.CONTEXT_TOKENS:
             raise ValueError("prompt and output budget exceed model context")
+        if ((expected_profile is not None and profile != expected_profile)
+                or (expected_prompt_tokens is not None and prompt_count != expected_prompt_tokens)):
+            raise ValueError("model profile or prompt size changed since reservation")
+        limit = request["max_output_tokens"]
         payload = {"model": MODEL, "messages": messages, "max_tokens": limit, "temperature": 0, "stream": False}
         data = context_fit.request_json(port, "/v1/chat/completions", payload, timeout=MAX_SECONDS,
                                         max_bytes=MAX_REQUEST_BYTES)
@@ -66,7 +82,7 @@ def run(request, port):
             raise ValueError("invalid text completion")
         usage = data["usage"]
         counts = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
-        if (not all(type(n) is int for n in counts.values()) or counts["prompt_tokens"] != len(tokens)
+        if (not all(type(n) is int for n in counts.values()) or counts["prompt_tokens"] != prompt_count
                 or not 1 <= counts["completion_tokens"] <= limit
                 or counts["total_tokens"] != counts["prompt_tokens"] + counts["completion_tokens"]):
             raise ValueError("inconsistent model usage")
@@ -84,7 +100,11 @@ def invoke(args):
     previous = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, MAX_SECONDS)
     try:
-        return run(read_request(sys.stdin.buffer), args.port)
+        request = read_request(sys.stdin.buffer)
+        if getattr(args, "measure_only", False):
+            return measure(request, args.port)
+        return run(request, args.port, expected_profile=getattr(args, "expected_profile", None),
+                   expected_prompt_tokens=getattr(args, "expected_prompt_tokens", None))
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, http.client.HTTPException):
         raise ValueError("Text inference unavailable or input invalid.") from None
     finally:
@@ -99,6 +119,9 @@ def arguments(parser):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     arguments(parser)
+    parser.add_argument("--measure-only", action="store_true", help="measure the prompt and report its model profile")
+    parser.add_argument("--expected-profile", help="profile digest pinned by a private reservation")
+    parser.add_argument("--expected-prompt-tokens", type=int, help="prompt size measured before reservation")
     try:
         print(json.dumps(invoke(parser.parse_args()), ensure_ascii=False))
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, http.client.HTTPException):

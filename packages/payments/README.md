@@ -45,6 +45,18 @@ node packages/payments/market-buyer.ts result "$session_dir/session.json"
 
 The CLI checks the quote against the ceiling and checks a 402 challenge against the quote amount, resource URL and order ID. It shows the advertised `checkout_mode` and terms. `challenge-only` means the gateway is offering an unsigned preview. `result` checks once per invocation. Its 404 covers a missing, pending or inaccessible result. Exit 0 means a valid challenge or delivered result, exit 1 means an unavailable or rejected operation, and exit 2 means invalid command usage. The client uses unsigned requests throughout. [Buyer gateway contract](../../deploy/web/buyer-gateway.md)
 
+### Quote a text-inference order
+
+Use the [version 2 quote example](../../contracts/examples/text-inference-quote.json) with the same CLI. Replace its prompt and tinybar ceiling with your own. The example uses `nogra-local` and a cap of 32 output tokens.
+
+```sh
+session_dir=$(mktemp -d)
+node packages/payments/market-buyer.ts inquire https://nograos.com contracts/examples/text-inference-quote.json "$session_dir/session.json"
+node packages/payments/market-buyer.ts result "$session_dir/session.json"
+```
+
+In v2, `inquire` returns the price and `inference_capacity` without requesting checkout. A quote within budget exits 0 even when capacity is unavailable. Retry with the same input bytes, origin and session file. `result` verifies the typed output, reported usage and UTF-8 SHA-256 before printing them. [Public inference quote contract](../../contracts/order-v1.md#text-inference-quotes)
+
 ### Prepare an unsigned payment draft
 
 Use `prepareBuyerPaymentDraft` from `buyer-draft.ts` with the actual HTTP 402 response. It reads the base64 x402 v2 `PAYMENT-REQUIRED` header. The caller must independently obtain the exact resource URL and order ID from its admission, the merchant recipient and facilitator fee-payer account IDs from trusted configuration, the buyer's own numeric debit account, a positive tinybar spending ceiling as a decimal string, and the intended mainnet node account IDs. Copying these expectations from the challenge would let the sender choose both sides of the comparison.
@@ -190,7 +202,7 @@ const handlePayment = createPaymentEndpoint(quote, facilitator, db);
 
 The example above uses a standalone payment ledger. For the shared admission and delivery database, pass the facilitator to `createReservedPaymentEndpoint` and configure the expected worker profile on the server. [Reserved checkout procedure](../../contracts/order-v1.md#reserve-the-local-worker-before-payment)
 
-The two fixed HTTPS endpoints are `https://api.blocky402.com/verify` and `https://api.blocky402.com/settle`. Both accept a JSON POST with the top-level version, payment payload, and server requirements. The transport sends the credential in `X-Api-Key`. Verification requires a literal `isValid: true` and the inferred buyer in `payer`. The facilitator must authenticate the signature against the buyer's current on-ledger key. Settlement reuses the saved verification body byte for byte and confirms only literal `success: true` with the expected `network` and canonical `transaction`. [Blocky402 API reference](https://blocky402.com/docs/api-reference/)
+The two fixed HTTPS endpoints are `https://api.blocky402.com/verify` and `https://api.blocky402.com/settle`. Both accept a JSON POST with the top-level version, payment payload, and server requirements. The transport sends the credential in `X-Api-Key`. Verification requires a literal `isValid: true` and the inferred buyer in `payer`. The facilitator must authenticate the signature against the buyer's current on-ledger key. Settlement reuses the saved verification body byte for byte and confirms only literal `success: true` with the expected `network` and canonical `transaction`. When Blocky402 returns a `payer`, it must match the verified buyer. A conflicting or malformed payer leaves the original attempt pending for reconciliation. [Blocky402 API reference](https://blocky402.com/docs/api-reference/)
 
 Requests reject redirects. Each POST has a five-second default deadline covering headers and body and a 64 KiB response limit. Use a single-attempt fetch implementation. An uncertain settlement returns HTTP 202 with the stored transaction ID. Route that order to `reconcilePayment` with the same database. Retries reuse the durable attempt after restart.
 
