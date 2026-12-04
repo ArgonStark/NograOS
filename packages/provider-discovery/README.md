@@ -15,7 +15,9 @@ It reads the name's address and the [ENSIP-26](https://docs.ens.domains/ensip/26
 | `inconsistent` | A value exists but is malformed or disagrees: an endpoint that is not `https`, carries credentials, a query or a fragment, or differs from the endpoint this deployment serves; an address that is not an EVM address or not the expected account. |
 | `unreadable` | The lookup failed or timed out after bounded retries. Nothing is known. |
 
-The summary is `partial` when any lookup was unreadable, then `inconsistent` when any record is inconsistent, then `consistent` only when at least one agent record is present. A name with an address and no agent records is `address_only`, and a name with nothing is `no_records`. Each lookup has an 8 s deadline and up to three attempts with 250 ms then 500 ms backoff.
+Before any record is read the adapter asks the endpoint for `eth_chainId` and requires the chain it was configured for (1 for mainnet). A different chain reports `wrong_network` and reads nothing; an unreadable chain ID reads nothing and is `partial`. `--a2a`, `--mcp`, `--web` and `--address` make that record required: if it is absent it is listed under `missing` and the summary is `missing`, even when other records such as `agent-endpoint[web]` are present.
+
+The summary is `wrong_network`, else `partial` when any lookup was unreadable, then `inconsistent` when any record is inconsistent, then `missing` when a requested record is absent, then `consistent` only when at least one agent record is present. A name with an address and no agent records is `address_only`, and a name with nothing is `no_records`. Each lookup has an 8 s deadline and up to three attempts with 250 ms then 500 ms backoff.
 
 ```sh
 cd packages/provider-discovery
@@ -24,8 +26,8 @@ npm test
 node ens-report.ts nograos.eth --a2a https://nograos.com/.well-known/agent-card.json
 ```
 
-Exit 0 is `consistent`, 1 `inconsistent`, 3 `address_only` or `no_records`, 4 `partial`, 2 invalid arguments. Options: `--network mainnet|sepolia`, `--rpc URL`, `--a2a`, `--mcp`, `--web`, `--address`.
+Exit 0 is `consistent`, 1 `inconsistent`, 3 `address_only` or `no_records`, 4 `partial`, 5 a requested record is `missing`, 6 `wrong_network`, 2 invalid arguments. Options: `--network mainnet|sepolia`, `--rpc URL`, `--a2a`, `--mcp`, `--web`, `--address`, and `--records-file FILE`, which replays saved records for offline QA (the report says `not a live read`).
 
-Observed on 2026-12-04 at 18:47 UTC against Ethereum mainnet through a public RPC: `nograos.eth` resolves to the address `0xdC848f8Ce25BFAdD7105DD902BcB162f656Cf044`, and `agent-context` and all three `agent-endpoint` records are `absent`. The summary is `address_only`. On Sepolia the name has no address and no records. The name therefore does not yet advertise an A2A, MCP or web endpoint, and this adapter reports no endpoint as advertisable. Setting those records is a write on the name owner's side and is handed to Argon; this package does not perform it.
+Observed on 2026-12-04 at 18:47 UTC against Ethereum mainnet through a public RPC: `nograos.eth` resolves to the address `0xdC848f8Ce25BFAdD7105DD902BcB162f656Cf044`, and `agent-context` and all three `agent-endpoint` records are `absent`. The summary is `address_only`. On Sepolia the name has no address and no records. With `--a2a` given, the same read exits 5 and lists `agent-endpoint[a2a]` under `missing`. The name therefore does not yet advertise an A2A, MCP or web endpoint, and this adapter reports no endpoint as advertisable. Setting those records is a write on the name owner's side and is handed to Argon; this package does not perform it.
 
-Tests use an injected reader with synthetic values. They do not call the network.
+Tests use an injected reader with synthetic values, a saved-records replay through the real command, and a local JSON-RPC server that reports chain 5 to prove the command stops after `eth_chainId`. They do not call the public network.
