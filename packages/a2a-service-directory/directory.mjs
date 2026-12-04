@@ -9,15 +9,15 @@ const command = 'list available services';
 export function agentCard(origin) {
   return {
     name: 'NograOS service directory',
-    description: 'Read the public service catalog, including availability and purchase flags.',
-    version: '1.0.0',
+    description: 'Discover local services and the public evidence-extraction price quote. The pilot offers an unsigned x402 challenge when worker capacity is available. Purchases and payment signatures are disabled.',
+    version: '1.1.0',
     supportedInterfaces: [{ url: origin + '/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
     capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },
     defaultInputModes: ['text/plain'],
     defaultOutputModes: ['application/json'],
     skills: [{
       id: 'list-available-services', name: 'List available services',
-      description: 'Return the public NograOS catalog as a single JSON data part.',
+      description: 'Return the catalog with the evidence-extraction HTTP quote contract, per-order bearer format and unsigned challenge requirements.',
       tags: ['catalog', 'discovery'], examples: [command],
     }],
   };

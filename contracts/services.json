@@ -7,6 +7,20 @@
       "status": "local-demo",
       "public_invoke_enabled": false,
       "purchase_enabled": false,
+      "public_quote": {
+        "mode": "quote-only",
+        "method": "POST",
+        "url": "https://nograos.com/api/quotes",
+        "authorization": "per-order-bearer",
+        "bearer_encoding": "32 random bytes as 64 lowercase hex characters",
+        "instructions": "order-v1.md#public-price-quote",
+        "unsigned_challenge": {
+          "method": "POST",
+          "url_template": "https://nograos.com/api/orders/{order_id}/payment",
+          "requires_available_capacity": true,
+          "accepts_payment_signatures": false
+        }
+      },
       "local_requirements": ["admitted SQLite order", "loopback llama.cpp model"],
       "input": { "$ref": "service-profile/profile.json#/input" },
       "output": { "$ref": "service-profile/profile.json#/output" },

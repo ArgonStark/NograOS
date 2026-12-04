@@ -1,5 +1,20 @@
 export const CATALOG = "/contracts/services.json";
 
+interface PublicQuote {
+  mode: "quote-only";
+  method: "POST";
+  url: string;
+  authorization: "per-order-bearer";
+  bearer_encoding: string;
+  instructions: string;
+  unsigned_challenge: {
+    method: "POST";
+    url_template: string;
+    requires_available_capacity: true;
+    accepts_payment_signatures: false;
+  };
+}
+
 export interface Service {
   id: string;
   description: string;
@@ -7,6 +22,7 @@ export interface Service {
   local_requirements: string[];
   purchase_enabled: boolean;
   public_invoke_enabled: boolean;
+  public_quote?: PublicQuote;
   sample_input: string;
   input: Record<string, unknown>;
   output: Record<string, unknown>;
@@ -22,12 +38,25 @@ export function contractPath(ref: unknown): string | undefined {
   return "/contracts/" + ref;
 }
 
+function isPublicQuote(value: unknown): value is PublicQuote {
+  if (!object(value) || !object(value.unsigned_challenge)) return false;
+  const challenge = value.unsigned_challenge;
+  return value.mode === "quote-only" && value.method === "POST"
+    && value.authorization === "per-order-bearer" && typeof value.bearer_encoding === "string"
+    && value.url === "https://nograos.com/api/quotes" && Boolean(contractPath(value.instructions))
+    && challenge.method === "POST" && challenge.requires_available_capacity === true
+    && challenge.accepts_payment_signatures === false
+    && challenge.url_template === "https://nograos.com/api/orders/{order_id}/payment";
+}
+
 function isService(value: unknown): value is Service {
   return object(value) && typeof value.id === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.id)
     && typeof value.description === "string" && typeof value.status === "string"
     && typeof value.purchase_enabled === "boolean" && typeof value.public_invoke_enabled === "boolean"
     && Array.isArray(value.local_requirements) && value.local_requirements.every(item => typeof item === "string")
     && typeof value.sample_input === "string" && Boolean(contractPath(value.sample_input))
+    && (value.public_quote === undefined || (value.id === "evidence-extraction" && value.purchase_enabled === false
+      && value.public_invoke_enabled === false && isPublicQuote(value.public_quote)))
     && object(value.input) && object(value.output);
 }
 

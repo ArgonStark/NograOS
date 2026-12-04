@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import catalog from "../../../contracts/services.json";
 import { MissionControlRouter } from "./MissionControlRouter";
-import { contractPath } from "./marketCatalog";
+import { contractPath, readServices } from "./marketCatalog";
 
 function open(search: string) {
   window.history.replaceState({}, "", "/" + search);
@@ -39,7 +39,17 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "?view=wallet");
   const [evidence, csv] = screen.getAllByRole("article").map(card => within(card));
   expect(evidence.getByRole("link", { name: "Input and output contract" })).toHaveAttribute("href", "/contracts/service-profile/profile.json");
-  expect(csv.getByRole("link", { name: "Sample input" })).toHaveAttribute("href", "/contracts/examples/observations.csv");
+  expect(csv.queryAllByRole("link")).toHaveLength(0);
+  expect(csv.getByText("contracts/examples/observations.csv")).toBeVisible();
+  expect(csv.queryByRole("region", { name: "Public price quote" })).toBeNull();
+  const publicQuote = within(evidence.getByRole("region", { name: "Public price quote" }));
+  fireEvent.click(publicQuote.getByText("How to request a quote"));
+  expect(publicQuote.getByText("POST https://nograos.com/api/quotes")).toBeVisible();
+  expect(publicQuote.getByText(/only while worker capacity is offered/)).toBeVisible();
+  expect(publicQuote.getByText(/Keep the secret for this order/)).toBeVisible();
+  expect(publicQuote.getByRole("link", { name: "Quote contract and curl example" }))
+    .toHaveAttribute("href", "/contracts/order-v1.md#public-price-quote");
+  expect(fetcher).toHaveBeenCalledTimes(1);
   expect(evidence.getByText("loopback llama.cpp model")).toBeVisible();
   expect(csv.getByText("Python 3.9+")).toBeVisible();
   expect(csv.getAllByText("Disabled")).toHaveLength(2);
@@ -87,5 +97,16 @@ it.each(["market", "identity", "wallet"])("prioritizes the GNOME order launcher 
 it("limits catalog resource links to relative contract files", () => {
   for (const ref of ["/outside", "../other.json", "https://example.com/a.json", "//external/a.json", "data:text/html,test"]) {
     expect(contractPath(ref)).toBeUndefined();
+  }
+});
+
+
+it("displays legacy catalogs locally and refuses a misplaced or off-origin quote", () => {
+  const [extraction, csv] = catalog.services;
+  const quote = extraction.public_quote!;
+  expect(readServices({version: 1, services: [{...extraction, public_quote: undefined}, csv]})).toHaveLength(2);
+  for (const service of [{...csv, public_quote: quote}, {...extraction, public_quote: {...quote, url: "https://example.com/api/quotes"}},
+    {...extraction, public_quote: {...quote, unsigned_challenge: {...quote.unsigned_challenge, accepts_payment_signatures: true}}}]) {
+    expect(() => readServices({version: 1, services: [service]})).toThrow("Invalid service catalog");
   }
 });

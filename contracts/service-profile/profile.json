@@ -7,6 +7,7 @@
   "contract": "../order-v1.md",
   "sample_order": "order.json",
   "intake": "local-cli",
+  "public_quote_guide": "../order-v1.md#public-price-quote",
   "input": {
     "media_type": "application/json",
     "encoding": "utf-8",
