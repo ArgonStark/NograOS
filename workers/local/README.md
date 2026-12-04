@@ -153,3 +153,17 @@ The worker accepts at most 64 KiB of UTF-8 CSV, with an optional BOM, up to 500 
 This smoke exercises the worker through a local process pipe. The marketplace's buyer result route requires a supported admission, a settled delivery link and the matching reader capability.
 
 The [loopback CSV demo](../../contracts/csv-private-delivery.md) exercises buyer-bound result delivery with a separate local database.
+
+### Run an isolated Python project test
+
+On x86-64 Debian with Bubblewrap, unprivileged user namespaces and libseccomp, run from the repository root:
+
+```sh
+project=$(mktemp -d /tmp/nogra-project.XXXXXXXX)
+cp workers/local/examples/isolated-python/*.py "$project/"
+python3 workers/local/workspace_unittest.py "$project"
+```
+
+The runner accepts one operator-owned directory directly under `/tmp`. It snapshots visible top-level regular `.py` files and runs the fixed unittest target `test_project.py`. The sample profile permits 128 directory entries and 1 MiB of Python source. Keep private data outside the supplied Python sources. The isolated process receives a read-only project, selected system Python runtime files, and an 8 MiB writable temporary filesystem. A syscall allowlist prevents network connections and new processes. The time limit is five seconds and combined output is capped at 16 KiB.
+
+The CLI and Python function `run(project)` return `{outcome, exit, output}`. Exit codes are 0 for passed tests, 1 for failed tests, 2 for an unavailable sandbox, 3 for timeout, 4 for excess output, 5 for invalid or empty projects, and 6 for abnormal execution. An unavailable backend ends the request. The runner is independent of the Supervisor, and test output is untrusted project text.
