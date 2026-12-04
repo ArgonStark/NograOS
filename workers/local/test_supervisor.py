@@ -76,6 +76,55 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(state["status"], "failed")
             run.assert_not_called()
 
+    def test_create_rejects_malformed_or_unavailable_grants_without_creating_a_mission(self):
+        for grants in (None, "disk", {}, 1, ["disk", "disk"], [["disk"]], [True], ["unknown"],
+                       ["summary"], ["workspace.test"], ["service.discover"]):
+            with self.subTest(grants=grants), self.assertRaises(ValueError):
+                self.send("create", goal="test grants", allow_tools=grants)
+        self.assertEqual(self.send("list"), [])
+
+    def test_explicit_empty_grants_and_legacy_defaults(self):
+        default = self.send("create", goal="old client")
+        self.assertEqual(default["capabilities"], ["memory", "disk"])
+        attached = self.send("create", goal="old client with file", document="A note.")
+        self.assertEqual(attached["capabilities"], ["memory", "disk", "summary"])
+        denied = self.send("create", goal="no tools", document="Unused text.", allow_tools=[])
+        self.assertEqual(denied["capabilities"], [])
+        with patch.object(supervisor, "structured_reply", side_effect=AssertionError):
+            resumed = self.send("resume", mission_id=denied["mission_id"])
+        self.assertEqual((resumed["status"], resumed["agents"]), ("unsupported", []))
+
+    def test_cli_run_persists_owner_grants_across_requests(self):
+        grants = ["disk", "summary"]
+        with tempfile.TemporaryDirectory() as work:
+            note = Path(work) / "notes.txt"
+            note.write_text("System ready.")
+            with patch.object(mission_rpc, "call", side_effect=self.send), \
+                    patch.object(supervisor, "structured_reply", side_effect=[
+                        {"tasks": grants}, {"summary": "Ready.", "evidence": "System ready."}]) as planner, \
+                    patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO):
+                code = mission_rpc.cli(["run", "Hardware acceptance", "--allow-tool", "disk",
+                                        "--allow-tool", "summary", "--file", str(note)])
+        self.assertEqual(code, 0)
+        state = json.loads(out.getvalue())
+        self.assertEqual(state["capabilities"], grants)
+        self.assertEqual([a["capabilities"] for a in state["agents"]], [["disk"], ["summary"]])
+        self.assertEqual(state, self.send("get", mission_id=state["mission_id"]))
+        plan_schema = planner.call_args_list[0].args[2]
+        self.assertEqual(plan_schema["properties"]["tasks"]["items"]["enum"], grants)
+
+    def test_model_cannot_expand_persisted_grants_and_retry_keeps_restriction(self):
+        created = self.send("create", goal="include RAM", document="Owner note.", allow_tools=["disk", "summary"])
+        mid = created["mission_id"]
+        with patch.object(supervisor, "structured_reply", return_value={"tasks": ["disk", "memory"]}), \
+                patch.object(supervisor, "execute_tool", side_effect=AssertionError):
+            for _ in range(2):
+                result = self.send("resume", mission_id=mid)
+                self.assertEqual((result["status"], result["agents"]), ("failed", []))
+                self.assertEqual(result["capabilities"], ["disk", "summary"])
+        with self.assertRaises(ValueError):
+            self.send("resume", mission_id=mid, allow_tools=["memory"])
+
     def test_role_graph_and_recall_after_reopening(self):
         m = self.send("create", goal="disk report and summary", document="Workers reported ready.")
         evidence = {"summary":"Worker is ready.", "evidence":"reported ready"}
@@ -111,12 +160,12 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(self.send("resume",mission_id=m["mission_id"])["status"],"completed")
 
     def test_revocation_during_running_child_prevents_next_child_and_discards_late_result(self):
-        m = self.send("create", goal="disk and memory")
+        m = self.send("create", goal="disk and summary", document="Note.", allow_tools=["disk", "summary"])
         mid = m["mission_id"]
         def cancel_on_measure(tool, document):
             self.send("cancel", mission_id=mid)
             return {"available_bytes":1, "total_bytes":2}
-        with patch.object(supervisor,"plan",return_value=["disk","memory"]), patch.object(
+        with patch.object(supervisor,"plan",return_value=["disk","summary"]), patch.object(
                 supervisor,"execute_tool",side_effect=cancel_on_measure) as tools:
             result = self.send("resume", mission_id=mid)
         self.assertEqual(tools.call_count, 1)
