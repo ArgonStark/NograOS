@@ -17,6 +17,7 @@ apps=$root/usr/share/applications
 mkdir -p "$lib" "$web" "$units/multi-user.target.wants" "$apps"
 cp -R "$dist/." "$web/"
 install -m 755 "$src/runtime/local_tool.py" "$lib/local_tool.py"
+install -m 644 "$src/runtime/public-contract-files.json" "$lib/public-contract-files.json"
 install -m 644 "$src/runtime/serve.py" "$lib/serve.py"
 install -m 644 "$src/runtime/context_channel.py" "$lib/context_channel.py"
 install -m 644 "$src/os/live/desktop_quote.py" "$lib/desktop_quote.py"

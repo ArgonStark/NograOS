@@ -1,9 +1,13 @@
 """Verify the public contract URLs against an already-built Mission Control dist."""
 from functools import partial
+from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 from threading import Thread
 import unittest
 from urllib.error import HTTPError
@@ -17,6 +21,21 @@ PROFILE = "/contracts/service-profile/profile.json"
 SAMPLE = "/contracts/service-profile/order.json"
 CONTRACT = "/contracts/order-v1.md"
 EXAMPLES = {"/contracts/examples/order.json", "/contracts/examples/result.json"}
+
+
+CATALOG = "/contracts/services.json"
+CSV_SAMPLE = "/contracts/examples/observations.csv"
+
+
+class ServiceLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "link" and attrs.get("rel") == "service-desc":
+            self.links.append(attrs["href"])
 
 
 class PublicContractTests(unittest.TestCase):
@@ -55,12 +74,57 @@ class PublicContractTests(unittest.TestCase):
         for path in sorted(EXAMPLES):
             self.get_public_file(path)
 
+    def test_discover_services_from_built_home_page(self):
+        with urlopen(self.origin + "/", timeout=5) as response:
+            parser = ServiceLinks()
+            parser.feed(response.read().decode("utf-8"))
+        self.assertEqual([urljoin("/", path) for path in parser.links], [CATALOG])
+        catalog = json.loads(self.get_public_file(CATALOG))
+        extraction, conversion = catalog["services"]
+        for descriptor in catalog["services"]:
+            self.assertIs(descriptor["purchase_enabled"], False)
+            self.assertIs(descriptor["public_invoke_enabled"], False)
+            self.get_public_file(urljoin(CATALOG, descriptor["sample_input"]))
+        for key in ("input", "output"):
+            target = urlsplit(urljoin(CATALOG, extraction[key]["$ref"]))
+            profile = json.loads(self.get_public_file(target.path))
+            self.assertIn(target.fragment.lstrip("/"), profile)
+        self.assertEqual(conversion["output"]["schema"]["type"], "array")
+
+    def test_installed_runtime_serves_catalog_and_invocable_example(self):
+        with tempfile.TemporaryDirectory() as work:
+            database = Path(work) / "missing.sqlite3"
+            server = subprocess.Popen(
+                [sys.executable, str(ROOT / "runtime/serve.py"), str(database), "--port", "0",
+                 "--web-root", str(DIST)], stdout=subprocess.PIPE, text=True,
+            )
+            try:
+                origin = server.stdout.readline().strip().split()[-1]
+                with urlopen(origin, timeout=5) as response:
+                    parser = ServiceLinks()
+                    parser.feed(response.read().decode("utf-8"))
+                catalog_url = urljoin(origin, parser.links[0])
+                with urlopen(catalog_url, timeout=5) as response:
+                    catalog = json.load(response)
+                service = next(item for item in catalog["services"] if item["id"] == "csv-to-records")
+                with urlopen(urljoin(catalog_url, service["sample_input"]), timeout=5) as response:
+                    result = subprocess.run(
+                        [sys.executable, "-m", "workers.local.services", "invoke", service["id"], "-"],
+                        cwd=ROOT, input=response.read(), capture_output=True, check=True, timeout=5,
+                    )
+                self.assertEqual(json.loads(result.stdout)[0]["amount"], "9007199254740993")
+                self.assertFalse(database.exists())
+            finally:
+                server.terminate()
+                server.wait(timeout=5)
+                server.stdout.close()
+
     def test_only_allowlisted_contract_files_ship(self):
         files = {
             "/" + path.relative_to(DIST).as_posix()
             for path in (DIST / "contracts").rglob("*") if path.is_file()
         }
-        self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT} | EXAMPLES)
+        self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE} | EXAMPLES)
         for path in ("/contracts/service-profile/README.md", "/contracts/service-profile/test_profile.py",
                      "/deploy/web/Caddyfile", "/runtime/serve.py", "/api/orders/sample-001/result", "/.env"):
             with self.subTest(path=path):
