@@ -111,7 +111,7 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
         def log_message(self, fmt, *args):
             pass
 
-        def reply(self, status, data, *, result_link=None):
+        def reply(self, status, data, *, result_link=None, allow=None):
             self.close_connection = True
             try:
                 self.send_response(status)
@@ -119,6 +119,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 if status != 204:
                     self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                if allow:
+                    self.send_header("Allow", allow)
                 if result_link:
                     self.send_header("Link", f'<{result_link}>; rel="result"')
                 self.end_headers()
@@ -141,6 +143,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/(result|result-binding)", self.path)
             if not buyer_results or not route:
                 return self.reply(404, b'{"error":"not_found"}')
+            if self.command == "HEAD" and route[2] == "result":
+                return self.reply(405, b'{"error":"method_not_allowed"}', allow="GET")
             auth = self.headers.get_all("Authorization", [])
             match = re.fullmatch(r"Bearer ([a-f0-9]{64})", auth[0]) if len(auth) == 1 else None
             if not match:

@@ -132,10 +132,13 @@ class QuoteHTTPTests(unittest.TestCase):
                 conn.request(method, route + '/result-binding', headers={'Authorization': 'Bearer ' + key})
                 res = conn.getresponse()
                 self.assertEqual((res.status, res.getheader('Content-Length'), res.read()), (204, None, b''))
-            for path, token in [('/result-binding', secrets.token_hex(32)), ('/result', key)]:
-                conn.request('HEAD', route + path, headers={'Authorization': 'Bearer ' + token})
+            conn.request('HEAD', route + '/result-binding', headers={'Authorization': 'Bearer ' + secrets.token_hex(32)})
+            res = conn.getresponse()
+            self.assertEqual((res.status, res.read()), (404, b''))
+            with patch.object(quote_http, 'read_buyer_result', side_effect=AssertionError('unexpected result read')):
+                conn.request('HEAD', route + '/result', headers={'Authorization': 'Bearer ' + key})
                 res = conn.getresponse()
-                self.assertEqual((res.status, res.read()), (404, b''))
+                self.assertEqual((res.status, res.getheader('Allow'), res.read()), (405, 'GET', b''))
 
     def test_result_read_requires_that_orders_bearer_and_a_paid_delivery(self):
         self.server.RequestHandlerClass = quote_http.handler_for(self.db, self.binary, TOKEN, buyer_results=True)
