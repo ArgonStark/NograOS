@@ -34,7 +34,11 @@ def lines(data):
     return result
 
 
-def change(project, filename, base_sha256, replacement, *, approval=None):
+def source_manifest(copy):
+    return [(path.name, digest(path.read_bytes())) for path in sorted(copy.iterdir())]
+
+
+def change(project, filename, base_sha256, replacement, *, approval=None, expected_sources=None):
     """Omit approval to preview. Supply that preview's proposal_sha256 to create a runnable copy."""
     if not isinstance(filename, str) or not NAME.fullmatch(filename):
         raise ValueError('Select one top-level Python basename.')
@@ -59,12 +63,13 @@ def change(project, filename, base_sha256, replacement, *, approval=None):
             raise ValueError('The proposed change is empty.')
         before = lines(original)
 
-        sources = sorted(copy.iterdir())
-        if sum(path.stat().st_size for path in sources) - len(original) + len(replacement) > runner.PROJECT_BYTES:
+        if sum(path.stat().st_size for path in copy.iterdir()) - len(original) + len(replacement) > runner.PROJECT_BYTES:
             raise ValueError('Changed project exceeds the runner source limit.')
         # Bind approval to the selected directory, every runnable source and the exact replacement bytes.
         replacement_sha = digest(replacement)
-        manifest = [(path.name, digest(path.read_bytes())) for path in sources]
+        manifest = source_manifest(copy)
+        if expected_sources is not None and manifest != expected_sources:
+            raise ValueError('The workspace changed during proposal generation.')
         identity = ['nogra-workspace-change-v1', str(project), filename, manifest, replacement_sha]
         proposal = digest(json.dumps(identity, separators=(',', ':')).encode('ascii'))
         if approval is None:
