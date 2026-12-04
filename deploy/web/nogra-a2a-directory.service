@@ -1,0 +1,22 @@
+[Unit]
+Description=NograOS read-only A2A service directory
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/nogra-a2a/current/packages/a2a-service-directory
+ExecStart=/opt/nogra-a2a/node/bin/node server.mjs --public-origin https://nograos.com
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
