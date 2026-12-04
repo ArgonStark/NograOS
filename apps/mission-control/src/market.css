@@ -23,3 +23,7 @@
 .identity-block code { overflow-wrap: anywhere; min-width: 0; }
 .identity-records > div { display: contents; }
 .identity-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.identity-discovery { margin-top: 20px; }
+@media (max-width: 600px) {
+  .identity-discovery .market-facts { grid-template-columns: minmax(0, 1fr); }
+}

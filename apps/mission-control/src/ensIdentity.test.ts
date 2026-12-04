@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getBlock, getChainId, getEnsResolver, getEnsText, readContract } from "viem/actions";
-import { NAME, RECORD_KEYS, REGISTRY, readIdentity } from "./ensIdentity";
+import { NAME, PROPOSED_RECORDS as proposed, RECORD_KEYS, REGISTRY, readIdentity } from "./ensIdentity";
 
 vi.mock("viem/actions", () => ({
   getBlock: vi.fn(), getChainId: vi.fn(), getEnsResolver: vi.fn(), getEnsText: vi.fn(), readContract: vi.fn(),
@@ -74,4 +74,19 @@ it("keeps an expired name's previous owner out of the result", async () => {
   vi.mocked(readContract).mockReset().mockResolvedValueOnce({ status: 0, expiry: 10n, latestOwner: owner })
     .mockResolvedValueOnce("0x0000000000000000000000000000000000000000");
   expect(await read()).toMatchObject({ status: "Unregistered", owner: null, expiry: null });
+});
+
+it("compares raw text only against the proposed value for the same key", async () => {
+  setup();
+  vi.mocked(getEnsText).mockImplementation(async (_client, query) => {
+    if (query.key === "agent-context") return proposed["agent-context"] + "#other";
+    if (query.key === "agent-endpoint[a2a]") return proposed["agent-endpoint[a2a]"];
+    return proposed["agent-context"];
+  });
+  const result = await read();
+  expect(result.records.map(record => record.matchesProposal)).toEqual([false, true, undefined, undefined]);
+  setup();
+  vi.mocked(getEnsText).mockResolvedValueOnce(proposed["agent-context"])
+    .mockResolvedValueOnce("https://nograos.com.example.org/a2a/v1");
+  expect((await read()).records.slice(0, 2).map(record => record.matchesProposal)).toEqual([true, false]);
 });

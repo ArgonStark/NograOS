@@ -1,11 +1,24 @@
 import { useEffect, useState } from "react";
 import { Brand } from "./components/Brand";
-import { NAME, REGISTRY, readIdentity } from "./ensIdentity";
+import { AGENT_CARD, NAME, PROPOSED_RECORDS, REGISTRY, readIdentity } from "./ensIdentity";
 import "./market.css";
+
+type IdentitySnapshot = Awaited<ReturnType<typeof readIdentity>>;
+
+function compareProposal(snapshot: IdentitySnapshot | null, key: string) {
+  if (!snapshot) return "No confirmed read";
+  if (snapshot.status !== "Registered") return "Name " + snapshot.status.toLowerCase();
+  if (!snapshot.owner || snapshot.resolver === "Unknown") return "Record unreadable";
+  if (snapshot.resolver === "Unassigned") return "No resolver";
+  const record = snapshot.records.find(row => row.key === key);
+  if (!record || record.status === "Unknown") return "Record unreadable";
+  if (record.status !== "Published") return record.status;
+  return record.matchesProposal ? "Exact text match" : "Different text";
+}
 
 export default function Identity() {
   const [attempt, setAttempt] = useState(0);
-  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof readIdentity>> | null>(null);
+  const [snapshot, setSnapshot] = useState<IdentitySnapshot | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   useEffect(() => {
     const controller = new AbortController();
@@ -50,6 +63,22 @@ export default function Identity() {
           </dl></section>
         </div>
       </>}
+      <section className="card market-card identity-discovery" aria-labelledby="public-discovery">
+        <h2 id="public-discovery">Public directory links</h2>
+        <div className="market-links">
+          <a href={AGENT_CARD}>NograOS A2A Agent Card</a>
+          <a href={PROPOSED_RECORDS["agent-context"]}>NograOS HOL profile</a>
+        </div>
+        <h3>Proposed ENS text records</h3>
+        <p>{snapshot ? `Compared with ${NAME} at Ethereum block ${snapshot.height}.`
+          : `A confirmed mainnet read is needed to compare these values with ${NAME}.`}</p>
+        <dl className="market-facts identity-records">
+          {Object.entries(PROPOSED_RECORDS).map(([key, value]) => <div key={key}>
+            <dt><code>{key}</code></dt>
+            <dd><code>{value}</code><span>{compareProposal(snapshot, key)}</span></dd>
+          </div>)}
+        </dl>
+      </section>
     </main>
   </div>;
 }
