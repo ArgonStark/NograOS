@@ -7,7 +7,10 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
+import context_channel
+from delivery import SCHEMA as DELIVERY_SCHEMA
 from local_tool import SCHEMA as TOOL_EVENTS_SCHEMA, open_owner_database, stop
 from serve import ThreadingHTTPServer, handler_for
 
@@ -39,6 +42,65 @@ class SnapshotHTTPTests(unittest.TestCase):
     def test_only_snapshot_is_returned(self):
         self.assertEqual(self.get("/api/orders/demo/snapshot"), (200, {"order_id": "demo"}))
         self.assertEqual(self.get("/api/orders/other/snapshot")[0], 404)
+
+    def add_context_order(self, db, order_id):
+        order = {"order_id": order_id, "documents": [{"id": name, "text": "private text"} for name in ("b", "a")]}
+        snapshot = {"order_id": order_id, "guard": {"decision": "approved"}, "status": "quoted",
+                    "quote": {"deadline_unix_s": int(time.time()) + 600}, "receipt": None, "steps": []}
+        with db:
+            db.execute("INSERT INTO admissions VALUES (?,?,?)", (order_id, json.dumps(order), json.dumps(snapshot)))
+        return snapshot
+
+    def test_context_projection_is_order_scoped_and_read_only(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript(context_channel.SCHEMA)
+            for order_id, counts, decision in [("first", [3840, 7], "fits"), ("second", [9, 3841], "too_large")]:
+                with self.subTest(order_id=order_id):
+                    path = f"/api/orders/{order_id}/snapshot"
+                    snapshot = self.add_context_order(db, order_id)
+                    self.assertEqual(self.get(path), (200, snapshot))
+                    context_channel.request_check(db, order_id)
+                    self.assertEqual(self.get(path), (200, dict(snapshot, model_context={"state": "pending"})))
+                    job = context_channel.claim(db, b"private-owner")
+                    self.assertEqual(job["order_id"], order_id)
+                    self.assertEqual(self.get(path), (200, dict(snapshot, model_context={"state": "checking"})))
+                    report = {"request_sha256": context_channel.sha(job["request_json"]), "profile_sha256": "a" * 64,
+                              "check_sha256": "b" * 64, "decision": decision, "context_tokens": 4096,
+                              "reserved_output_tokens": 256, "documents": [
+                                  {"position": i, "prompt_tokens": n, "fits": n <= 3840} for i, n in enumerate(counts)]}
+                    self.assertTrue(context_channel.complete(db, b"private-owner", {"lease": job["lease"], "report": report}))
+                    until = context_channel.status(db, order_id)["valid_until_unix_s"]
+                    before = self.db.read_bytes()
+                    expected = {"state": decision, "context_tokens": 4096, "reserved_output_tokens": 256,
+                                "prompt_tokens": counts, "valid_until_unix_s": until}
+                    self.assertEqual(self.get(path), (200, dict(snapshot, model_context=expected)))
+                    with patch("context_channel.time.time", return_value=until):
+                        self.assertEqual(self.get(path), (200, dict(snapshot, model_context={"state": "unavailable"})))
+                    self.assertEqual(self.db.read_bytes(), before)
+            self.assertEqual(self.get("/api/orders/demo/snapshot"), (200, {"order_id": "demo"}))
+            with db:
+                db.execute("UPDATE admissions SET request_json=request_json || ' ' WHERE order_id='second'")
+            self.assertEqual(self.get("/api/orders/second/snapshot"),
+                             (200, dict(snapshot, model_context={"state": "unavailable"})))
+            self.assertEqual(self.get("/api/orders/first/snapshot")[1]["model_context"]["prompt_tokens"], [3840, 7])
+
+    def test_context_projection_preserves_delivered_snapshot_receipt_and_result(self):
+        order_id = "paid"
+        result = {"order_id": order_id, "rows": []}
+        receipt = {"status": "settled", "transaction_id": "test-transaction"}
+        with closing(sqlite3.connect(self.db)) as db:
+            self.add_context_order(db, order_id)
+            db.executescript(DELIVERY_SCHEMA + context_channel.SCHEMA)
+            with db:
+                db.execute("INSERT INTO deliveries(order_id,state,queued_s,result_json) VALUES(?,'delivered',1,?)",
+                           (order_id, json.dumps(result)))
+                db.execute("INSERT INTO paid_deliveries VALUES(?,?,?)",
+                           (order_id, receipt["transaction_id"], json.dumps(receipt)))
+            status, original = self.get("/api/orders/paid/snapshot")
+            self.assertEqual((status, original["status"], original["receipt"]), (200, "delivered", receipt))
+            context_channel.request_check(db, order_id)
+            self.assertEqual(self.get("/api/orders/paid/snapshot"), (200, dict(original, model_context={"state": "pending"})))
+            self.assertEqual(self.get("/api/orders/paid/result"), (200, result))
 
     def test_snapshot_projects_only_recent_events_for_this_order_and_mission(self):
         with closing(sqlite3.connect(self.db)) as db, db:

@@ -97,6 +97,10 @@ def main():
         ], capture_output=True, check=False)
         rejection = json.loads(denied.stdout)
         assert denied.returncode == 1 and rejection["reason"] == "tool_not_allowed"
+        requested = json.loads(subprocess.check_output([
+            sys.executable, "-B", lib / "context_channel.py", "request", db, "sample-001",
+        ]))
+        assert requested == {"state": "pending"}
         before = db.read_bytes()
 
         with subprocess.Popen([
@@ -110,6 +114,7 @@ def main():
                 runpy.run_path(str(lib / "mission-control-ready.py"))["check"](origin)
                 with urlopen(origin + "/api/orders/sample-001/snapshot", timeout=5) as reply:
                     actual = json.load(reply)
+                    assert actual.pop("model_context") == {"state": "pending"}
                     history = actual.pop("local_tool_events")
                     assert actual == expected
                     assert history == [{k: record[k] for k in (
