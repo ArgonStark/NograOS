@@ -28,14 +28,17 @@ function admitted(at = Math.floor(Date.now() / 1000)) {
   };
 }
 
-async function preview(t: TestContext, admission: object, policy: object = costs) {
+async function preview(t: TestContext, admission: object, policy: object = costs, nowMs?: number) {
   const dir = await mkdtemp(join(tmpdir(), 'quote-contribution-preview-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const evidence = join(dir, 'admission.json');
   const assumptions = join(dir, 'costs.json');
   await writeFile(evidence, JSON.stringify(admission));
   await writeFile(assumptions, JSON.stringify(policy));
-  const { stdout } = await run(process.execPath, [cli, evidence, assumptions], options);
+  const clock = nowMs === undefined ? [] : [
+    '--import', `data:text/javascript,${encodeURIComponent(`Date.now = () => ${nowMs};`)}`,
+  ];
+  const { stdout } = await run(process.execPath, [...clock, cli, evidence, assumptions], options);
   assert.equal(await readFile(evidence, 'utf8'), JSON.stringify(admission));
   assert.equal(await readFile(assumptions, 'utf8'), JSON.stringify(policy));
   return JSON.parse(stdout);
@@ -94,6 +97,24 @@ test('rejects rejected or contradictory Guard decisions and expired or changed d
     expired,
   ];
   for (const admission of invalid) await assert.rejects(preview(t, admission), { code: 2, stdout: '' });
+});
+
+test('requires enough time for the estimated execution before the original deadline', async t => {
+  const row = admitted(1_800_000_000);
+  const quote = row.snapshot.quote;
+  const lastStartMs = (quote.deadline_unix_s - quote.estimated_seconds) * 1000;
+  const tooLate = { code: 2, stdout: '',
+    stderr: 'The Guard quote has less time remaining than its execution estimate.\n' };
+  await assert.rejects(preview(t, row, costs, lastStartMs + 1000), tooLate);
+  await assert.rejects(preview(t, row, costs, lastStartMs + 1), tooLate);
+
+  const exact = await preview(t, row, costs, lastStartMs);
+  assert.equal(exact.order_id, orderId);
+  assert.equal(exact.decision, 'meets_minimum');
+
+  await assert.rejects(preview(t, row, costs, quote.deadline_unix_s * 1000), {
+    code: 2, stdout: '', stderr: 'The Guard quote has expired.\n',
+  });
 });
 
 test('rejects conflicting order IDs, economics and budget in the admission export', async t => {

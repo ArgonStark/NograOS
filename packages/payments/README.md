@@ -229,9 +229,9 @@ Pass the trusted local admission export and a [cost-only file](fixtures/contribu
 node packages/payments/contribution-quote-preview.ts ADMISSION.json COSTS.json
 ```
 
-The preview validates the bound order IDs, service, Guard approval, native HBAR terms, buyer ceiling and original deadline. A rejected or expired quote, contradictory facts or extra fields in the cost file produce exit 2 with no decision. Missing cost evidence produces `decision: "unknown"`. An adequate margin produces `decision: "meets_minimum"` for the bound `order_id`. The command reads the two local files and writes the preview to stdout. Checkout remains subject to its existing capacity and settlement requirements.
+The preview validates the bound order IDs, service, Guard approval, native HBAR terms, buyer ceiling and original deadline. At least the saved `estimated_seconds` must remain before the deadline. A rejected or expired quote, insufficient time, contradictory facts or extra fields in the cost file produce exit 2 with no decision. Missing cost evidence produces `decision: "unknown"`. An adequate margin produces `decision: "meets_minimum"` for the bound `order_id`. The command reads the two local files and writes the preview to stdout. Checkout remains subject to its existing capacity and settlement requirements.
 
-To reproduce the 6,600-tinybar example from the repository root, create a disposable admission and export its pricing facts from one read-only SQLite query. Run the preview within the original 60-second order window.
+To reproduce the 6,600-tinybar example from the repository root, create a disposable admission and export its pricing facts from one read-only SQLite query. Run the preview while at least five seconds remain in the original 60-second order window.
 
 ```sh
 preview_dir=$(mktemp -d)

@@ -28,7 +28,7 @@ function checkService(request: Map<string, Node>, snapshot: Map<string, Node>) {
   throw new InputError('The request service and Rust snapshot disagree.');
 }
 
-function readAdmission(text: string, now: number) {
+function readAdmission(text: string) {
   const row = estimateFields(parseEstimateJson(text), ['order_id', 'request', 'snapshot'], 'admission export');
   const request = estimateFields(row.get('request'), REQUEST_FIELDS, 'admitted request');
   const snapshot = estimateFields(row.get('snapshot'), SNAPSHOT_FIELDS, 'Rust snapshot');
@@ -64,13 +64,13 @@ function readAdmission(text: string, now: number) {
   const opened = initial.get('at_unix_s')?.value;
   const window = request.get('delivery_window_secs')?.value;
   const deadline = quote.get('deadline_unix_s')?.value;
-  if (initial.get('status')?.value !== 'quoted' || !whole(opened, 1, now) || !whole(window, 1, 86400) ||
-      !whole(quote.get('estimated_seconds')?.value, 1, window) || !whole(deadline, 1, Number.MAX_SAFE_INTEGER) ||
+  const estimatedSeconds = quote.get('estimated_seconds')?.value;
+  if (initial.get('status')?.value !== 'quoted' || !whole(opened, 1, Number.MAX_SAFE_INTEGER) || !whole(window, 1, 86400) ||
+      !whole(estimatedSeconds, 1, window) || !whole(deadline, 1, Number.MAX_SAFE_INTEGER) ||
       deadline !== opened + window) {
     throw new InputError('The quote deadline disagrees with the admission.');
   }
-  if (deadline <= now) throw new InputError('The Guard quote has expired.');
-  return { orderId, price, budget, deadline };
+  return { orderId, price, budget, opened, deadline, estimatedSeconds };
 }
 
 const args = process.argv.slice(2);
@@ -79,8 +79,14 @@ if (args.length !== 2) {
   process.exitCode = 2;
 } else {
   try {
-    const admission = readAdmission(readEstimateFile(args[0]), Math.floor(Date.now() / 1000));
+    const admission = readAdmission(readEstimateFile(args[0]));
     const estimate = estimateQuoteContribution(admission.price, admission.budget, readEstimateFile(args[1]));
+    const now = Date.now() / 1000;
+    if (admission.opened > now) throw new InputError('The quote deadline disagrees with the admission.');
+    if (admission.deadline <= now) throw new InputError('The Guard quote has expired.');
+    if (admission.deadline - now < admission.estimatedSeconds) {
+      throw new InputError('The Guard quote has less time remaining than its execution estimate.');
+    }
     console.log(JSON.stringify({ ...estimate, kind: 'quote_contribution_preview', order_id: admission.orderId,
       deadline_unix_s: admission.deadline }, null, 2));
   } catch (error) {
