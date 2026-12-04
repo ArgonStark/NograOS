@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Stage and roll back the buyer catalog entirely on loopback."""
+import argparse
 from contextlib import contextmanager
 from functools import partial
 import hashlib
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-from urllib.request import urlopen
+from urllib.request import build_opener, ProxyHandler
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = ROOT / "packages/a2a-service-directory"
@@ -67,7 +68,8 @@ def stage_catalog(reference, web_file, a2a_file):
 
 
 def check_stage(name, reference, web, package, expected, *, stale_reference=None):
-    with urlopen(f"{web}/contracts/services.json", timeout=5) as response:
+    local_http = build_opener(ProxyHandler({}))
+    with local_http.open(f"{web}/contracts/services.json", timeout=5) as response:
         if response.read(len(expected) + 1) != expected:
             raise RuntimeError("Served web catalog bytes differ from the staged file")
     with a2a_origin(package) as directory:
@@ -83,6 +85,9 @@ def check_stage(name, reference, web, package, expected, *, stale_reference=None
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--web-dist", type=Path, help="copy an existing Mission Control build for the web rehearsal")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="nogra-market-catalog-") as temporary:
         root = Path(temporary)
         web = root / "web"
@@ -94,19 +99,28 @@ def main():
         (package / "node_modules").symlink_to(DIRECTORY / "node_modules", target_is_directory=True)
         web_file = web / "contracts/services.json"
         a2a_file = a2a / "contracts/services.json"
-        for destination in (web_file, a2a_file):
-            destination.parent.mkdir(parents=True)
         default = root / "default.json"
         opt_in = root / "opt-in.json"
         render = ["node", ROOT / "deploy/web/render-service-catalog.mjs"]
         default.write_bytes(subprocess.check_output(render, cwd=ROOT, timeout=10))
+        if args.web_dist is not None:
+            shutil.copytree(args.web_dist, web)
+            if web_file.read_bytes() != default.read_bytes():
+                raise RuntimeError("The web build must contain the current default catalog")
+        else:
+            web_file.parent.mkdir(parents=True)
+        a2a_file.parent.mkdir(parents=True)
         baseline = stage_catalog(default, web_file, a2a_file)
         with web_origin(web) as origin:
             check_stage("default", default, origin, package, baseline)
+            subprocess.run(["node", "--test", "runtime/buyer-gateway.test.mjs",
+                            "deploy/web/render-service-catalog.test.mjs", str(DIRECTORY / "directory.test.mjs")],
+                           cwd=ROOT, timeout=30, check=True)
             subprocess.run([sys.executable, "-B", "deploy/web/smoke-inference-quotes.py", "-v",
                             "ParallelModelSlotSmoke", "InferenceQuoteRolloutSmoke"], cwd=ROOT, timeout=120, check=True)
-            subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "runtime", "-p",
-                            "test_buyer_gateway.py", "-k", "lost_checkout", "-v"], cwd=ROOT, timeout=75, check=True)
+            for suite in ("test_buyer_gateway.py", "test_inference_dispatch.py"):
+                subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "runtime", "-p", suite, "-v"],
+                               cwd=ROOT, timeout=75, check=True)
             opt_in.write_bytes(subprocess.check_output([*render, "--text-inference-quotes"], cwd=ROOT, timeout=10))
             try:
                 enabled = stage_catalog(opt_in, web_file, a2a_file)
