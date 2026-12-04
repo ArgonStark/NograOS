@@ -80,7 +80,7 @@ Run the offline integration suite with Node 24, Python 3.9+ and Cargo after fetc
 
 ## Reserve the local worker before payment
 
-On the trusted worker, measure a commissioning order with the operator-verified model, fixed llama.cpp build and template described in the [worker guide](../workers/local/README.md). Save the resulting profile digest in the checkout server's trusted configuration. The profile identifies the observed tokenizer configuration. The operator verifies the weights separately.
+On the trusted worker, measure a commissioning order with the operator-verified model, fixed llama.cpp build and template described in the [worker guide](https://github.com/ArgonStark/NograOS/blob/main/workers/local/README.md). Save the resulting profile digest in the checkout server's trusted configuration. The profile identifies the observed tokenizer configuration. The operator verifies the weights separately.
 
     python3 workers/local/context_fit.py commissioning.sqlite3 COMMISSIONING_ORDER_ID \
       --intake-bin ./target/release/nogra-intake --model nogra-local --port 8080 > worker-profile.json
