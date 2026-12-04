@@ -88,14 +88,15 @@ def extract(order, deadline, model, port):
     return {"order_id": order["order_id"], "rows": rows}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser):
     parser.add_argument("database", type=Path)
     parser.add_argument("order_id")
     parser.add_argument("--model", required=True, help="alias served by the local llama.cpp process")
     parser.add_argument("--port", type=int, default=8080)
-    args = parser.parse_args()
-    order, deadline = load_order(args.database, args.order_id)
+
+
+def run_admitted(database, order_id, model, port):
+    order, deadline = load_order(database, order_id)
     remaining = deadline - time.time()
     if remaining <= 0:
         raise ValueError("delivery deadline elapsed")
@@ -106,10 +107,16 @@ def main():
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, remaining)
     try:
-        result = extract(order, deadline, args.model, args.port)
+        return extract(order, deadline, model, port)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-    print(json.dumps(result, ensure_ascii=False))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_arguments(parser)
+    args = parser.parse_args()
+    print(json.dumps(run_admitted(args.database, args.order_id, args.model, args.port), ensure_ascii=False))
 
 
 if __name__ == "__main__":

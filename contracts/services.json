@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "evidence-extraction",
+      "description": "Answer one question per admitted document using a local model and return a verbatim excerpt or null.",
+      "status": "local-demo",
+      "public_invoke_enabled": false,
+      "purchase_enabled": false,
+      "local_requirements": ["admitted SQLite order", "loopback llama.cpp model"],
+      "input": { "$ref": "service-profile/profile.json#/input" },
+      "output": { "$ref": "service-profile/profile.json#/output" },
+      "sample_input": "service-profile/order.json"
+    },
+    {
+      "id": "csv-to-records",
+      "description": "Convert header-based CSV into ordered JSON records with every cell preserved as a string.",
+      "status": "local",
+      "public_invoke_enabled": false,
+      "purchase_enabled": false,
+      "local_requirements": ["Python 3.9+"],
+      "input": {
+        "media_type": "text/csv",
+        "encoding": "utf-8",
+        "optional_bom": true,
+        "delimiter": ",",
+        "quote": "\"",
+        "header": "Unique, case-sensitive, nonblank names preserved verbatim",
+        "record_width": "Must match the header; a header alone yields an empty array",
+        "limits": { "max_input_bytes": 65536, "max_data_rows": 500, "max_columns": 32, "max_header_name_bytes": 128 }
+      },
+      "output": {
+        "media_type": "application/json",
+        "schema": { "type": "array", "items": { "type": "object", "additionalProperties": { "type": "string" } } },
+        "order": "Input record order, with object keys emitted in header order"
+      },
+      "sample_input": "examples/observations.csv"
+    }
+  ]
+}

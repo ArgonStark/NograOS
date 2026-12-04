@@ -1,0 +1,9 @@
+[
+  "services.json",
+  "examples/observations.csv",
+  "service-profile/profile.json",
+  "service-profile/order.json",
+  "order-v1.md",
+  "examples/order.json",
+  "examples/result.json"
+]

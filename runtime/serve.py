@@ -83,6 +83,11 @@ def handler_for(database, web_root=None, *, order_id=None):
         if not index.is_file() or not index.resolve().is_relative_to(root):
             raise ValueError("Missing Mission Control index.html")
         files["/"] = files["/index.html"] = index
+        manifest = Path(__file__).with_name("public-contract-files.json")
+        for name in json.loads(manifest.read_text(encoding="utf-8")):
+            path = root / "contracts" / name
+            if path.is_file() and path.resolve().is_relative_to(root):
+                files["/contracts/" + name] = path
         for directory in ("assets", "fonts"):
             for path in (root / directory).rglob("*"):
                 if path.is_file() and path.resolve().is_relative_to(root):
