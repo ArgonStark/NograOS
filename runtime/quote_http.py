@@ -48,7 +48,7 @@ def result_digest(value):
     return hashlib.sha256(bytes.fromhex(value)).hexdigest()
 
 
-def read_buyer_result(database, order_id, digest, *, binding_only=False):
+def read_buyer_result(database, order_id, digest, *, binding_only=False, text_inference=False):
     missing = (404, b'{"error":"result_unavailable"}')
     if not Path(database).is_file():
         return missing
@@ -56,9 +56,13 @@ def read_buyer_result(database, order_id, digest, *, binding_only=False):
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='result_readers' AND type='table'").fetchone():
             return missing
-        reader = db.execute("""SELECT token_digest FROM result_readers JOIN admissions USING(order_id)
+        reader = db.execute("""SELECT token_digest,snapshot_json FROM result_readers JOIN admissions USING(order_id)
                                WHERE order_id=?""", (order_id,)).fetchone()
         if not reader or not hmac.compare_digest(reader[0], digest):
+            return missing
+        snapshot = json.loads(reader[1])
+        is_inference = isinstance(snapshot, dict) and snapshot.get("service_id") == "text-inference"
+        if is_inference != text_inference:
             return missing
         if binding_only:
             return 204, b""
@@ -72,12 +76,18 @@ def read_buyer_result(database, order_id, digest, *, binding_only=False):
         result = json.loads(delivery[5])
         if not isinstance(result, dict) or result.get("order_id") != order_id:
             raise ValueError("stored result does not match the admission")
+        if text_inference:
+            from inference_queue import check_delivered
+            check_delivered(db, order_id, result)
         return 200, delivery[5].encode("utf-8")
 
 
-def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False, min_order_tinybar=None):
+def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False,
+                min_order_tinybar=None, text_inference=False):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
         raise ValueError("Set NOGRA_INTAKE_TOKEN to a dedicated random alphanumeric token of at least 32 characters.")
+    if text_inference and (not buyer_results or request_context_check):
+        raise ValueError("text inference requires private buyer results and its own context check")
     command = [binary]
     if min_order_tinybar is not None:
         if (not isinstance(min_order_tinybar, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", min_order_tinybar)
@@ -151,7 +161,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 return self.reply(401, b'{"error":"unauthorized"}')
             try:
                 status, data = read_buyer_result(database, route[1], result_digest(match[1]),
-                                                     binding_only=route[2] == "result-binding")
+                                                     binding_only=route[2] == "result-binding",
+                                                     text_inference=text_inference)
                 return self.reply(status, data)
             except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
                 return self.reply(503, b'{"error":"result_unavailable"}')
@@ -170,6 +181,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 reader = result_digest(readers[0]) if len(readers) == 1 else None
                 if reader is None or hmac.compare_digest(readers[0], token):
                     return self.reply(400, b'{"error":"invalid_result_token"}')
+            if text_inference and reader is None:
+                return self.reply(400, b'{"error":"result_token_required"}')
             media = self.headers.get_all("Content-Type", [])
             if len(media) != 1 or not re.fullmatch(
                 r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', media[0], re.I | re.ASCII
@@ -190,7 +203,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 return self.reply(400, b'{"error":"incomplete_request"}')
 
             try:
-                args = [*command, "--stdin-with-result", database, reader] if reader else [*command, "--stdin", database]
+                bound_flag = "--stdin-text-inference-with-result" if text_inference else "--stdin-with-result"
+                args = [*command, bound_flag, database, reader] if reader else [*command, "--stdin", database]
                 proc = subprocess.run(args, input=raw, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env={}, timeout=10)
             except (OSError, subprocess.TimeoutExpired):
@@ -227,12 +241,13 @@ if __name__ == "__main__":
                         help="request a private worker context check for each approved quote")
     parser.add_argument("--buyer-results", action="store_true",
                         help="bind a buyer-supplied result token to a new order and enable private result reads")
+    parser.add_argument("--text-inference", action="store_true", help="use the private v2 text-inference contract")
     args = parser.parse_args()
     try:
         binary = args.intake_bin.resolve(strict=True)
         handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""),
                               request_context_check=args.request_context_check, buyer_results=args.buyer_results,
-                              min_order_tinybar=args.min_order_tinybar)
+                              min_order_tinybar=args.min_order_tinybar, text_inference=args.text_inference)
         with HTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     except (OSError, ValueError) as error:
