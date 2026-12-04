@@ -96,6 +96,14 @@ worker_channel.main()
                             (order_id, transaction, json.dumps({"order_id": order_id, "transaction_id": transaction})))
         return result
 
+    def assert_v2_disabled(self, port, order, *, had_quote=False):
+        self.assertEqual(self.public_request(port, "/api/quotes", order=order), (400, {"error": "invalid_order"}))
+        prefix = f"/api/orders/{order['order_id']}"
+        self.assertEqual(self.public_request(port, prefix + "/payment"), (404, None))
+        # A buyer binding survives rollback. Intake still withholds the private result.
+        missing_result = {"error": "result_unavailable"} if had_quote else None
+        self.assertEqual(self.public_request(port, prefix + "/result", method="GET"), (404, missing_result))
+
     def test_enable_expire_and_restore_the_quote_pilot(self):
         order = json.loads((ROOT / "contracts/examples/text-inference-quote.json").read_text())
         order["order_id"] = "rollout-" + secrets.token_hex(16)
@@ -105,7 +113,7 @@ worker_channel.main()
         payment = f"/api/orders/{order['order_id']}/payment"
 
         with self.gateway_at(enabled=False) as (port, _):
-            self.assertEqual(self.public_request(port, "/api/quotes", order=order)[0], 400)
+            self.assert_v2_disabled(port, order)
             status, original_v1 = self.public_request(port, "/api/quotes", order=extraction, buyer=v1_buyer)
             self.assertEqual((status, original_v1["status"]), (200, "quoted"))
             delivered = self.seed_v1_delivery(extraction["order_id"])
@@ -121,7 +129,7 @@ worker_channel.main()
             self.assertEqual(self.public_request(port, payment, **{"Payment-Signature": "Zml4dHVyZQ=="}),
                              (503, {"error": "payments_disabled"}))
             self.assertEqual(upstream_checkout, [])
-            for private_path in ("/worker/capacity", "/worker/inference/quote/claim",
+            for private_path in ("/worker/capacity", "/worker/inference/quote/claim", "/api/csv-orders",
                                  f"/api/orders/{order['order_id']}/result-binding"):
                 self.assertEqual(self.public_request(port, private_path)[0], 404)
             # Use a second peer so the three v2 observations exercise the normal rate limit.
@@ -151,7 +159,7 @@ worker_channel.main()
             self.assertEqual(upstream_checkout, [])
 
         with self.gateway_at(enabled=False) as (port, _):
-            self.assertEqual(self.public_request(port, "/api/quotes", order=order)[0], 400)
+            self.assert_v2_disabled(port, order, had_quote=True)
             self.assertEqual(self.public_request(port, "/api/quotes", order=extraction, buyer=v1_buyer), (200, original_v1))
             self.assertEqual(self.public_request(port, v1_result, method="GET", buyer=v1_buyer), (200, delivered))
             self.assertEqual(self.public_request(port, v1_result, method="GET"), (404, None))

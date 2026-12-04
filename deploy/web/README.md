@@ -8,9 +8,16 @@ Build the frontend with the commands below. Publish the contents of `dist/` unde
 
 The optional [read-only Wallet view](../../apps/mission-control/README.md#public-wallet) uses two public build settings. Set `VITE_WALLET_NETWORK=hedera:mainnet` and `VITE_WALLET_ACCOUNT_ID` to the owner's confirmed numeric account ID before building to enable balance reads.
 
-Clients can follow the `rel="service-desc"` link on the built homepage to `/contracts/services.json`. The catalog lists two locally runnable services and links their sample inputs. Public invocation and purchase are disabled for both. The existing extraction profile remains at `/contracts/service-profile/profile.json`. Its relative links resolve to `/contracts/service-profile/order.json` and `/contracts/order-v1.md`. The contract links to `/contracts/examples/order.json` and `/contracts/examples/result.json`. Each build copies only the catalog, profiles, contract and examples listed in the [public file manifest](../../runtime/public-contract-files.json). The local Mission Control runtime serves the same files.
+Clients can follow the `rel="service-desc"` link on the built homepage to `/contracts/services.json`. It lists the evidence-extraction quote pilot, local CSV conversion and local text inference, with sample inputs for each. Public invocation and purchase are disabled for all three entries. Text-inference quotes require the [separate opt-in](inference-quote-rollout.md). CSV summary uses its own [local worker manifest](../../contracts/csv-summary.service.json). The extraction profile at `/contracts/service-profile/profile.json` links to the order example and contract. Each build copies only the catalog, profiles, contract and examples listed in the [public file manifest](../../runtime/public-contract-files.json). The local Mission Control runtime serves the same files.
 
 After building, run `python3 deploy/web/test_public_contracts.py` from the repository root to verify the files over local HTTP.
+
+For a staging comparison, start the A2A directory on loopback with `node packages/a2a-service-directory/server.mjs --port 18771`. From the repository root, compare its reply with the built web catalog and exercise the buyer quote opt-in in disposable SQLite.
+
+```sh
+node packages/a2a-service-directory/smoke.mjs http://127.0.0.1:18771 apps/mission-control/dist/contracts/services.json
+python3 -B deploy/web/smoke-inference-quotes.py -v
+```
 
 The production hostname is `nograos.com`. Caddy obtains and renews its certificate and redirects HTTP to HTTPS. For local testing, set `NOGRA_SITE=http://127.0.0.1:8080` and `NOGRA_WEB_ROOT` to the absolute path of the frontend build before running Caddy.
 
@@ -51,7 +58,7 @@ the unit after updating an existing target. Check the Agent Card with
 Back up the active Caddyfile, add the exact HOL rewrite and directory handler from this repository's Caddyfile
 and keep the site's other handlers. Run `caddy validate --config /etc/caddy/Caddyfile`
 before `systemctl reload caddy`. From an external client with the directory package
-installed, run `npm run smoke -- https://nograos.com`. It checks both exact catalog
+installed, run `npm run smoke -- https://nograos.com`. It checks the exact catalog
 rows, rejects a purchase instruction, and checks the card's ETag. Confirm that `/healthz`
 still answers 200 and `/api` still answers 503.
 

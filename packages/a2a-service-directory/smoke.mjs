@@ -11,6 +11,8 @@ assert.deepEqual(card.supportedInterfaces.map(({ url, protocolBinding, protocolV
   [url, protocolBinding, protocolVersion]), [[origin + '/a2a/v1', 'JSONRPC', '1.0']]);
 
 assert.deepEqual(card.skills.map(skill => skill.id), ['list-available-services']);
+assert.match(card.description, /unsigned x402 challenge when worker capacity is available/i);
+assert.match(card.description, /purchases and payment signatures are disabled/i);
 const catalog = JSON.parse(await readFile(new URL('../../contracts/services.json', import.meta.url), 'utf8'));
 const reply = await client.sendMessage(SendMessageRequest.fromJSON({
   message: { role: 'ROLE_USER', messageId: randomUUID(), parts: [{ text: 'list available services' }] },
@@ -22,6 +24,10 @@ assert.equal(message.parts.length, 1);
 const [part] = message.parts;
 assert.equal(part.mediaType, 'application/json');
 assert.deepEqual(part.data, catalog);
+if (process.argv[3]) {
+  const stagedCatalog = JSON.parse(await readFile(process.argv[3], 'utf8'));
+  assert.deepEqual(part.data, stagedCatalog, 'A2A catalog differs from the staged Mission Control catalog');
+}
 assert.deepEqual(part.data.services.map(service => service.id), ['evidence-extraction', 'csv-to-records', 'text-inference']);
 const [extraction, csv, inference] = part.data.services;
 assert.equal(extraction.public_quote.mode, 'quote-only');

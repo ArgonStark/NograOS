@@ -89,6 +89,7 @@ class BuyerGatewayTests(CapacityFixture):
             self.assertEqual(self.buyer(port, payment, key=secrets.token_hex(32))[0], 404)
             status, headers, challenge = self.buyer(port, payment)
             self.assertEqual(status, 402)
+            self.assertEqual(headers['nogra-checkout-mode'], 'challenge-only')
             self.assertEqual(json.loads(base64.b64decode(headers['payment-required'])), json.loads(challenge))
             self.assertEqual(json.loads(challenge)['resource']['url'], checkout_fixture.ORIGIN + payment)
             self.assertEqual(self.buyer(port, payment, extra=[('Payment-Signature', 'YQ==')])[0], 503)
