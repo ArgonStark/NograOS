@@ -72,6 +72,9 @@ test('uses the admitted order, quote, ceiling and deadline with the four cost es
   assert.equal(result.minimum_contribution_atomic, '990');
   assert.equal(result.budget_status, 'within_budget');
   assert.equal(result.decision, 'meets_minimum');
+  assert.deepEqual(result.pricing_guidance, {
+    action: 'accept', minimum_price_atomic: '6471', reason: 'price_meets_minimum',
+  });
 });
 
 test('quote fee assumptions can yield missing costs or an insufficient margin', async t => {
@@ -81,9 +84,62 @@ test('quote fee assumptions can yield missing costs or an insufficient margin', 
   assert.equal(missing.estimated_contribution_atomic, null);
   assert.deepEqual(missing.unknown_costs, { fees: 'missing_cost' });
   assert.equal(missing.decision, 'unknown');
+  assert.deepEqual(missing.pricing_guidance, {
+    action: 'unknown', minimum_price_atomic: null, reason: 'unknown_costs',
+  });
   const inadequate = await preview(t, row, { ...costs, minimum_margin_bps: 1667 });
   assert.equal(inadequate.estimated_contribution_atomic, '1100');
   assert.equal(inadequate.decision, 'below_minimum');
+});
+
+test('reprices at the rounded-up buyer ceiling and rejects a floor one tinybar higher', async t => {
+  const row = admitted();
+  const policy = { ...costs, minimum_margin_bps: 1667 };
+  const atCeiling = await preview(t, { ...row, request: { ...row.request, max_amount_atomic: '6601' } }, policy);
+  assert.equal(atCeiling.proposed_amount_atomic, '6600');
+  assert.equal(atCeiling.decision, 'below_minimum');
+  assert.deepEqual(atCeiling.pricing_guidance, {
+    action: 'reprice', minimum_price_atomic: '6601', reason: 'minimum_within_ceiling',
+  });
+
+  const aboveCeiling = await preview(t, { ...row, request: { ...row.request, max_amount_atomic: '6600' } }, policy);
+  assert.deepEqual(aboveCeiling.pricing_guidance, {
+    action: 'reject', minimum_price_atomic: '6601', reason: 'above_buyer_ceiling',
+  });
+  const atPrice = await preview(t, { ...row, request: { ...row.request, max_amount_atomic: '6600' } }, {
+    minimum_margin_bps: 0, costs: { ...costs.costs, supplier: '1600' },
+  });
+  assert.deepEqual(atPrice.pricing_guidance, {
+    action: 'accept', minimum_price_atomic: '6600', reason: 'price_meets_minimum',
+  });
+});
+
+test('keeps the largest native HBAR floor exact and rejects an unrepresentable price', async t => {
+  const max = '9223372036854775807';
+  const row = admitted();
+  const withMaxBudget = { ...row, request: { ...row.request, max_amount_atomic: max } };
+  const exactCosts = { inference: max, compute: '0', fees: '0', supplier: '0' };
+  const atMax = await preview(t, withMaxBudget, { minimum_margin_bps: 0, costs: exactCosts });
+  assert.deepEqual(atMax.pricing_guidance, {
+    action: 'reprice', minimum_price_atomic: max, reason: 'minimum_within_ceiling',
+  });
+  const overflow = await preview(t, withMaxBudget, { minimum_margin_bps: 1, costs: exactCosts });
+  assert.deepEqual(overflow.pricing_guidance, {
+    action: 'reject', minimum_price_atomic: null, reason: 'outside_native_hbar_range',
+  });
+});
+
+test('a full margin is unattainable at positive cost and needs one tinybar at zero cost', async t => {
+  const row = admitted();
+  const impossible = await preview(t, row, { ...costs, minimum_margin_bps: 10000 });
+  assert.deepEqual(impossible.pricing_guidance, {
+    action: 'reject', minimum_price_atomic: null, reason: 'margin_unattainable',
+  });
+  const free = await preview(t, row, { minimum_margin_bps: 10000,
+    costs: { inference: '0', compute: '0', fees: '0', supplier: '0' } });
+  assert.deepEqual(free.pricing_guidance, {
+    action: 'accept', minimum_price_atomic: '1', reason: 'price_meets_minimum',
+  });
 });
 
 test('rejects rejected or contradictory Guard decisions and expired or changed deadlines', async t => {

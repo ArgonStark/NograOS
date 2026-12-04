@@ -66,8 +66,8 @@ class QuoteEconomicsExportTests(unittest.TestCase):
                            (json.dumps(stored), order["order_id"]))
         before = self.db.read_bytes()
 
-        for (order, original), (price, contribution, decision) in zip(admissions, (
-            ("6600", "1100", "meets_minimum"), ("5400", "-100", "below_minimum"),
+        for (order, original), (price, contribution, decision, action) in zip(admissions, (
+            ("6600", "1100", "meets_minimum", "accept"), ("5400", "-100", "below_minimum", "reprice"),
         )):
             with self.subTest(version=order["version"]):
                 run = self.export(order["order_id"])
@@ -92,6 +92,8 @@ class QuoteEconomicsExportTests(unittest.TestCase):
                 self.assertEqual(preview["deadline_unix_s"], original["quote"]["deadline_unix_s"])
                 self.assertEqual((preview["proposed_amount_atomic"], preview["estimated_contribution_atomic"],
                                   preview["decision"]), (price, contribution, decision))
+                self.assertEqual(preview["pricing_guidance"]["action"], action)
+                self.assertEqual(preview["pricing_guidance"]["minimum_price_atomic"], "6471")
                 for private in (PRIVATE, DIGEST, "cd" * 32, '"prompt"', '"question"', '"documents"', '"receipt"'):
                     self.assertNotIn(private, run.stdout + run.stderr + result.stdout + result.stderr)
         self.assertEqual(self.db.read_bytes(), before)
