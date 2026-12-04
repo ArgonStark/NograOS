@@ -1,4 +1,4 @@
-import type { Guard, Quote, Receipt, Snapshot, Step } from "./types";
+import type { Guard, LocalToolEvent, Quote, Receipt, Snapshot, Step } from "./types";
 
 export type ParseResult =
   | { ok: true; snapshot: Snapshot }
@@ -39,6 +39,44 @@ function guard(c: Collector, v: unknown): Guard {
     return { decision: "", reason: "" };
   }
   return { decision: c.str(v, "decision", "guard."), reason: c.str(v, "reason", "guard.") };
+}
+
+function localToolEvents(c: Collector, value: unknown): LocalToolEvent[] {
+  if (!Array.isArray(value) || value.length > 20) {
+    c.fail("local_tool_events", "must be a list of at most 20 events");
+    return [];
+  }
+  const events: LocalToolEvent[] = [];
+  const ids = new Set<number>();
+  for (const [i, event] of value.entries()) {
+    const path = `local_tool_events[${i}]`;
+    if (!isObj(event)) {
+      c.fail(path, "must be an object");
+      continue;
+    }
+    const { event_id, status, byte_count } = event;
+    if (typeof event_id !== "number" || !Number.isSafeInteger(event_id) || event_id <= 0 || ids.has(event_id)) {
+      c.fail(`${path}.event_id`, "must be a unique positive whole number");
+      continue;
+    }
+    ids.add(event_id);
+    if (status !== "completed" && status !== "failed" && status !== "denied") {
+      c.fail(`${path}.status`, "must be completed, failed or denied");
+      continue;
+    }
+    if (byte_count !== null && (typeof byte_count !== "number" || !Number.isSafeInteger(byte_count) || byte_count < 0)) {
+      c.fail(`${path}.byte_count`, "must be a nonnegative whole number or null");
+      continue;
+    }
+    events.push({
+      event_id, status, byte_count,
+      at_unix_s: c.seconds(event, "at_unix_s", path + "."),
+      document_id: c.str(event, "document_id", path + "."),
+      tool: c.str(event, "tool", path + "."),
+      reason: c.str(event, "reason", path + "."),
+    });
+  }
+  return events;
 }
 
 function steps(c: Collector, v: unknown): Step[] {
@@ -105,6 +143,7 @@ export function validateSnapshot(input: unknown): ParseResult {
     receipt: receipt(c, input.receipt),
     quote: quote(c, input.quote),
   };
+  if (input.local_tool_events !== undefined) snapshot.local_tool_events = localToolEvents(c, input.local_tool_events);
   return c.errors.length === 0 ? { ok: true, snapshot } : { ok: false, errors: c.errors };
 }
 
