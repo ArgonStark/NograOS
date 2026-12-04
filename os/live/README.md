@@ -17,7 +17,7 @@ Install live-build, debootstrap, cargo, build-essential, Node.js with npm, and q
     sha256sum -c SHA256SUMS
     qemu-system-x86_64 -m 4096 -vga virtio -boot d -cdrom live-image-amd64.hybrid.iso -nic none -serial stdio
 
-Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the GNOME session, open the Mission Control launcher and check the sample order. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Record the source commit, ISO SHA-256, kernel and boot mode with the test result. The live filesystem is ephemeral. Disk installation is a later milestone.
+Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the GNOME session, open the Mission Control launcher and check the sample order. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Record the source commit, ISO SHA-256, kernel and boot mode with the test result. The live session is ephemeral. To install, choose the Debian Installer entry at the boot menu. Its live-installer copies the GNOME filesystem, including the packaged NograOS applications, to the disk you select. Review the disk and partition changes before confirming. The distribution image uses the installer’s interactive partitioner. [Debian Live installer](https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-installer.en.html)
 
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
 

@@ -48,6 +48,7 @@ lb config --ignore-system-defaults --distribution trixie --architectures amd64 \
     --parent-mirror-chroot-security "$security" --mirror-chroot-security "$security" \
     --parent-mirror-binary-security "$security" --mirror-binary-security "$security" \
     --parent-mirror-debian-installer "$mirror" --mirror-debian-installer "$mirror" \
+    --debian-installer live \
     --binary-image iso-hybrid --bootloaders "syslinux grub-efi" \
     --archive-areas "main non-free-firmware" --iso-application NograOS \
     --iso-volume NOGRAOS_LIVE --iso-publisher "NograOS team" \
