@@ -51,6 +51,13 @@ test('returns an empty shortlist for a valid empty broker page', async () => {
   assert.deepEqual(result.shortlist, []);
 });
 
+test('preserves an explicitly advertised x402 payment token for offline assessment', async () => {
+  const hit = { ...first, metadata: { payments: { protocols: { x402: { paymentToken: 'USDC' } } } } };
+  const result = await searchBroker(undefined, undefined, async () => Response.json({ total: 1, hits: [hit] }));
+  assert.deepEqual(result.shortlist[0].payment.asset, { status: 'advertised', value: 'USDC' });
+  assert.deepEqual(result.shortlist[0].payment.price_usdc, { status: 'missing', value: null });
+});
+
 test('rejects malformed JSON, envelope, or a wholly unusable nonempty page', async () => {
   for (const body of ['{', '{"hits":[]}', '{"hits":[{"uaid":"bad"}],"total":1}']) {
     await assert.rejects(searchBroker(undefined, undefined, async () => new Response(body)), { code: 'malformed_response' });

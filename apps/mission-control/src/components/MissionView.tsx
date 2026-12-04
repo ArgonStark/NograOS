@@ -1,5 +1,7 @@
 import { DECISION_LABEL, deliveryOf, formatAmount, formatUnix, groupDigits, isKnownStatus, paymentOf, reasonText, statusLabel } from "../format";
 import type { Snapshot, Source } from "../types";
+import { LocalToolEvents } from "./LocalToolEvents";
+import { ModelContextView } from "./ModelContextView";
 
 function Badge({ status }: { status: string }) {
   const tone = isKnownStatus(status) ? status : "unknown";
@@ -83,6 +85,7 @@ export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; sourc
         </section>
       </div>
 
+      {s.model_context && <ModelContextView check={s.model_context} source={source} />}
       <section className="card" aria-labelledby="life-h">
         <h3 id="life-h">Quote, payment and delivery</h3>
         <p className="muted">These are three separate events. One does not imply another.</p>
@@ -175,6 +178,7 @@ export function MissionView({ snapshot: s, source }: { snapshot: Snapshot; sourc
           </ol>
         )}
       </section>
+      <LocalToolEvents events={s.local_tool_events} />
     </article>
   );
 }

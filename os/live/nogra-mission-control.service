@@ -1,0 +1,23 @@
+[Unit]
+Description=NograOS local Mission Control
+Requires=nogra-boot-check.service
+After=nogra-boot-check.service
+
+[Service]
+Type=exec
+# The intake owns this private state directory under its dynamic identity.
+User=nogra-boot-check
+DynamicUser=yes
+StateDirectory=nogra-demo::ro
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ExecStartPre=/usr/bin/test ! -w /var/lib/nogra-demo/orders.sqlite3
+ExecStart=/usr/bin/python3 -B /usr/local/lib/nogra/serve.py /var/lib/nogra-demo/orders.sqlite3 --web-root /usr/share/nogra/mission-control
+ExecStartPost=/usr/bin/python3 -B /usr/local/lib/nogra/mission-control-ready.py
+StandardOutput=journal+console
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

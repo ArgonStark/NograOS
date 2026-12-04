@@ -10,17 +10,40 @@ See [an example request](examples/order.json) and [the expected result for that 
 
 ## Initial admission policy
 
-The local CLI estimates a single available worker's processing time as 2 seconds plus one second per started 512 bytes of document and question text. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The quote adds a 20% margin on cost, rounded up. These constants are for local integration and require measurement before opening live orders.
+The local CLI estimates a single available worker's processing time as two seconds per document plus one second per started 512 bytes of total model input text. Each document contributes its UTF-8 bytes plus the UTF-8 bytes of the question asked with that document. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The quote adds a 20% margin on cost, rounded up. The estimate models sequential calls on a warm local worker. The cost and margin are provisional pricing inputs. Replays return the stored quote, including quotes admitted under an earlier estimator.
 
 Reject an over-budget quote or an estimate exceeding the delivery window. Otherwise record an approval for quoting. This step precedes capacity reservation, payment and execution. Record the decision, reason, estimated duration, estimated cost, quoted amount and absolute deadline in SQLite. An identical request returns its first recorded decision even after restart. A changed request using the same order ID returns a conflict. Replaying a historic decision never extends the original deadline.
 
 The mission snapshot exposes `order_id`, `mission_id`, `status`, `guard`, `steps`, `worker` and `receipt`. Approval yields `quoted`; a policy denial yields `rejected`. Worker and receipt are null until their respective stages. Every amount reported here is an estimate or a quote. Real receipts will come from the payment adapter.
+
+## Request a quote on loopback
+
+Start the intake HTTP service as a separate process. Set `NOGRA_INTAKE_TOKEN` in its environment to a dedicated random alphanumeric secret of at least 32 characters. From the repository root with the locked Rust dependencies cached:
+
+```sh
+cargo build --offline --locked -p nogra-intake
+python3 runtime/quote_http.py ./orders.sqlite3
+```
+
+The service binds to `127.0.0.1:8767`. Supply `--port` to change the port or `--intake-bin` to select an installed CLI binary. From a second local shell with the token set, submit the example order:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$NOGRA_INTAKE_TOKEN" | curl --header @- \
+  --header 'Content-Type: application/json' --data-binary @contracts/examples/order.json \
+  http://127.0.0.1:8767/api/quotes
+```
+
+`POST /api/quotes` accepts a UTF-8 JSON order with one Content-Length of up to 256 KiB. The receive deadline is five seconds for headers and body together. HTTP 200 contains the Rust admission snapshot, including a stored `rejected` decision for an insufficient budget or delivery window. An identical order returns the original snapshot. A different valid order reusing that ID returns HTTP 409. Invalid orders or framing return 400, invalid authentication returns 401, oversized bodies return 413, unsupported media types return 415 and an unavailable intake returns 503. The service passes request bytes to `nogra-intake --stdin DATABASE` and stores the admission in the same SQLite database used by the CLI.
+
+Add `--request-context-check` to the quote service command to request worker sizing on approval. The HTTP success body remains the Rust snapshot. See the [private worker guide](../runtime/private-worker.md#measure-an-order-before-payment) for queue status and retries.
 
 ## Read a saved mission
 
 With Python 3.9 or later, start `python3 runtime/serve.py ./orders.sqlite3` on the machine holding the admission database. Send a GET to `http://127.0.0.1:8765/api/orders/sample-001/snapshot` after submitting the example order. The response is the original admission snapshot. An unknown order returns 404; an unavailable database returns 503.
 
 To open Mission Control on the same origin, build the interface in `apps/mission-control`, then pass `--web-root apps/mission-control/dist` to the server and open its printed URL. The service listens on loopback and reads the database in read-only mode.
+
+Orders with a worker context check include an optional `model_context` object. While waiting, its `state` is `pending` or `checking`. A fresh measurement reports `fits` or `too_large`, the prompt token counts in document order, the context and output limits, and `valid_until_unix_s`. After expiry a new snapshot reports `unavailable`. Mission Control displays these measurements alongside the quote. A worker slot reservation and payment each have their own lifecycle.
 
 ## Local delivery queue
 
@@ -41,22 +64,68 @@ For an approved order, use the capacity-gated runtime payment handler below with
 
 The dispatcher checks the persisted x402 terms and settled attempt against the order, recipient, network, asset and tinybar amount. It commits the receipt and queue entry together. Replaying a paid enqueue returns its current state. Demo jobs retain their original unpaid status. An expired admission cannot start a new delivery; a payment that arrives too late requires operator reconciliation. The local snapshot includes the linked receipt once queued.
 
+### Recover a settlement that missed enqueue
+
+After an interruption between settlement and enqueue, run the following command against the existing shared database. Supply the merchant recipient from trusted configuration.
+
+    python3 runtime/delivery.py orders.sqlite3 recover-settled --recipient MERCHANT_ACCOUNT
+
+The command scans settled attempts. Before queueing a missing delivery it validates the saved request with the Rust intake contract, inside the enqueue transaction. Build `nogra-intake` as above or use `--intake-bin PATH` for an installed binary that supports `--validate-stdin`. Validation reads the request from stdin and does not recalculate its quote. Each successful queue entry and paid receipt link commit together. The original admission deadline still applies. The command can be rerun after an interruption. Pending and unpaid orders stay outside the scan. For existing deliveries, the command compares both the linked transaction ID and the full stored receipt with the canonical receipt derived from settlement. A missing or conflicting link or receipt goes to operator review and the stored delivery is preserved.
+
+The JSON output lists newly `queued` order IDs and `needs_review` entries with reason `expired`, `conflict` or `invalid`. Review entries leave other orders eligible for recovery. Exit 0 means the scan completed cleanly, including when there was nothing to queue. Exit 2 with JSON means follow-up is needed. A legacy database missing admission or payment tables reports them in `missing_tables` before any schema write. With those source tables present, recovery initializes the delivery tables on first use. A missing database or an operational error exits unsuccessfully. Recovery uses only local SQLite state.
+
 Run the offline integration suite with Node 24, Python 3.9+ and Cargo after fetching the locked Rust dependencies:
 
     python3 -m unittest discover -s runtime
 
 ## Reserve the local worker before payment
 
-A worker operator explicitly offers the database's single execution slot for a bounded window, for example:
+On the trusted worker, measure a commissioning order with the operator-verified model, fixed llama.cpp build and template described in the [worker guide](../workers/local/README.md). Save the resulting profile digest in the checkout server's trusted configuration. The profile identifies the observed tokenizer configuration. The operator verifies the weights separately.
 
+    python3 workers/local/context_fit.py commissioning.sqlite3 COMMISSIONING_ORDER_ID \
+      --intake-bin ./target/release/nogra-intake --model nogra-local --port 8080 > worker-profile.json
+    jq -er 'select(.decision == "fits") | .profile_sha256 | select(test("^[a-f0-9]{64}$"))' worker-profile.json
+
+On the checkout host, load that approved digest and explicitly offer the database's single execution slot. Request a measurement of the actual order through the private worker queue. When the worker finishes, its status must be `fits`.
+
+    export NOGRA_WORKER_PROFILE_SHA256
+    NOGRA_WORKER_PROFILE_SHA256=$(cat /etc/nogra/worker-profile.sha256)
     python3 runtime/delivery.py orders.sqlite3 offer-capacity --seconds 3600
-
-To issue the local unsigned x402 challenge, supply a saved order and the server's resource URL, merchant account and facilitator fee-payer account:
-
+    python3 runtime/context_channel.py request orders.sqlite3 ORDER_ID
+    python3 runtime/context_channel.py status orders.sqlite3 ORDER_ID
     node runtime/reserved-payment.ts orders.sqlite3 ORDER_ID RESOURCE_URL MERCHANT_ACCOUNT FEE_PAYER
 
-The CLI prints a JSON challenge only after obtaining the reservation. It exits unsuccessfully for unavailable capacity and makes no network requests. The offer applies to the host-local dispatcher sharing that database. Set the window to the interval the worker can actually serve. For paid runtime integration, construct `createReservedPaymentEndpoint({orderId, resourceUrl, recipient, feePayer}, facilitator, db)` from `runtime/reserved-payment.ts` and pass the incoming Fetch Request to the returned handler. The route and merchant accounts come from server configuration. The handler reads the approved price and deadline from intake and uses the existing payment adapter. The published demo keeps purchases disabled.
+The CLI prints the unsigned challenge locally. The runtime entry takes the same pin and merchant settings from the server at startup:
 
-A challenge reserves the single slot through the original delivery deadline. The worker's offer must cover that deadline and the remaining time must cover the stored processing estimate. A competing order or a queued/running delivery blocks the challenge. A repeat challenge keeps the original deadline. A signed request requires the same reservation, including after verification. An unavailable slot returns HTTP 409, and unavailable storage returns 503. Both omit the payment challenge. An existing payment attempt remains replayable with its original signed header.
+    const handle = createReservedPaymentEndpoint({
+      orderId, resourceUrl, recipient, feePayer,
+      expectedProfileSha256: process.env.NOGRA_WORKER_PROFILE_SHA256 ?? '',
+    }, facilitator, db);
 
-Enqueuing the matching confirmed payment transfers capacity to the delivery queue in one SQLite transaction. Unpaid demo enqueues respect an active reservation. An unused reservation expires at the admission deadline. The operator offer is a local commitment; remote worker health and public purchase routing remain separate deployment steps.
+Issuing a challenge requires a fresh authenticated worker report covering every document, at most 3840 prompt tokens each. The server matches the pinned profile and hashes the exact saved request and quote snapshot. It binds the original bytes and profile to the order. The offer must cover the original deadline, the stored estimate must fit the remaining time, and the slot must be free of other reservations or active deliveries.
+
+Verification runs outside SQLite. After verification, the server rechecks the reservation, original bytes, profile, counts and freshness in the same write transaction that records the first attempt. SQLite checks its own clock against the proof, lease, reservation and remaining estimate in the attempt insertion statement. Only the winning writer calls settlement after commit. A stale report or lost slot yields HTTP 409 without a challenge or new attempt. Unavailable storage yields 503. If the context proof expires while the buyer prepares their signature, request a new private measurement for the same unchanged admission, then retry within the original time and slot limits.
+
+Exact signed replays at the original resource URL read the original merchant, fee payer and payment terms from the stored challenge, including after account rotation or proof expiry. Pending reconciliation returns 202 and confirmed settlement returns 200. A different signed header cannot reuse the receipt. For a bound checkout, enqueue rehashes the original request and snapshot bytes before linking the paid delivery and releasing the reservation in one SQLite transaction. A mismatch preserves the reservation and reports a conflict. Legacy receipts without a binding use their existing recovery checks. The public demo keeps purchases disabled.
+
+### Run the reserved payment HTTP listener
+
+The Node 24 listener binds `127.0.0.1` and handles `POST /api/orders/{order_id}/payment`. Install the locked `packages/payments` dependencies. Use the same writable database file as admission, capacity and delivery. Supply these values in the service process environment before startup.
+
+| Setting | Meaning |
+| --- | --- |
+| `NOGRA_CHECKOUT_ORIGIN` | Exact public HTTPS origin, for example `https://checkout.example`, with no path or trailing slash. Include a nondefault public port when applicable. |
+| `NOGRA_CHECKOUT_RECIPIENT` | Merchant's canonical numeric Hedera account. |
+| `NOGRA_CHECKOUT_FEE_PAYER` | Facilitator's canonical numeric Hedera fee payer. |
+| `NOGRA_WORKER_PROFILE_SHA256` | Approved lowercase 64-character worker profile digest. |
+| `BLOCKY402_API_KEY` | Supply the hosted provider credential through the service's secret environment. |
+
+```sh
+node runtime/checkout-http.ts /path/to/orders.sqlite3 8767 --hosted-blocky402
+```
+
+The flag enables the existing Blocky402 transport. Startup checks the credential's format, the configured settings and the admission database. A signed purchase can send the verified transaction to the facilitator for settlement. The listener writes no request logs.
+
+A reverse proxy must preserve the configured public `Host` (including a configured port) and the original path. Forward the POST without a body, with either no `Content-Length` or `Content-Length: 0`. Keep the `PAYMENT-SIGNATURE` request header and both `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` response headers intact. Forwarded host and protocol headers do not participate in payment terms. Disable caching, automatic POST retries and logging of payment headers on the proxy.
+
+An initial empty POST returns the reserved 402 challenge when the capacity checks pass. The buyer then posts its single `PAYMENT-SIGNATURE` to the same URL with another empty body. A 200 receipt confirms settlement. A 202 body identifies an attempt awaiting reconciliation. For either response, repeating the exact signed header returns the durable attempt at the same URL. Keep the public origin stable for replay. A missing order or unknown route returns 404, a capacity or receipt conflict returns 409, and unavailable storage returns 503.

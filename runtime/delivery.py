@@ -3,11 +3,13 @@
 import argparse
 from contextlib import closing, contextmanager
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import re
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 
@@ -15,10 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workers/local"))
 from extract import infer, verify_row
 
 
+DEFAULT_INTAKE_BIN = Path(__file__).resolve().parents[1] / "target/debug/nogra-intake"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS worker_capacity (
     slot INTEGER PRIMARY KEY CHECK(slot=1), available_until_s INTEGER NOT NULL,
     reserved_order TEXT REFERENCES admissions(order_id), reserved_until_s INTEGER
+);
+CREATE TABLE IF NOT EXISTS checkout_bindings (
+    order_id TEXT PRIMARY KEY NOT NULL REFERENCES admissions(order_id),
+    request_sha TEXT NOT NULL, snapshot_sha TEXT NOT NULL, profile_sha TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS deliveries (
     order_id TEXT PRIMARY KEY REFERENCES admissions(order_id),
@@ -29,6 +37,15 @@ CREATE TABLE IF NOT EXISTS paid_deliveries (
     order_id TEXT PRIMARY KEY REFERENCES deliveries(order_id),
     transaction_id TEXT UNIQUE NOT NULL, receipt_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS worker_leases (
+    token_hash BLOB PRIMARY KEY NOT NULL, owner_hash BLOB NOT NULL,
+    order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
+    job_digest BLOB NOT NULL, expires_s INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS renewable_worker_leases (
+    token_hash BLOB PRIMARY KEY NOT NULL REFERENCES worker_leases(token_hash) ON DELETE CASCADE,
+    attempt_deadline_s INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS delivery_rows (
     order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
     row_json TEXT NOT NULL, inference_ms INTEGER NOT NULL,
@@ -37,9 +54,21 @@ CREATE TABLE IF NOT EXISTS delivery_rows (
 """
 
 
-def settled_receipt(db, order_id, quote, recipient):
+class PaymentConflict(ValueError):
+    """Stored payment and delivery terms disagree."""
+
+
+class DeliveryExpired(ValueError):
+    """The original admission deadline has elapsed."""
+
+
+def validate_recipient(recipient):
     if not re.fullmatch(r"0\.0\.[1-9][0-9]*", recipient):
         raise ValueError("expected a configured numeric HBAR recipient")
+
+
+def settled_receipt(db, order_id, quote, recipient):
+    validate_recipient(recipient)
     row = db.execute("""
         SELECT p.quote,a.transaction_id,a.status FROM payment_orders p
         JOIN payment_attempts a USING (order_id) WHERE order_id=?
@@ -51,12 +80,17 @@ def settled_receipt(db, order_id, quote, recipient):
     if len(terms) != 1:
         raise ValueError("ambiguous payment terms")
     term = terms[0]
+    tx = re.fullmatch(r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))@[1-9][0-9]*\.[0-9]{9}", row[1])
+    if not tx or tx[1] != term["extra"]["feePayer"]:
+        raise PaymentConflict("transaction does not match the stored fee payer")
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", term["amount"]) or int(term["amount"]) > 2**63 - 1:
+        raise ValueError("invalid payment amount")
     if (challenge["x402Version"] != 2 or term["scheme"] != "exact"
             or term["extra"]["orderId"] != order_id or term["payTo"] != recipient
             or term["network"] != quote["network"] or term["network"] != "hedera:mainnet"
             or term["asset"] != quote["asset"] or term["asset"] != "0.0.0"
             or term["amount"] != quote["amount_atomic"]):
-        raise ValueError("settlement does not match admission")
+        raise PaymentConflict("settlement does not match admission")
     return {"order_id": order_id, "network": term["network"], "asset": term["asset"],
             "amount_atomic": term["amount"], "recipient": recipient, "status": row[2],
             "transaction_id": row[1]}
@@ -75,10 +109,32 @@ def offer_capacity(db, seconds):
     return {"slots": 1, "available_until_s": until}
 
 
-def enqueue(db, order_id, recipient=None):
+def validate_stored_request(raw, intake_bin):
+    if not isinstance(raw, str):
+        raise ValueError("invalid stored request")
+    result = subprocess.run([intake_bin, "--validate-stdin"], input=raw.encode("utf-8"),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 2:
+        raise ValueError("stored request violates the order contract")
+    if result.returncode:
+        raise OSError("intake validator failed")
+
+
+def enqueue(db, order_id, recipient=None, *, intake_bin=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
+        # Legacy ledgers have no checkout binding. For a bound order, verify the exact
+        # bytes before honoring an old queue entry or consuming the reservation.
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='checkout_bindings' AND type='table'").fetchone():
+            bound = db.execute("""
+                SELECT b.request_sha,b.snapshot_sha,CAST(a.request_json AS BLOB),CAST(a.snapshot_json AS BLOB)
+                FROM checkout_bindings b LEFT JOIN admissions a USING(order_id) WHERE b.order_id=?
+            """, (order_id,)).fetchone()
+            if bound and (not isinstance(bound[2], bytes) or not isinstance(bound[3], bytes)
+                          or hashlib.sha256(bound[2]).hexdigest() != bound[0]
+                          or hashlib.sha256(bound[3]).hexdigest() != bound[1]):
+                raise PaymentConflict("admission bytes differ from checkout binding")
+        row = db.execute("SELECT snapshot_json,request_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
         if row is None:
             raise ValueError("unknown admission")
         existing = db.execute("SELECT state FROM deliveries WHERE order_id=?", (order_id,)).fetchone()
@@ -87,16 +143,30 @@ def enqueue(db, order_id, recipient=None):
             raise ValueError("admission was declined")
         receipt = None
         if recipient is not None:
+            if snapshot["order_id"] != order_id or json.loads(row[1])["order_id"] != order_id:
+                raise PaymentConflict("stored admission belongs to another order")
+            if type(snapshot["quote"]["deadline_unix_s"]) is not int:
+                raise ValueError("invalid admission deadline")
             receipt = settled_receipt(db, order_id, snapshot["quote"], recipient)
         if existing:
-            prior = db.execute("SELECT receipt_json FROM paid_deliveries WHERE order_id=?",
+            prior = db.execute("SELECT transaction_id,receipt_json FROM paid_deliveries WHERE order_id=?",
                                (order_id,)).fetchone()
-            if (json.loads(prior[0]) if prior else None) != receipt:
-                raise ValueError("order already queued with different payment terms")
+            if prior is not None:
+                try:
+                    matches = (receipt is not None and prior[0] == receipt["transaction_id"]
+                               and json.loads(prior[1]) == receipt)
+                except (ValueError, TypeError, RecursionError):
+                    matches = False
+            else:
+                matches = receipt is None
+            if not matches:
+                raise PaymentConflict("order already queued with different payment terms")
             return existing[0]
+        if intake_bin is not None:
+            validate_stored_request(row[1], intake_bin)
         now = int(time.time())
         if now >= snapshot["quote"]["deadline_unix_s"]:
-            raise ValueError("delivery deadline elapsed")
+            raise DeliveryExpired("delivery deadline elapsed")
         reserved = db.execute("""
             SELECT reserved_order FROM worker_capacity WHERE slot=1 AND reserved_until_s>?
         """, (now,)).fetchone()
@@ -111,6 +181,40 @@ def enqueue(db, order_id, recipient=None):
     return "queued"
 
 
+def recover_settled(db, recipient, intake_bin=DEFAULT_INTAKE_BIN):
+    validate_recipient(recipient)
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    missing = sorted({"admissions", "payment_orders", "payment_attempts"} - tables)
+    report = {"queued": [], "needs_review": [], "missing_tables": missing}
+    if missing:
+        return report
+    # The first delivery command may run after the payment process has already exited.
+    db.executescript(SCHEMA)
+    candidates = db.execute("SELECT order_id FROM payment_attempts WHERE status='settled' ORDER BY order_id").fetchall()
+    for (order_id,) in candidates:
+        try:
+            if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", order_id):
+                order_id = None
+                raise ValueError("invalid order ID")
+            before = db.total_changes
+            enqueue(db, order_id, recipient, intake_bin=intake_bin)
+            if db.total_changes > before:  # Another enqueue may have won since discovery.
+                report["queued"].append(order_id)
+            continue
+        except DeliveryExpired:
+            reason = "expired"
+        except (PaymentConflict, sqlite3.IntegrityError):
+            reason = "conflict"
+        except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+            reason = "invalid"
+        report["needs_review"].append({"order_id": order_id, "reason": reason})
+    return report
+
+
+class WorkerBusy(ValueError):
+    pass
+
+
 @contextmanager
 def worker_slot(database):
     # The kernel releases this host-local lock when a worker dies mid-document.
@@ -118,11 +222,14 @@ def worker_slot(database):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise ValueError("worker slot busy") from exc
+            raise WorkerBusy("worker slot busy") from exc
         yield
 
 
 def dispatch(db, worker, model, port):
+    # Both the local work command and remote claim hold worker_slot during selection.
+    if db.execute("SELECT 1 FROM worker_leases WHERE completed=0 AND expires_s>?", (time.time(),)).fetchone():
+        return {"status": "busy"}
     while True:
         job = db.execute("""
             SELECT d.order_id, a.request_json, a.snapshot_json
@@ -198,6 +305,10 @@ def main():
     paid = sub.add_parser("enqueue-settled")
     paid.add_argument("order_id")
     paid.add_argument("--recipient", required=True, help="configured merchant account")
+    recover = sub.add_parser("recover-settled", help="queue missing deliveries for settled payments")
+    recover.add_argument("--recipient", required=True, help="configured merchant account")
+    recover.add_argument("--intake-bin", type=Path, default=DEFAULT_INTAKE_BIN,
+                         help="nogra-intake binary used to validate stored requests")
     run = sub.add_parser("work")
     run.add_argument("--model", required=True)
     run.add_argument("--port", type=int, default=8080)
@@ -205,6 +316,10 @@ def main():
     args = parser.parse_args()
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=rw", uri=True)) as db:
         db.execute("PRAGMA foreign_keys=ON")
+        if args.action == "recover-settled":
+            report = recover_settled(db, args.recipient, args.intake_bin.resolve())
+            print(json.dumps(report))
+            return 2 if report["needs_review"] or report["missing_tables"] else 0
         db.executescript(SCHEMA)
         if args.action == "offer-capacity":
             result = offer_capacity(db, args.seconds)
@@ -221,6 +336,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, sqlite3.Error, ValueError) as exc:
         sys.exit(f"nogra-delivery: {exc}")

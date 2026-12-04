@@ -21,3 +21,40 @@ Each invocation creates a separate temporary database. The JSON report includes 
 [One measured run](benchmarks/i5-1135g7-qwen35-2b.json) on Debian 13 amd64 and an Intel Core i5-1135G7 took 3.326 seconds for two documents, including worker startup and validation. The admission estimate was 3 seconds. The worker quoted the opening hours from the notice and returned null for the unrelated poster. The server process peaked at 2,008,720 KiB resident memory. Model loading is outside the measured interval. This single observation covers the sample input at concurrency one.
 
 The run used [llama.cpp b12969](https://github.com/ggml-org/llama.cpp/releases/tag/b12969) and the [pinned Qwen3.5-2B Q4_K_M weights](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae), SHA-256 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`. The server used four CPU threads, 4096 context tokens, one slot, zero GPU layers, and reasoning disabled.
+
+To claim one queued document through the worker's outbound connection, see the [private worker channel](../../runtime/private-worker.md).
+
+### Check memory before starting the model
+
+On the Linux amd64 worker, run the probe from the same cgroup in which the model will start. The CLI writes JSON and exits 0 when a single cold slot fits. A decline exits 1 and includes its reason.
+
+    python3 workers/local/capacity.py
+
+The Python function `measure()` returns the same report. It reads `MemAvailable` and walks the worker's cgroup v2 ancestry. At each level a finite `memory.high` or `memory.max` contributes the remaining bytes after `memory.current`, which includes usage by siblings at that level. Unreadable measurements, a partial hierarchy, and an unsupported platform decline the slot. [Kernel memory estimates](https://docs.kernel.org/filesystems/proc.html#meminfo) · [Cgroup v2 memory interface](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)
+
+The initial policy leaves 512 MiB of headroom after taking the lowest host or cgroup estimate. The pinned weights occupy 1,280,835,840 bytes. The 2,056,929,280-byte measured peak already includes resident weights, so the profile uses the larger of the two values. Eligibility describes current memory for that one-slot, 4096-token configuration. A running model, request latency, future memory pressure and the operator's availability window need separate checks. The probe reads local kernel files and prints no hostname, network address, cgroup name or process ID.
+
+### Sequential batch timing
+
+The same warm CPU profile processed eight orders at concurrency one. Each run used the public library-hours question. Documents alternated between its notice and poster, prefixed with `Branch R-N. ` for repetition R and document number N (both one-based). Each repetition ran the following batch sizes in order, through a fresh admission database and `extract.py`. Wall time includes starting the worker client and validating its output. The model was already loaded.
+
+| Documents | First run (s) | Second run (s) | Earlier estimate (s) | Revised estimate (s) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.569 | 2.620 | 3 | 3 |
+| 2 | 2.982 | 3.386 | 3 | 5 |
+| 8 | 13.235 | 14.797 | 3 | 18 |
+| 16 | 28.398 | 29.827 | 4 | 35 |
+
+All 54 rows passed the fixture's answer and evidence checks. These observations cover short documents and short outputs on one warm model. Longer generations, model startup and queued work require separate measurements. The admission policy applies the per-document overhead and counts the question on each model call. [Admission policy](../../contracts/order-v1.md)
+
+## Check an admitted order's context budget
+
+On the worker with a local copy of the admissions database and the pinned model server running, run:
+
+    python3 workers/local/context_fit.py orders.sqlite3 ORDER_ID --intake-bin ./target/release/nogra-intake --model nogra-local --port 8080
+
+Build the validator with `cargo build --locked --release -p nogra-intake`. The command opens SQLite read-only, passes the exact stored request to `nogra-intake --validate-stdin`, and measures each document separately. It builds the same messages as inference, applies the server template on loopback, and tokenizes the rendered prompt with special-token parsing enabled and no additional BOS token. It reserves 256 output tokens for each 4096-token slot. A 3840-token prompt fits. A 3841-token prompt exceeds the budget. Long documents can fit.
+
+Exit 0 means every document fits. Exit 1 reports an over-budget document. Exit 2 means the measurement is unknown. The output includes document positions and token counts, the SHA-256 of the UTF-8 bytes of the stored Rust request, a digest of the server profile and prompt configuration, and a digest binding both to the rendered prompts and measurements. Saved, approved orders can be rechecked after their admission deadline. The report measures the saved request independently of current eligibility. Offering capacity and accepting a payment are separate operations.
+
+The check requires the configured model alias, one idle 4096-token slot, llama.cpp build b12969-74e7f4465, the measured Qwen chat template and reasoning format `none`. It reads model metadata before and after the batch. The operator supplies verified model weights when starting the server. The profile digest identifies the configuration observed over the local API. The check has a 30-second overall deadline and sends requests only to the loopback model server's metadata, template and tokenizer endpoints.
