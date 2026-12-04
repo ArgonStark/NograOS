@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Brand } from "./components/Brand";
 import { CATALOG, cliExample, contractPath, readServices, type Service } from "./marketCatalog";
 import "./market.css";
 
@@ -71,7 +72,7 @@ export function Market() {
 
   return <div className="shell">
     <header className="top">
-      <div><p className="eyebrow">NograOS</p><h1>Market</h1></div>
+      <Brand title="Market" />
       <div className="market-links"><a href="?">Mission Control</a><a href="?view=identity">Agent identity</a><a href="?view=wallet">Wallet</a><a href={CATALOG}>Catalog JSON</a></div>
     </header>
     <main>

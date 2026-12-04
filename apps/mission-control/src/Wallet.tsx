@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Brand } from "./components/Brand";
 import { formatAmount } from "./format";
 import { readWalletBalance, walletConfig, type BalanceRead, type WalletConfig } from "./walletBalance";
 import "./market.css";
@@ -39,7 +40,7 @@ const deployment = walletConfig(import.meta.env.VITE_WALLET_ACCOUNT_ID, import.m
 export default function Wallet({ config = deployment }: { config?: WalletConfig }) {
   return <div className="shell">
     <header className="top">
-      <div><p className="eyebrow">Hedera mainnet</p><h1>Wallet</h1></div>
+      <Brand eyebrow="Hedera mainnet" title="Wallet" />
       <nav className="market-links" aria-label="Wallet navigation"><a href="?view=market">Market</a><a href="?">Mission Control</a></nav>
     </header>
     <main>{config.kind === "configured" ? <AccountBalance key={config.account} account={config.account} /> :
