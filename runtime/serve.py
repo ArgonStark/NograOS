@@ -47,7 +47,7 @@ def add_delivery(snapshot, delivery):
     return snapshot
 
 
-def handler_for(database, web_root=None):
+def handler_for(database, web_root=None, *, order_id=None):
     uri = database.resolve().as_uri() + "?mode=ro"
     files = {}
     if web_root is not None:
@@ -79,6 +79,9 @@ def handler_for(database, web_root=None):
             path = urlsplit(self.path).path
             route = ROUTE.fullmatch(path)
             if route:
+                if order_id is not None and route[1] != order_id:
+                    self.reply(404, b'{"error":"not_found"}')
+                    return
                 try:
                     db = sqlite3.connect(uri, uri=True, timeout=1)
                     try:

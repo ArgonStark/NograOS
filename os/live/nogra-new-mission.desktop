@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NograOS New Mission Quote
+Comment=Get a local quote for a question and document
+Exec=/usr/bin/python3 -B /usr/local/lib/nogra/desktop_quote.py
+Icon=accessories-text-editor
+Terminal=false
+Categories=Office;

@@ -3,12 +3,15 @@
 import argparse
 import configparser
 import json
+import os
 from pathlib import Path
 import runpy
 import shlex
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 
@@ -36,6 +39,41 @@ def main():
         expected = json.loads(intake)
         assert expected["order_id"] == "sample-001" and expected["status"] == "quoted"
         lib = root / "usr/local/lib/nogra"
+
+        launcher.read(root / "usr/share/applications/nogra-new-mission.desktop")
+        command = shlex.split(launcher["Desktop Entry"]["Exec"])
+        assert command == ["/usr/bin/python3", "-B", "/usr/local/lib/nogra/desktop_quote.py"]
+        sys.path.insert(0, str(lib))
+        import desktop_quote
+        import serve
+        import threading
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "personal-state")}), \
+                patch.object(desktop_quote, "INTAKE", args.intake.resolve()):
+            personal = desktop_quote.personal_database()
+            order = json.loads((src / "contracts/examples/order.json").read_text())
+            order.update(order_id="own-quote", documents=order["documents"][:1])
+            own = desktop_quote.submit(personal, order)
+            assert own["status"] == "quoted" and own["receipt"] is None
+            assert desktop_quote.submit(personal, order) == own
+            rejected = desktop_quote.submit(personal, dict(order, order_id="over-budget", max_amount_atomic="1"))
+            assert rejected["guard"]["reason"] == "over_budget"
+            assert personal.stat().st_mode & 0o077 == 0 and personal.parent.stat().st_mode & 0o077 == 0
+        with serve.ThreadingHTTPServer(("127.0.0.1", 0), serve.handler_for(personal, order_id="own-quote")) as http:
+            thread = threading.Thread(target=http.serve_forever)
+            thread.start()
+            try:
+                orders = f"http://127.0.0.1:{http.server_port}/api/orders"
+                with urlopen(orders + "/own-quote/snapshot", timeout=5) as response:
+                    assert json.load(response) == own
+                try:
+                    urlopen(orders + "/over-budget/snapshot", timeout=5)
+                except HTTPError as exc:
+                    assert exc.code == 404
+                else:
+                    raise AssertionError("The personal viewer exposed another saved quote")
+            finally:
+                http.shutdown()
+                thread.join()
 
         event = json.loads(subprocess.check_output([
             sys.executable, lib / "local_tool.py", db, "sample-001", "notice", "count-document-bytes",
