@@ -180,6 +180,9 @@ class InferenceDispatchTests(unittest.TestCase):
                          **{"X-Nogra-Peer": peer, **extra})
 
     def test_gateway_quotes_real_capacity_preserves_v1_and_blocks_inference_checkout(self):
+        self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN,
+            capacity_window=120, capacity_profile=self.profile, text_inference=True))
+        self.assertEqual(self.post("inference/claim", {}), (404, None))
         port, checkout = self.public_gateway()
         code, first = self.public_request(port, "/api/quotes", order=self.order)
         self.assertEqual((code, first["quote"]["amount_atomic"]), (200, "5400"))
@@ -200,6 +203,11 @@ class InferenceDispatchTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM inference_quote_checks").fetchone()[0], 1)
         self.assertIsNone(self.db.execute("SELECT reserved_order FROM worker_capacity").fetchone()[0])
         with self.db:
+            self.db.execute("UPDATE worker_capacity SET available_until_s='invalid'")
+        _, corrupt = self.public_request(port, "/api/quotes", order=self.order, peer="192.0.2.3")
+        self.assertEqual(corrupt["inference_capacity"], {"state": "unavailable"})
+        with self.db:
+            self.db.execute("UPDATE worker_capacity SET available_until_s=?", (first["quote"]["deadline_unix_s"],))
             self.db.execute("UPDATE worker_offer_heartbeat SET fresh_until_s=unixepoch()-1")
         _, expired = self.public_request(port, "/api/quotes", order=self.order, peer="192.0.2.2")
         self.assertEqual(expired["inference_capacity"], {"state": "unavailable"})

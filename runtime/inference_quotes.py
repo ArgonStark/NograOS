@@ -27,10 +27,13 @@ def current_capacity(db, order, quote, owner, profile, fresh_until):
     # the current slot, so a separate reservation or queued order can take it later.
     available = db.execute("""
         SELECT min(h.fresh_until_s,?,?) FROM worker_capacity w JOIN worker_offer_heartbeat h USING(slot)
-        WHERE w.slot=1 AND h.owner=? AND h.profile=? AND h.fresh_until_s>unixepoch('subsec')
+        WHERE w.slot=1 AND h.owner=? AND h.profile=? AND typeof(h.fresh_until_s)='integer'
+          AND h.fresh_until_s>unixepoch('subsec')
           AND h.fresh_until_s<=unixepoch()+15 AND typeof(h.max_window_s)='integer'
           AND h.max_window_s BETWEEN 1 AND 300 AND ? BETWEEN 1 AND h.max_window_s
-          AND w.available_until_s>=? AND (w.reserved_order IS NULL OR w.reserved_until_s<=unixepoch('subsec'))
+          AND typeof(w.available_until_s)='integer' AND w.available_until_s>=?
+          AND (w.reserved_order IS NULL OR
+               (typeof(w.reserved_until_s)='integer' AND w.reserved_until_s<=unixepoch('subsec')))
           AND NOT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('queued','running') OR order_id=?)
           AND NOT EXISTS(SELECT 1 FROM worker_leases WHERE completed=0 AND expires_s>unixepoch('subsec'))
           AND min(h.fresh_until_s,?,?)>unixepoch('subsec')
