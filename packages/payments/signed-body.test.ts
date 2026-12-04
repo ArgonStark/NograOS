@@ -420,6 +420,12 @@ test('uncertain hosted settlement stays pending through restart with exactly one
     flag: async () => Response.json({ success: 'true', network: 'hedera:mainnet', transaction: transactionId }),
     network: async () => Response.json({ success: true, network: 'hedera:testnet', transaction: transactionId }),
     id: async () => Response.json({ success: true, network: 'hedera:mainnet', transaction: transactionId + '0' }),
+    differentPayer: async () => Response.json({
+      success: true, network: 'hedera:mainnet', transaction: transactionId, payer: quote.feePayer,
+    }),
+    nullPayer: async () => Response.json({
+      success: true, network: 'hedera:mainnet', transaction: transactionId, payer: null,
+    }),
     headersTimeout: async () => new Promise<Response>(() => {}),
     bodyTimeout: async (req: Request) => new Response(new ReadableStream({
       start(controller) { req.signal.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true }); },
