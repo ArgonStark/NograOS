@@ -2,6 +2,8 @@
   "services.json",
   "examples/observations.csv",
   "examples/text-inference.json",
+  "examples/text-inference-quote.json",
+  "text-inference-result-v2.schema.json",
   "service-profile/profile.json",
   "service-profile/order.json",
   "order-v1.md",

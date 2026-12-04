@@ -20,6 +20,7 @@ import time
 
 import context_channel
 import inference_queue
+import inference_quotes
 from delivery import DEFAULT_INTAKE_BIN, SCHEMA, WorkerBusy, enqueue, infer, validate_recipient, verify_row, worker_slot
 
 MAX_BODY = 128 * 1024
@@ -232,8 +233,8 @@ def publish_capacity(db, owner, profile, expected_profile, max_window):
 
 def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN,
                 capacity_window=None, capacity_profile=None, text_inference=False):
-    if text_inference and (capacity_window is None or settled_recipient is None):
-        raise ValueError("text inference requires authenticated capacity and a configured recipient")
+    if text_inference and capacity_window is None:
+        raise ValueError("text inference requires authenticated capacity")
     if capacity_window is not None or capacity_profile is not None:
         if (type(capacity_window) is not int or not 1 <= capacity_window <= 300 or
                 not isinstance(capacity_profile, str) or not re.fullmatch(r"[a-f0-9]{64}", capacity_profile)):
@@ -242,16 +243,19 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
             db.execute("BEGIN IMMEDIATE")
             db.execute(OFFER_SCHEMA)
             if text_inference:
-                db.execute(inference_queue.SCHEMA)
+                db.execute(inference_quotes.SCHEMA)
+                if settled_recipient is not None:
+                    db.execute(inference_queue.SCHEMA)
             db.execute("DELETE FROM worker_offer_heartbeat")
     if settled_recipient is not None:
         validate_recipient(settled_recipient)
         if not intake_bin.is_file() or not os.access(intake_bin, os.X_OK):
             raise ValueError("settled-order handoff requires an executable intake validator")
     owner = digest(credential)
+    quote_routes = ("/worker/inference/quote/claim", "/worker/inference/quote/complete") if text_inference else ()
     inference_routes = ("/worker/inference/candidate", "/worker/inference/reserve",
                         "/worker/inference/claim", "/worker/inference/renew",
-                        "/worker/inference/complete") if text_inference else ()
+                        "/worker/inference/complete") if text_inference and settled_recipient is not None else ()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -297,7 +301,7 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
             if self.path == "/worker/capacity" and capacity_window is None:
                 return self.reply(404)
             if self.path not in ("/worker/capacity", "/worker/claim", "/worker/renew", "/worker/complete",
-                                 "/worker/context/claim", "/worker/context/complete", "/worker/context/release") + inference_routes:
+                                 "/worker/context/claim", "/worker/context/complete", "/worker/context/release") + inference_routes + quote_routes:
                 return self.reply(404)
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
@@ -318,6 +322,13 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
                 if not isinstance(body, dict):
                     raise ValueError("invalid body")
                 with closing(connect(path)) as db:
+                    if self.path == "/worker/inference/quote/claim":
+                        if body:
+                            raise ValueError("invalid inference quote claim")
+                        job = inference_quotes.claim(db, owner)
+                        return self.reply(200, job) if job else self.reply(204)
+                    if self.path == "/worker/inference/quote/complete":
+                        return self.reply(200 if inference_quotes.complete(db, owner, capacity_profile, body) else 409)
                     if self.path == "/worker/inference/candidate":
                         return self.reply(200, inference_queue.candidate(db, body))
                     if self.path == "/worker/inference/reserve":
@@ -523,6 +534,39 @@ def work_inference_once(port, credential, model_port):
         prompt_tokens=task["prompt_tokens"]), inference=True)
 
 
+def check_inference_quote(port, credential, model_port):
+    job = post(port, "inference/quote/claim", credential, {})
+    if job is None:
+        return "idle"
+    remaining = job["expires_unix_s"] - time.time()
+    if remaining <= 0:
+        raise ValueError("inference quote lease expired")
+    proof = inference_child(job["request"], model_port, min(30, remaining), measure=True)
+    post(port, "capacity", credential, {"profile_sha256": proof["profile_sha256"]})
+    post(port, "inference/quote/complete", credential, {**proof, "lease": job["lease"]})
+    return "measured"
+
+
+def watch_inference_quotes(port, credential, model_port):
+    from text_inference import MODEL
+
+    next_offer = 0.0
+    while True:
+        try:
+            outcome = check_inference_quote(port, credential, model_port)
+            if outcome == "measured":
+                next_offer = time.monotonic() + OFFER_INTERVAL
+            elif time.monotonic() >= next_offer:
+                post(port, "capacity", credential, {"profile_sha256": idle_profile(MODEL, model_port)})
+                next_offer = time.monotonic() + OFFER_INTERVAL
+        except PermissionError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
+            # A dropped sizing lease expires, and its quote continues to show no available capacity.
+            pass
+        time.sleep(1)
+
+
 def check_once(port, credential, model, model_port, intake_bin):
     from context_fit import check_request_bounded
 
@@ -622,7 +666,9 @@ def main():
     reserve = sub.add_parser("reserve-inference", help="measure one admitted text order and reserve capacity")
     reserve.add_argument("order_id")
     infer_job = sub.add_parser("work-inference-once", help="run one settled private text order")
-    for action in (reserve, infer_job):
+    quotes = sub.add_parser("check-inference-quotes", help="measure one inference quote or poll continuously")
+    quotes.add_argument("--watch", action="store_true", help="keep measuring queued quotes and renewing idle offers")
+    for action in (reserve, infer_job, quotes):
         action.add_argument("--model-port", type=int, default=8080)
     for action in (work, loop, check):
         action.add_argument("--model", required=True)
@@ -669,6 +715,11 @@ def run_command(args, credential):
         print(reserve_inference(args.port, credential, args.order_id, args.model_port))
     elif args.action == "work-inference-once":
         print(work_inference_once(args.port, credential, args.model_port))
+    elif args.action == "check-inference-quotes":
+        if args.watch:
+            watch_inference_quotes(args.port, credential, args.model_port)
+        else:
+            print(check_inference_quote(args.port, credential, args.model_port))
     elif args.action == "check-once":
         outcome = check_once(args.port, credential, args.model, args.model_port, args.intake_bin.resolve(strict=True))
         print(outcome)

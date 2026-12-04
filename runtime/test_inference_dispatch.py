@@ -3,7 +3,9 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import select
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +20,7 @@ import quote_http
 import serve
 import worker_channel
 import context_fit
+from test_buyer_gateway import GATEWAY
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "workerCredentialOnlyForOfflineIntegration"
@@ -58,10 +61,12 @@ class InferenceDispatchTests(unittest.TestCase):
                 transaction_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL);
         """)
         self.order = json.loads((ROOT / "contracts/examples/text-inference-order.json").read_text())
-        self.order["prompt"] = "ساعت آفتابی چگونه کار می‌کند؟"
+        self.order["prompt"] = "Summarize this sentence"
+        self.order["max_output_tokens"] = 32
         self.id = self.order["order_id"]
         self.result_path = f"/api/orders/{self.id}/result"
         self.generation_calls = []
+        self.prompt_tokens = USAGE["prompt_tokens"]
         self.model = self.start_server(self.model_handler())
         fixture_pin = hashlib.sha256(TEMPLATE.encode()).hexdigest()
         with patch.object(context_fit, "PINNED_TEMPLATE_SHA256", fixture_pin):
@@ -83,8 +88,8 @@ class InferenceDispatchTests(unittest.TestCase):
         child = patch.object(worker_channel.subprocess, "run", side_effect=run_child)
         child.start()
         self.addCleanup(child.stop)
-        self.quote = self.start_server(quote_http.handler_for(self.path, self.intake, INTAKE,
-                                                              buyer_results=True, text_inference=True))
+        self.quote = self.start_server(quote_http.handler_for(
+            self.path, self.intake, INTAKE, buyer_results=True, text_inference=True, request_context_check=True))
         self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN, settled_recipient=RECIPIENT,
             intake_bin=self.intake, capacity_window=120, capacity_profile=self.profile, text_inference=True))
         code, self.snapshot = self.http(self.quote, "POST", "/api/quotes", INTAKE, self.order,
@@ -93,6 +98,7 @@ class InferenceDispatchTests(unittest.TestCase):
 
     def model_handler(self):
         calls = self.generation_calls
+        fixture = self
 
         class Model(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -117,7 +123,7 @@ class InferenceDispatchTests(unittest.TestCase):
                 if self.path == "/apply-template":
                     self.reply({"prompt": "templated " + body["messages"][0]["content"]})
                 elif self.path == "/tokenize":
-                    self.reply({"tokens": [1] * USAGE["prompt_tokens"]})
+                    self.reply({"tokens": [1] * fixture.prompt_tokens})
                 elif self.path == "/v1/chat/completions":
                     calls.append(body)
                     self.reply({"model": "nogra-local", "choices": [{"finish_reason": "stop", "message": {
@@ -138,6 +144,99 @@ class InferenceDispatchTests(unittest.TestCase):
     def post(self, endpoint, body):
         return self.http(self.worker, "POST", "/worker/" + endpoint, TOKEN, body)
 
+    def public_gateway(self):
+        requests = []
+
+        class NoCheckout(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(self.path)
+                self.send_response(409)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        checkout = self.start_server(NoCheckout)
+        ledger = self.path.with_name("buyer-gateway.sqlite3")
+        command = ["node", "--input-type=module", "-e", GATEWAY.replace("buyerLedger(file, 2)", "buyerLedger(file, 8)"),
+                   ledger, str(self.quote), str(checkout), "challenge"]
+        gateway = subprocess.Popen(command, cwd=ROOT, env=dict(os.environ, NOGRA_INTAKE_TOKEN=INTAKE),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def finish():
+            gateway.terminate()
+            stdout, stderr = gateway.communicate(timeout=5)
+            for private in (BUYER, INTAKE, self.order["prompt"]):
+                self.assertNotIn(private, stdout + stderr)
+
+        self.addCleanup(finish)
+        self.assertTrue(select.select([gateway.stdout], [], [], 5)[0])
+        port = int(gateway.stdout.readline())
+        return port, requests
+
+    def public_request(self, port, path, *, order=None, buyer=BUYER, method="POST", peer="192.0.2.1", **extra):
+        return self.http(port, method, path, buyer, order, Host="checkout.example",
+                         **{"X-Nogra-Peer": peer, **extra})
+
+    def test_gateway_quotes_real_capacity_preserves_v1_and_blocks_inference_checkout(self):
+        self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN,
+            capacity_window=120, capacity_profile=self.profile, text_inference=True))
+        self.assertEqual(self.post("inference/claim", {}), (404, None))
+        port, checkout = self.public_gateway()
+        code, first = self.public_request(port, "/api/quotes", order=self.order)
+        self.assertEqual((code, first["quote"]["amount_atomic"]), (200, "5400"))
+        self.assertEqual(first["inference_capacity"], {"state": "unavailable"})
+        self.assertNotIn(self.order["prompt"], json.dumps(first))
+        payment = f"/api/orders/{self.id}/payment"
+        for headers in ({}, {"Payment-Signature": "c2lnbmVk"}):
+            self.assertEqual(self.public_request(port, payment, **headers), (503, {"error": "payments_disabled"}))
+        self.assertEqual(checkout, [])
+        self.assertEqual(self.public_request(port, "/api/quotes", order=self.order, buyer="cb" * 32)[0], 409)
+        self.assertEqual(self.public_request(port, self.result_path, buyer="cb" * 32, method="GET")[0], 404)
+        self.assertEqual(worker_channel.check_inference_quote(self.worker, TOKEN, self.model), "measured")
+        _, second = self.public_request(port, "/api/quotes", order=self.order)
+        self.assertEqual(second["inference_capacity"]["state"], "available")
+        self.assertIsInstance(second["inference_capacity"]["valid_until_unix_s"], int)
+        self.assertEqual(second["quote"], first["quote"])
+        self.assertEqual(second["order_id"], first["order_id"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM inference_quote_checks").fetchone()[0], 1)
+        self.assertIsNone(self.db.execute("SELECT reserved_order FROM worker_capacity").fetchone()[0])
+        with self.db:
+            self.db.execute("UPDATE worker_capacity SET available_until_s='invalid'")
+        _, corrupt = self.public_request(port, "/api/quotes", order=self.order, peer="192.0.2.3")
+        self.assertEqual(corrupt["inference_capacity"], {"state": "unavailable"})
+        with self.db:
+            self.db.execute("UPDATE worker_capacity SET available_until_s=?", (first["quote"]["deadline_unix_s"],))
+            self.db.execute("UPDATE worker_offer_heartbeat SET fresh_until_s=unixepoch()-1")
+        _, expired = self.public_request(port, "/api/quotes", order=self.order, peer="192.0.2.2")
+        self.assertEqual(expired["inference_capacity"], {"state": "unavailable"})
+        self.assertEqual(expired["quote"], first["quote"])
+        extraction = json.loads((ROOT / "contracts/examples/order.json").read_text())
+        code, original = self.public_request(port, "/api/quotes", order=extraction, buyer="cc" * 32, peer="192.0.2.2")
+        self.assertEqual((code, original["status"]), (200, "quoted"))
+        self.assertNotIn("inference_capacity", original)
+        self.assertEqual(self.db.execute("SELECT order_id FROM context_checks").fetchall(), [(extraction["order_id"],)])
+        self.assertEqual(self.public_request(port, f"/api/orders/{extraction['order_id']}/payment", buyer="cc" * 32)[0], 409)
+        self.assertEqual(checkout, [f"/api/orders/{extraction['order_id']}/payment"])
+        self.assertFalse(self.generation_calls)
+
+    def test_gateway_checks_output_cap_and_retains_an_in_progress_sizing_lease(self):
+        port, _ = self.public_gateway()
+        invalid = dict(self.order, order_id="bad-cap", max_output_tokens=257)
+        self.assertEqual(self.public_request(port, "/api/quotes", order=invalid)[0], 400)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM admissions WHERE order_id='bad-cap'").fetchone())
+        code, lease = self.post("inference/quote/claim", {})
+        self.assertEqual(code, 200)
+        _, quote = self.public_request(port, "/api/quotes", order=self.order)
+        self.assertEqual(quote["inference_capacity"], {"state": "checking"})
+        self.assertEqual(self.post("inference/quote/claim", {}), (204, None))
+        proof = {"lease": lease["lease"], "profile_sha256": self.profile, "prompt_tokens": 4096 - 31}
+        self.assertEqual(self.post("inference/quote/complete", proof)[0], 200)
+        _, quote = self.public_request(port, "/api/quotes", order=self.order)
+        self.assertEqual(quote["inference_capacity"], {"state": "too_large"})
+        self.assertFalse(self.generation_calls)
+
     def record_payment(self, *, status="settled", amount=None):
         terms = {"x402Version": 2, "accepts": [{"scheme": "exact", "network": "hedera:mainnet", "asset": "0.0.0",
             "amount": amount or self.snapshot["quote"]["amount_atomic"], "payTo": RECIPIENT,
@@ -147,6 +246,8 @@ class InferenceDispatchTests(unittest.TestCase):
             self.db.execute("INSERT INTO payment_attempts VALUES (?,?,?,?)", (self.id, "simulated-verification", TX, status))
 
     def test_paid_result_is_private_and_recoverable_after_a_worker_disconnects(self):
+        port, _ = self.public_gateway()
+        self.assertEqual(self.public_request(port, "/api/quotes", order=self.order)[0], 200)
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER)[0], 404)
         with self.assertRaisesRegex(ValueError, "unsupported by the extraction queue"):
             delivery.enqueue(self.db, self.id)
@@ -189,6 +290,8 @@ class InferenceDispatchTests(unittest.TestCase):
         result = {"version": 2, "service_id": "text-inference", "order_id": self.id, "model": "nogra-local",
                   "output_text": TEXT, "usage": USAGE, "output_sha256": hashlib.sha256(TEXT.encode()).hexdigest()}
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER), (200, result))
+        self.assertEqual(self.public_request(port, self.result_path, method="GET"), (200, result))
+        self.assertEqual(self.public_request(port, self.result_path, method="GET", buyer="cb" * 32)[0], 404)
 
     def test_expired_capacity_or_incorrect_settlement_cannot_start_execution(self):
         _, candidate = self.post("inference/candidate", {"order_id": self.id})
