@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Native, read-only view of missions returned by the private supervisor."""
+"""Open and manage missions in the private NograOS desktop session."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import time
 
-from mission_view_client import MissionReader, SupervisorUnavailable
+from mission_view_client import MissionController, SupervisorUnavailable, TimelineUnavailable, mission_id_valid
 
 
 def utc(seconds):
@@ -45,13 +47,32 @@ def result_text(agent):
     return json.dumps(result, indent=2, ensure_ascii=False)
 
 
-def main():
+def timeline_text(events):
+    if not events:
+        return "No timeline events recorded for this mission."
+    lines = []
+    for event in events:
+        line = f"{utc(event['at_unix_s'])}  {event['type'].replace('_', ' ').capitalize()}"
+        if event["child_id"] is not None:
+            line += f" · {event['child_id']} · {event['tool']}"
+        if event["reason"] is not None:
+            line += f" · {event['reason'].replace('_', ' ')}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mission-id", type=int, help="open the exact mission ID returned by nogra-shell")
+    args = parser.parse_args(argv)
+    if args.mission_id is not None and not mission_id_valid(args.mission_id):
+        parser.error("invalid mission ID")
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import GLib, Gtk, Pango
+    from gi.repository import Gio, GLib, Gtk, Pango
 
-    reader = MissionReader()
-    app = Gtk.Application(application_id="org.nograos.MissionViewer")
+    reader = MissionController()
+    app = Gtk.Application(application_id="org.nograos.MissionViewer", flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def activate(application):
         if application.get_active_window():
@@ -59,6 +80,9 @@ def main():
             return
         window = Gtk.ApplicationWindow(application=application, title="NograOS Missions")
         window.set_default_size(910, 630)
+        settings = Gtk.Settings.get_default()
+        settings.set_property("gtk-application-prefer-dark-theme", True)
+        settings.set_property("gtk-font-name", "Inter 11")
         layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
         window.add(layout)
 
@@ -82,7 +106,18 @@ def main():
 
         header = Gtk.Box(spacing=8)
         layout.pack_start(header, False, False, 0)
-        header.pack_start(label("Private supervisor · Read-only"), True, True, 0)
+        mark = Path("/usr/share/nogra/mission-control/brand/nogra-mark.svg")
+        if mark.is_file():
+            from gi.repository import GdkPixbuf
+
+            header.pack_start(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(str(mark), 28, 28, True)),
+                              False, False, 0)
+        header.pack_start(label("NograOS · Private supervisor"), True, True, 0)
+        for route, name in (("market", "Market"), ("wallet", "Wallet"), ("identity", "Identity")):
+            header.pack_start(Gtk.LinkButton.new_with_label(f"https://nograos.com/?view={route}", name), False, False, 0)
+        new = Gtk.Button.new_with_label("New mission")
+        new.get_style_context().add_class("suggested-action")
+        header.pack_start(new, False, False, 0)
         refresh = Gtk.Button.new_with_label("Refresh")
         header.pack_end(refresh, False, False, 0)
         notice = label(wrap=True)
@@ -107,25 +142,71 @@ def main():
         detail.pack_start(goal, False, False, 0)
         scope = label(wrap=True)
         detail.pack_start(scope, False, False, 0)
-        detail.pack_start(label("Agent graph"), False, False, 0)
+        controls = Gtk.Box(spacing=8)
+        resume = Gtk.Button.new_with_label("Run / resume")
+        cancel = Gtk.Button.new_with_label("Cancel mission")
+        for button in (resume, cancel):
+            controls.pack_start(button, False, False, 0)
+        detail.pack_start(controls, False, False, 0)
+        action_notice = label(wrap=True)
+        detail.pack_start(action_notice, False, False, 0)
+        tabs = Gtk.Notebook()
+        detail.pack_start(tabs, True, True, 0)
+        graph_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+        tabs.append_page(graph_page, label("Agent graph"))
         graphs = Gtk.TreeStore(str, str, str, str)
         graph = Gtk.TreeView(model=graphs, enable_search=False)
         graph.get_accessible().set_name("Agent graph")
         for index, name in enumerate(("Node", "Role", "Capability", "State")):
             column(graph, name, index, expand=index == 1)
-        detail.pack_start(scroll(graph, 140), True, True, 0)
+        graph_page.pack_start(scroll(graph, 140), True, True, 0)
         graph_note = label(wrap=True)
-        detail.pack_start(graph_note, False, False, 0)
-        detail.pack_start(label("Selected child result"), False, False, 0)
+        graph_page.pack_start(graph_note, False, False, 0)
+        graph_page.pack_start(label("Selected child result"), False, False, 0)
         result = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
         result.get_accessible().set_name("Selected child result")
-        detail.pack_start(scroll(result, 115), True, True, 0)
+        graph_page.pack_start(scroll(result, 115), True, True, 0)
+        timeline_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+        tabs.append_page(timeline_page, label("Timeline"))
+        timeline = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
+        timeline.get_accessible().set_name("Recorded mission timeline")
+        timeline_page.pack_start(scroll(timeline, 150), True, True, 0)
+        more = Gtk.Button.new_with_label("Load more events")
+        timeline_page.pack_start(more, False, False, 0)
 
         agents = {}
         closed = False
         request_id = 0
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mission-view")
+        actions = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mission-actions")
         pending_read = None
+        current_id = None
+        current = None
+        running = set()
+        cancelling = set()
+        events = []
+        cursor = 0
+        more_events = False
+        timeline_missing = False
+        reading = False
+
+        def update_actions():
+            active = current is not None and current["status"] in {"new", "running", "failed"}
+            resume.set_sensitive(active and current_id not in running and current_id not in cancelling)
+            cancel.set_sensitive(active and current_id not in cancelling)
+            more.set_sensitive(more_events and not reading)
+
+        def reset_mission(message):
+            nonlocal current, cursor, more_events, timeline_missing
+            current = None
+            window.set_title("NograOS Missions")
+            cursor = 0
+            more_events = False
+            timeline_missing = False
+            events.clear()
+            timeline.get_buffer().set_text("")
+            clear_detail(message)
+            update_actions()
 
         def clear_detail(message):
             agents.clear()
@@ -136,7 +217,12 @@ def main():
             result.get_buffer().set_text("")
 
         def show_mission(mission):
+            nonlocal current
             state, note = mission_summary(mission, time.time())
+            model, row = graph.get_selection().get_selected()
+            previous_child = model[row][0] if row is not None else None
+            current = mission
+            window.set_title(f"NograOS Missions · #{mission['mission_id']} · {state}")
             clear_detail(f"Mission #{mission['mission_id']} · {state}\n{mission['goal']}")
             allowed = ", ".join(mission["capabilities"]) or "None"
             external_data = "Allowed" if mission["external_data_allowed"] else "Disabled"
@@ -149,11 +235,20 @@ def main():
                 f"Spent  {mission['spent_tinybar']} tinybar"
             )
             parent = graphs.append(None, (str(mission["mission_id"]), "Supervisor", allowed, state))
+            selected = None
             for child in mission["agents"]:
                 agents[child["id"]] = child
-                graphs.append(parent, (child["id"], child["role"], ", ".join(child["capabilities"]), child["status"]))
+                row = graphs.append(parent, (child["id"], child["role"], ", ".join(child["capabilities"]), child["status"]))
+                if child["id"] == previous_child or selected is None:
+                    selected = row
             graph.expand_all()
+            if selected is not None:
+                graph.get_selection().select_iter(selected)
             graph_note.set_text(note)
+            model, row = mission_view.get_selection().get_selected()
+            if row is not None and model[row][0] == str(current_id):
+                model.set_value(row, 2, state)
+            update_actions()
 
         def selected_child(selection):
             model, row = selection.get_selected()
@@ -161,21 +256,24 @@ def main():
             result.get_buffer().set_text(result_text(selected) if selected else "")
 
         def run_read(load, apply):
-            nonlocal request_id, pending_read
+            nonlocal request_id, pending_read, reading
             request_id += 1
             current = request_id
+            reading = True
             if pending_read is not None:
                 pending_read.cancel()
             refresh.set_sensitive(False)
             notice.set_text("Reading the local supervisor…")
 
             def finish(value, error):
+                nonlocal reading
                 if closed or current != request_id:
                     return False
+                reading = False
                 refresh.set_sensitive(True)
                 notice.set_text(error)
                 if error:
-                    clear_detail("Mission data unavailable")
+                    reset_mission("Mission data unavailable")
                 else:
                     apply(value)
                 return False
@@ -191,18 +289,56 @@ def main():
 
             pending_read = executor.submit(read)
 
+        def read_selected(_button=None):
+            if current_id is None:
+                return
+            mission_id, after, no_timeline = current_id, cursor, timeline_missing
+
+            def load():
+                mission = reader.get(mission_id)
+                try:
+                    page = None if no_timeline else reader.timeline(mission_id, after)
+                    return mission, page, "", no_timeline
+                except TimelineUnavailable as exc:
+                    return mission, None, str(exc), True
+                except (SupervisorUnavailable, ValueError):
+                    return mission, None, "Timeline data unavailable. Refresh to retry.", False
+
+            def apply(value):
+                nonlocal cursor, more_events, timeline_missing
+                mission, page, error, timeline_missing = value
+                show_mission(mission)
+                if page is not None:
+                    events.extend(page["events"])
+                    cursor = page["next_after"]
+                    more_events = page["has_more"]
+                    timeline.get_buffer().set_text(timeline_text(events))
+                elif error:
+                    timeline.get_buffer().set_text(error if not events else timeline_text(events) + "\n\n" + error)
+                update_actions()
+
+            run_read(load, apply)
+
         def select_mission(selection):
+            nonlocal current_id
             model, row = selection.get_selected()
             if row is not None:
-                mission_id = int(model[row][0])
-                clear_detail(f"Loading mission #{mission_id}…")
-                run_read(lambda: reader.get(mission_id), show_mission)
+                current_id = int(model[row][0])
+                reset_mission(f"Loading mission #{current_id}…")
+                read_selected()
 
-        def reload_missions(_button=None):
-            model, row = mission_view.get_selection().get_selected()
-            previous = model[row][0] if row is not None else None
+        def reload_missions(_button=None, *, target_id=None):
+            nonlocal current_id
+            previous = current_id if target_id is None else target_id
+            current_id = None
             missions.clear()
-            clear_detail("Select a mission")
+            reset_mission("Select a mission")
+
+            def load():
+                found = reader.list()
+                if previous is not None and all(mission["mission_id"] != previous for mission in found):
+                    found.insert(0, reader.get(previous))
+                return found
 
             def show_list(found):
                 target = None
@@ -212,26 +348,143 @@ def main():
                     preview = " ".join(mission["goal"].split())
                     state, _note = mission_summary(mission, observed_at)
                     item = missions.append((mission_id, preview, state))
-                    if target is None or mission_id == previous:
+                    if target is None or mission["mission_id"] == previous:
                         target = item
                 if target is not None:
                     mission_view.get_selection().select_iter(target)
                 else:
                     clear_detail("No missions recorded")
 
-            run_read(reader.list, show_list)
+            run_read(load, show_list)
+
+        def run_action(task, message, done):
+            action_notice.set_text(message)
+
+            def finish(value, error):
+                if not closed:
+                    action_notice.set_text(error)
+                    done(value)
+                return False
+
+            def work():
+                try:
+                    value, error = task(), ""
+                except (OSError, SupervisorUnavailable, ValueError) as exc:
+                    value, error = None, str(exc)
+                GLib.idle_add(finish, value, error)
+
+            actions.submit(work)
+
+        def new_mission(_button):
+            dialog = Gtk.Dialog(title="New local mission", transient_for=window, modal=True)
+            dialog.add_buttons("Close", Gtk.ResponseType.CANCEL, "Create", Gtk.ResponseType.OK)
+            content = dialog.get_content_area()
+            content.set_spacing(8)
+            content.set_margin_start(14)
+            content.set_margin_end(14)
+            heading = label("Goal")
+            entry = Gtk.Entry(activates_default=True, width_chars=40)
+            entry.get_accessible().set_name("Mission goal")
+            content.pack_start(heading, False, False, 0)
+            content.pack_start(entry, False, False, 0)
+            content.pack_start(label("Grant only the tools for this mission"), False, False, 0)
+            tools = {name: Gtk.CheckButton.new_with_label(title) for name, title in
+                     (("disk", "Disk"), ("summary", "Document summary"), ("memory", "RAM"))}
+            for check in tools.values():
+                content.pack_start(check, False, False, 0)
+            attachment = Gtk.FileChooserButton(title="Choose a UTF-8 document", action=Gtk.FileChooserAction.OPEN)
+            content.pack_start(attachment, False, False, 0)
+
+            def validate(_widget=None):
+                needs_file = tools["summary"].get_active()
+                attachment.set_sensitive(needs_file)
+                dialog.set_response_sensitive(Gtk.ResponseType.OK, bool(entry.get_text().strip()) and
+                                              (not needs_file or attachment.get_filename() is not None))
+
+            entry.connect("changed", validate)
+            tools["summary"].connect("toggled", validate)
+            attachment.connect("file-set", validate)
+            dialog.set_default_response(Gtk.ResponseType.OK)
+            dialog.show_all()
+            validate()
+            response = dialog.run()
+            goal_text = entry.get_text()
+            grants = [tool for tool, check in tools.items() if check.get_active()]
+            filename = attachment.get_filename()
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK:
+                return
+            new.set_sensitive(False)
+
+            def created(mission):
+                new.set_sensitive(True)
+                if mission is not None:
+                    reload_missions(target_id=mission["mission_id"])
+
+            run_action(lambda: reader.create(goal_text, grants, filename), "Creating the local mission…", created)
+
+        def start_mission(_button):
+            mission_id = current_id
+            if mission_id is None or mission_id in running:
+                return
+            running.add(mission_id)
+            update_actions()
+
+            def finished(_mission):
+                running.discard(mission_id)
+                if current_id == mission_id:
+                    read_selected()
+                update_actions()
+
+            run_action(lambda: reader.resume(mission_id), f"Running mission #{mission_id}…", finished)
+
+        def cancel_mission(_button):
+            mission_id = current_id
+            if mission_id is None or mission_id in cancelling:
+                return
+            dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                       buttons=Gtk.ButtonsType.NONE, text=f"Cancel mission #{mission_id}?")
+            dialog.format_secondary_text("The supervisor will stop further work and keep recorded results.")
+            dialog.add_buttons("Keep mission", Gtk.ResponseType.NO, "Cancel mission", Gtk.ResponseType.YES)
+            response = dialog.run()
+            dialog.destroy()
+            if response != Gtk.ResponseType.YES:
+                return
+            cancelling.add(mission_id)
+            update_actions()
+
+            def cancelled(_mission):
+                cancelling.discard(mission_id)
+                if current_id == mission_id:
+                    read_selected()
+                update_actions()
+
+            run_action(lambda: reader.cancel(mission_id), f"Cancelling mission #{mission_id}…", cancelled)
+
+        def poll():
+            if closed:
+                return False
+            if not reading and current is not None and (current["status"] in {"new", "running"} or current_id in running):
+                read_selected()
+            return True
 
         def on_destroy(_window):
             nonlocal closed
             closed = True
             executor.shutdown(wait=False, cancel_futures=True)
+            actions.shutdown(wait=False, cancel_futures=True)
 
         graph.get_selection().connect("changed", selected_child)
         mission_view.get_selection().connect("changed", select_mission)
         refresh.connect("clicked", reload_missions)
+        new.connect("clicked", new_mission)
+        resume.connect("clicked", start_mission)
+        cancel.connect("clicked", cancel_mission)
+        more.connect("clicked", read_selected)
         window.connect("destroy", on_destroy)
         window.show_all()
-        reload_missions()
+        reload_missions(target_id=args.mission_id)
+        GLib.timeout_add_seconds(1, poll)
 
     app.connect("activate", activate)
     return app.run([])

@@ -54,6 +54,27 @@ A 1,831,075,840-byte Debian 13 amd64 image booted under both QEMU PC BIOS and OV
 
 The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518dec73299`. The build started from `635dbaf` and resumed from cached stages after correcting the HTTPS mirror and bootstrap CA configuration. The checksum identifies that specific artifact. Physical UEFI boot and disk installation remain separate milestones.
 
+## Private GNOME missions
+
+Open **NograOS Start** from Activities to check the private supervisor socket and the configured loopback model separately. Use **Open Missions** to inspect saved missions, or **Open Nogra Shell** to use the terminal.
+
+In **NograOS Missions**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
+
+Open an exact mission from the Shell with the ID it returned. For example, use a throwaway note you are willing to share with the local planner.
+
+```sh
+mission=$(nogra-shell create 'Report available disk space and summarize my note.' \
+  --allow-tool disk --allow-tool summary --file ./notes.txt |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["mission_id"])')
+nogra-missions --mission-id "$mission" &
+nogra-shell resume "$mission"
+nogra-shell get "$mission"
+```
+
+The graph lists the stored child IDs, roles, allowed tools and states. Select a child to inspect its recorded result and any source excerpt. The Timeline tab reads recorded events over the same Unix socket. Use **Load more events** when a page reaches the reply limit. Older saved missions may have an empty history. When the runtime lacks the timeline method, the window still displays the stored graph and result. Market, Wallet and Identity links open their public pages with a fixed URL.
+
+For a staging check, build `apps/mission-control/dist` and run `sh os/live/install-mission-control.sh "$PWD" "$STAGING_ROOT" "$PWD/apps/mission-control/dist"` from the repository root. Start the staged launchers from a Debian GNOME session with the existing `nogra-supervisor.socket` user unit and the model configured in the same user environment. The desktop programs are installed under `/usr/local`. The web dist stages public assets separately.
+
 ## Agent Terminal
 
 Open **NograOS Agent Terminal** from GNOME Activities. With the local llama.cpp

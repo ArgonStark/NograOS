@@ -114,6 +114,9 @@ def show_window():
             return
         window = Gtk.ApplicationWindow(application=application, title="NograOS Start")
         window.set_default_size(600, 400)
+        settings = Gtk.Settings.get_default()
+        settings.set_property("gtk-application-prefer-dark-theme", True)
+        settings.set_property("gtk-font-name", "Inter 11")
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
         window.add(column)
 

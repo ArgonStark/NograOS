@@ -14,9 +14,10 @@ import tempfile
 import threading
 from types import ModuleType
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from mission_view_client import MissionReader, SupervisorUnavailable, exchange, socket_request
+from mission_view_client import (MissionController, MissionReader, SupervisorRejected, SupervisorUnavailable,
+                                 TimelineUnavailable, exchange, socket_request)
 
 ROOT = Path(__file__).resolve().parents[2]
 view_spec = spec_from_file_location("mission_view", ROOT / "os/live/mission_view.py")
@@ -184,6 +185,60 @@ class MissionViewClientTests(unittest.TestCase):
             self.client.get(123)
         with self.assertRaisesRegex(ValueError, "Invalid RPC frame length"):
             mission_rpc.read_message(BytesIO(b'{"result":[]}'), mission_rpc.RESPONSE_LIMIT)
+
+    def test_owner_actions_use_explicit_capabilities_and_the_returned_id(self):
+        client = MissionController(self.read_fixture)
+        saved = client.create("Read disk.", ["disk"])
+        key = saved["mission_id"]
+        self.assertEqual(saved["capabilities"], ["disk"])
+        self.assertEqual(client.get(key)["mission_id"], key)
+        with patch.object(supervisor, "plan", return_value=["disk"]):
+            self.assertEqual(client.resume(key)["status"], "completed")
+        another = client.create("Cancel this mission.", [])
+        self.assertEqual(client.cancel(another["mission_id"])["status"], "cancelled")
+        self.assertEqual(self.requests[0], {"version": 1, "method": "create", "goal": "Read disk.",
+                                           "allow_tools": ["disk"], "document": None})
+        self.assertEqual(self.requests[2], {"version": 1, "method": "resume", "mission_id": key})
+
+    def test_timeline_pages_use_the_last_event_cursor_and_recorded_time(self):
+        def event(seq, kind, child=None, tool=None, reason=None):
+            return {"seq": seq, "at_unix_s": 123 + seq, "type": kind, "child_id": child,
+                    "tool": tool, "reason": reason}
+
+        first = {"mission_id": 7, "events": [event(1, "created"), event(2, "child_completed", "7.1", "disk")],
+                 "next_after": 2, "has_more": True}
+        last = {"mission_id": 7, "events": [event(3, "cancelled", reason="owner_revoked")],
+                "next_after": 3, "has_more": False}
+        transport = Mock(side_effect=[first, last])
+        reader = MissionReader(transport)
+        page = reader.timeline(7)
+        following = reader.timeline(7, page["next_after"])
+        self.assertEqual([call.kwargs["after"] for call in transport.call_args_list], [0, 2])
+        text = view.timeline_text(page["events"] + following["events"])
+        self.assertIn("1970-01-01 00:02:04 UTC  Created", text)
+        self.assertIn("Child completed · 7.1 · disk", text)
+        self.assertTrue(text.endswith("Cancelled · owner revoked"))
+
+    def test_empty_legacy_timeline_and_runtime_without_timeline_are_distinct(self):
+        empty = {"mission_id": 7, "events": [], "next_after": 0, "has_more": False}
+        self.assertEqual(MissionReader(lambda *args, **params: empty).timeline(7), empty)
+        self.assertIn("No timeline events recorded", view.timeline_text([]))
+        old = Mock(side_effect=SupervisorRejected("Unknown method or argument."))
+        with self.assertRaises(TimelineUnavailable):
+            MissionReader(old).timeline(7)
+
+    def test_rejects_bad_timeline_cursors_and_cross_mission_events(self):
+        event = {"seq": 1, "at_unix_s": 123, "type": "child_started", "child_id": "8.1", "tool": "disk",
+                 "reason": None}
+        bad = {"mission_id": 7, "events": [event], "next_after": 1, "has_more": False}
+        with self.assertRaisesRegex(ValueError, "timeline child"):
+            MissionReader(lambda *args, **params: bad).timeline(7)
+        event["child_id"] = "7.1"
+        with self.assertRaisesRegex(ValueError, "timeline event"):
+            MissionReader(lambda *args, **params: bad).timeline(7, 1)
+        bad["next_after"] = 6
+        with self.assertRaisesRegex(ValueError, "timeline cursor"):
+            MissionReader(lambda *args, **params: bad).timeline(7)
 
     def test_public_web_handler_has_no_mission_graph_or_private_goal(self):
         private_goal = "private-supervisor-goal-canary"

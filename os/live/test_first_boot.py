@@ -175,7 +175,7 @@ class FirstBootTests(unittest.TestCase):
                     worker.join()
 
     @unittest.skipUnless(os.name == "posix" and hasattr(socket, "AF_UNIX"), "requires a Unix socket")
-    def test_shell_list_reply_runs_over_a_real_private_socket(self):
+    def test_shell_tool_list_reply_runs_over_a_real_private_socket(self):
         with tempfile.TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as listener:
             path = Path(work) / "nogra-supervisor.sock"
             listener.bind(str(path))
@@ -199,4 +199,4 @@ class FirstBootTests(unittest.TestCase):
                 worker.join(5)
             self.assertTrue(status.ready, status.detail)
             self.assertNotIn("private-qa-canary", status.detail)
-            self.assertEqual(requests, [{"version": 1, "method": "list"}])
+            self.assertEqual(requests, [{"version": 1, "method": "tools.list"}])

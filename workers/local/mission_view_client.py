@@ -6,12 +6,21 @@ import re
 import socket
 import stat
 
+TIMELINE_TYPES = {"created", "started", "planned", "child_started", "child_completed", "child_failed",
+                  "completed", "recovery_started", "unsupported", "failed", "cancelled"}
+TIMELINE_REASONS = {None, "invalid_capability", "execution_error", "owner_revoked", "deadline_expired"}
+
+
 class SupervisorUnavailable(Exception):
     """The owner session's local supervisor socket could not be reached."""
 
 
 class SupervisorRejected(ValueError):
     """The supervisor returned a well-formed error response."""
+
+
+class TimelineUnavailable(Exception):
+    """This supervisor does not implement the mission timeline method."""
 
 
 def exchange(stream, method, **params):
@@ -60,6 +69,44 @@ def capabilities_valid(value):
     return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
 
 
+def timestamp_valid(value):
+    return type(value) is int and 0 <= value <= 253402300799
+
+
+def timeline_cursor_valid(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def decode_timeline(raw, mission_id, after):
+    if not isinstance(raw, dict) or type(raw.get("mission_id")) is not int or raw["mission_id"] != mission_id:
+        raise ValueError("Invalid supervisor timeline mission.")
+    events = raw.get("events")
+    next_after = raw.get("next_after")
+    has_more = raw.get("has_more")
+    if (not isinstance(events, list) or len(events) > 100 or not timeline_cursor_valid(next_after)
+            or type(has_more) is not bool or (has_more and not events)):
+        raise ValueError("Invalid supervisor timeline page.")
+    previous = after
+    for event in events:
+        if not isinstance(event, dict) or not {"seq", "at_unix_s", "type", "child_id", "tool", "reason"} <= event.keys():
+            raise ValueError("Invalid supervisor timeline event.")
+        seq, event_type, reason = event["seq"], event["type"], event["reason"]
+        if (not timeline_cursor_valid(seq) or seq <= previous or not timestamp_valid(event["at_unix_s"])
+                or not isinstance(event_type, str) or event_type not in TIMELINE_TYPES
+                or (reason is not None and not isinstance(reason, str)) or reason not in TIMELINE_REASONS):
+            raise ValueError("Invalid supervisor timeline event.")
+        child, tool = event["child_id"], event["tool"]
+        if event_type.startswith("child_"):
+            if not isinstance(child, str) or not re.fullmatch(rf"{mission_id}\.[1-9][0-9]*", child) or not isinstance(tool, str) or not tool:
+                raise ValueError("Invalid supervisor timeline child.")
+        elif child is not None or tool is not None:
+            raise ValueError("Invalid supervisor timeline event scope.")
+        previous = seq
+    if next_after != previous:
+        raise ValueError("Invalid supervisor timeline cursor.")
+    return raw
+
+
 def decode_mission(raw):
     if not isinstance(raw, dict):
         raise ValueError("Invalid supervisor mission.")
@@ -73,7 +120,7 @@ def decode_mission(raw):
         if not isinstance(raw.get(field), str):
             raise ValueError("Invalid mission text.")
     for field in ("created_at", "deadline"):
-        if type(raw.get(field)) is not int or not 0 <= raw[field] <= 253402300799:
+        if not timestamp_valid(raw.get(field)):
             raise ValueError("Invalid mission timestamp.")
     for field in ("external_budget_tinybar", "spent_tinybar"):
         value = raw.get(field)
@@ -107,6 +154,17 @@ class MissionReader:
 
     def get(self, mission_id):
         return self._mission_request("get", mission_id)
+
+    def timeline(self, mission_id, after=0):
+        if not mission_id_valid(mission_id) or not timeline_cursor_valid(after):
+            raise ValueError("Invalid mission ID or timeline cursor.")
+        try:
+            raw = self._request("timeline", mission_id=mission_id, after=after)
+        except SupervisorRejected as exc:
+            if str(exc).rstrip(".") == "Unknown method or argument":
+                raise TimelineUnavailable("This supervisor does not provide mission timelines.") from exc
+            raise
+        return decode_timeline(raw, mission_id, after)
 
     def _mission_request(self, method, mission_id):
         if not mission_id_valid(mission_id):
