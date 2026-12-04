@@ -128,6 +128,11 @@ test('the card content is validated before a link is called complete: empty JSON
     ['http interface', {...real, supportedInterfaces: [{...real.supportedInterfaces[0], url: 'http://nograos.com/a2a/v1'}]}, 'https'],
     ['no input modes', {...real, defaultInputModes: []}, 'defaultInputModes'],
     ['skill without tags', {...real, skills: [{id: 'x', name: 'x', description: 'x'}]}, 'tags'],
+    ['url as a one-element array', {...real, supportedInterfaces: [{...real.supportedInterfaces[0], url: ['https://nograos.com/a2a/v1']}]}, 'url must be an https URL string'],
+    ['mode without a media type', {...real, defaultInputModes: ['plain-text']}, 'defaultInputModes'],
+    ['output mode that is not a string', {...real, defaultOutputModes: [{}]}, 'defaultOutputModes'],
+    ['unsupported protocol version', {...real, supportedInterfaces: [{...real.supportedInterfaces[0], protocolVersion: 'invalid'}]}, 'protocolVersion'],
+    ['unsupported binding', {...real, supportedInterfaces: [{...real.supportedInterfaces[0], protocolBinding: 'SOAP'}]}, 'protocolBinding'],
     ['array', [], 'not a JSON object'],
   ];
   for (const [name, value, word] of broken) {

@@ -40,27 +40,32 @@ const hex32 = /^0x[0-9a-fA-F]{64}$/;
 const utc = (seconds: bigint | number) => new Date(Number(seconds) * 1000).toISOString();
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
-const isTextList = (v: unknown, nonEmpty: boolean): v is string[] =>
-  Array.isArray(v) && (!nonEmpty || v.length > 0) && v.every(isText);
+const mediaType = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
+const isMediaTypeList = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every(m => typeof m === 'string' && mediaType.test(m));
+const isTextList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
+/** Interface bindings and protocol versions this proof accepts for a complete A2A link (A2A v1.0). */
+export const supportedBindings = ['JSONRPC', 'GRPC', 'HTTP+JSON'];
+export const supportedProtocolVersions = ['1.0'];
 
-/** Structure required by A2A v1.0 for an Agent Card. Returns every problem found; empty means valid. */
+/** Structure required by A2A v1.0 for an Agent Card. Types are checked as given, never coerced. Empty result means valid. */
 export function agentCardProblems(card: any): string[] {
   const out: string[] = [];
   if (card === null || typeof card !== 'object' || Array.isArray(card)) return ['card is not a JSON object'];
   for (const field of ['name', 'description', 'version']) if (!isText(card[field])) out.push(`${field} must be a non-empty string`);
   if (!Array.isArray(card.supportedInterfaces) || card.supportedInterfaces.length === 0) out.push('supportedInterfaces must be a non-empty array');
   else card.supportedInterfaces.forEach((i: any, n: number) => {
-    if (i === null || typeof i !== 'object' || httpsEndpoint(String(i.url)) === null) out.push(`supportedInterfaces[${n}].url must be an https URL`);
-    if (!isText(i?.protocolBinding)) out.push(`supportedInterfaces[${n}].protocolBinding must be a non-empty string`);
-    if (!isText(i?.protocolVersion)) out.push(`supportedInterfaces[${n}].protocolVersion must be a non-empty string`);
+    if (i === null || typeof i !== 'object' || Array.isArray(i)) { out.push(`supportedInterfaces[${n}] must be an object`); return; }
+    if (typeof i.url !== 'string' || httpsEndpoint(i.url) === null) out.push(`supportedInterfaces[${n}].url must be an https URL string`);
+    if (!supportedBindings.includes(i.protocolBinding)) out.push(`supportedInterfaces[${n}].protocolBinding must be one of ${supportedBindings.join(', ')}`);
+    if (!supportedProtocolVersions.includes(i.protocolVersion)) out.push(`supportedInterfaces[${n}].protocolVersion must be one of ${supportedProtocolVersions.join(', ')}`);
   });
   if (card.capabilities === null || typeof card.capabilities !== 'object' || Array.isArray(card.capabilities)) out.push('capabilities must be an object');
-  if (!isTextList(card.defaultInputModes, true)) out.push('defaultInputModes must be a non-empty list of media types');
-  if (!isTextList(card.defaultOutputModes, true)) out.push('defaultOutputModes must be a non-empty list of media types');
+  if (!isMediaTypeList(card.defaultInputModes)) out.push('defaultInputModes must be a non-empty list of media types (type/subtype)');
+  if (!isMediaTypeList(card.defaultOutputModes)) out.push('defaultOutputModes must be a non-empty list of media types (type/subtype)');
   if (!Array.isArray(card.skills)) out.push('skills must be an array');
   else card.skills.forEach((s: any, n: number) => {
     for (const field of ['id', 'name', 'description']) if (!isText(s?.[field])) out.push(`skills[${n}].${field} must be a non-empty string`);
-    if (!isTextList(s?.tags, false)) out.push(`skills[${n}].tags must be a list of strings`);
+    if (!isTextList(s?.tags)) out.push(`skills[${n}].tags must be a list of strings`);
   });
   return out;
 }
