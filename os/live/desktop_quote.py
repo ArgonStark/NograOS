@@ -98,14 +98,21 @@ def main():
 
     def add_document_tool(database):
         action = Gtk.Button(label="Count document bytes")
+        stop = Gtk.Button(label="Stop local tools")
+        stop.set_tooltip_text("Prevent new local tool runs for this mission. A running tool may finish.")
         status = Gtk.Label(xalign=0)
         status.set_line_wrap(True)
         column.pack_start(action, False, False, 0)
         column.pack_start(status, False, False, 0)
+        column.pack_start(stop, False, False, 0)
+        can_count = True
+        stop_requested = False
 
         def finish(message, retry):
+            nonlocal can_count
+            can_count = retry
             status.set_text(message)
-            action.set_sensitive(retry)
+            action.set_sensitive(can_count and not stop_requested)
             return False
 
         def run():
@@ -123,13 +130,46 @@ def main():
             GLib.idle_add(finish, message, event["status"] == "failed" and event["reason"] != "deadline_elapsed")
 
         def start(_button):
+            nonlocal can_count
+            can_count = False
             action.set_sensitive(False)
             status.set_text("Counting document bytes…")
             threading.Thread(target=run, daemon=True).start()
 
+        def finish_stop(saved):
+            nonlocal stop_requested
+            if saved:
+                stop.set_label("Local tools stopped for this mission.")
+            else:
+                stop_requested = False
+                stop.set_label("Retry stopping local tools")
+                stop.set_sensitive(True)
+                action.set_sensitive(can_count)
+            return False
+
+        def save_stop():
+            try:
+                with closing(local_tool.open_owner_database(database)) as db:
+                    local_tool.stop(db, order_id)
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+                GLib.idle_add(finish_stop, False)
+            else:
+                GLib.idle_add(finish_stop, True)
+
+        def request_stop(_button):
+            nonlocal stop_requested
+            stop_requested = True
+            action.set_sensitive(False)
+            stop.set_sensitive(False)
+            stop.set_label("Stopping local tools…")
+            # Closing the form after clicking Stop must allow the write to finish.
+            threading.Thread(target=save_stop).start()
+
         action.connect("clicked", start)
+        stop.connect("clicked", request_stop)
         action.show()
         status.show()
+        stop.show()
 
     def show_result(database, snapshot, error):
         nonlocal viewer, handoff_dir

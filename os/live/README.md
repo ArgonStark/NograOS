@@ -6,6 +6,8 @@ Open **NograOS New Mission Quote** from Activities to quote one document of your
 
 For an approved quote, select **Count document bytes** to run the local Linux tool on the saved document. Mission Control shows the Guard decision and the UTF-8 byte count under **Local tool activity** when you open or refresh the order. The order retains its quote and its original deadline.
 
+Select **Stop local tools** to prevent further tool runs for this mission. A tool already running can finish before the stop takes effect. Once the form confirms the stop, open or refresh the order in Mission Control to see when it took effect and inspect earlier results.
+
 ## Build on Debian 13 amd64
 
 Install live-build, debootstrap, cargo, build-essential, Node.js with npm, and qemu-system-x86 on the Debian build host. The build downloads Debian packages and the Rust crates pinned in Cargo.lock. Run from the repository root as a regular user with sudo access. Pass a new directory on a Linux filesystem with space for the chroot and image.
