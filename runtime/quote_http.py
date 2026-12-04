@@ -1,23 +1,45 @@
 #!/usr/bin/env python3
 """Accept authenticated quote requests on loopback and delegate admission to nogra-intake."""
 import argparse
+from contextlib import closing
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
 
+import context_channel
 
 MAX_BODY = 256 * 1024
 RECEIVE_SECONDS = 5
 DEFAULT_BINARY = Path(__file__).resolve().parents[1] / "target/debug/nogra-intake"
 
 
-def handler_for(database, binary, token):
+def request_quoted_check(database, raw, snapshot_bytes):
+    snapshot = json.loads(snapshot_bytes)
+    order_id = json.loads(raw)["order_id"]
+    if snapshot["order_id"] != order_id:
+        raise ValueError("order mismatch")
+    decision = (snapshot["status"], snapshot["guard"]["decision"])
+    if decision == ("rejected", "denied"):
+        return
+    if decision != ("quoted", "approved"):
+        raise ValueError("unknown admission decision")
+    with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.executescript(context_channel.SCHEMA)
+        context_channel.request_check(db, order_id)
+    if int(time.time()) >= snapshot["quote"]["deadline_unix_s"]:
+        raise ValueError("quote expired")
+
+
+def handler_for(database, binary, token, *, request_context_check=False):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
         raise ValueError("Set NOGRA_INTAKE_TOKEN to a dedicated random alphanumeric token of at least 32 characters.")
     authorization = ("Bearer " + token).encode("ascii")
@@ -100,6 +122,11 @@ def handler_for(database, binary, token):
                 return self.reply(409, b'{"error":"order_id_conflict"}')
             if proc.returncode != 0:
                 return self.reply(503, b'{"error":"intake_unavailable"}')
+            if request_context_check:
+                try:
+                    request_quoted_check(database, raw, proc.stdout)
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
+                    return self.reply(503, b'{"error":"context_check_unavailable"}')
             self.reply(200, proc.stdout)
 
     return Handler
@@ -110,10 +137,13 @@ if __name__ == "__main__":
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument("--intake-bin", type=Path, default=DEFAULT_BINARY)
+    parser.add_argument("--request-context-check", action="store_true",
+                        help="request a private worker context check for each approved quote")
     args = parser.parse_args()
     try:
         binary = args.intake_bin.resolve(strict=True)
-        handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""))
+        handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""),
+                              request_context_check=args.request_context_check)
         with HTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     except (OSError, ValueError) as error:

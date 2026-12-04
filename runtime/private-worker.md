@@ -24,7 +24,15 @@ The server stores the lease digest, credential digest, admitted request digest a
 
 ## Measure an order before payment
 
-After intake approves a quote, the operator can request a context check on the queue host:
+To request sizing automatically after Rust approves a quote, start the private quote service on the queue host with the same orders database and its dedicated intake token:
+
+    python3 runtime/quote_http.py orders.sqlite3 --request-context-check
+
+`POST /api/quotes` returns the original Rust snapshot as soon as the sizing request is stored or an existing check is reused. Repeating the quote preserves an active worker lease and reuses a fresh result. Invalid, conflicting and denied orders create no sizing work. Requesting a check creates no payment or delivery.
+
+If the queue write fails or the approved quote has expired, the service returns HTTP 503 with `{"error":"context_check_unavailable"}`. After a storage failure, repeat the same quote request before its original deadline. Rust replays the saved quote, and the queue keeps one check for that order. Replaying a quote cannot extend its deadline.
+
+The option is off by default. To request a context check manually after approval, run:
 
     python3 runtime/context_channel.py request orders.sqlite3 ORDER_ID
 
