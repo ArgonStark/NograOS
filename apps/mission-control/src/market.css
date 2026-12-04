@@ -18,3 +18,8 @@
 }
 .market-example { padding-top: 16px; border-top: 1px solid var(--line); }
 .top-actions { flex-wrap: wrap; }
+.identity-actions { margin-bottom: 16px; }
+.identity-block { margin: 16px 0; color: var(--muted); font-size: 0.9rem; }
+.identity-block code { overflow-wrap: anywhere; min-width: 0; }
+.identity-records > div { display: contents; }
+.identity-value { white-space: pre-wrap; overflow-wrap: anywhere; }

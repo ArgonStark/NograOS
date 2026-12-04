@@ -26,6 +26,12 @@ npm run build      # type-checks, then writes dist/
 
 Open **Market** in the header or visit `/?view=market`. The page reads `/contracts/services.json`, shows local requirements and public availability for each service, and links to the samples and contracts. Copy a command to run it from the repository root. The extraction example requires an admitted order and the matching local model alias. A launcher link with a valid `?order=` still opens Mission Control directly.
 
+## Public agent identity
+
+From Market, open **Agent identity** or visit `/?view=identity`. This page reads the registration, owner and expiry of `nograos.eth` from the Ethereum mainnet ETHRegistry. It checks the ENSIP-26 context and A2A, MCP and web endpoint records through the Universal Resolver. Each read checks chain ID 1 and verifies the block hash again after all contract calls. **Refresh** starts a new read. RPC failures show an unavailable or unknown state. A previous successful read keeps its original block and timestamp.
+
+The static site calls the public Ethereum RPC at `https://ethereum.publicnode.com` directly from the browser. The identity view needs no server credential or wallet. Published values appear as plain text with a 512 UTF-16 code unit limit. The browser only contacts the configured RPC to read the records. [ENS mainnet deployments](https://docs.ens.domains/learn/deployments/) · [Agent text records](https://docs.ens.domains/ensip/26/)
+
 ## What it reads
 
 The input is the JSON that `nogra-intake` prints (see
