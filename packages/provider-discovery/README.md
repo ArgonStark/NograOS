@@ -1,4 +1,4 @@
-# NograOS provider discovery
+﻿# NograOS provider discovery
 
 Read-only discovery of a NograOS provider. This first slice reads the provider's ENS name; HOL, A2A and MCP discovery follow in separate changes. Nothing here writes to a network, signs or needs a key.
 
@@ -59,3 +59,4 @@ Exit 0 `complete`, 3 `incomplete`, 1 `conflict` or a replay that differs, 4 `unk
 
 Agent Card validation: the card must follow A2A v1.0 structure (name, description, version, https supportedInterfaces with protocolBinding and protocolVersion, capabilities, default modes, skills with id, name, description and tags) before the A2A link can be complete. An empty JSON or broken card is invalid with alidation_errors, the proof is incomplete and the command exits 3. The reference card is in samples/nograos-agent-card.json.
 Replay: a match needs both proofs to have a canonical block after all reads. If the canonical hash changed, building ends as unknown (exit 4) and a replay of the same data is unknown too (exit 4); a saved proof that was never canonical reports saved.proof_not_canonical (exit 1).
+ENSIP-25: --registry 0x.. --agent-id ID requires one attestation. The registry must be a structurally valid ERC-7930 interoperable address (version 0x0001, exact lengths, EVM address 20 bytes); a short value such as 0x12 is reported as inconsistent and the command exits 1.

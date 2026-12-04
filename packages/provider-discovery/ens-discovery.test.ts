@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { httpsEndpoint, readEnsDiscovery, registrationKey, type EnsReader } from './ens-discovery.ts';
+import { httpsEndpoint, isInteroperableAddress, readEnsDiscovery, registrationKey, type EnsReader } from './ens-discovery.ts';
 
 const deployment = {chain: 'mainnet', chain_id: 1, resolver: '0xeeeeeeee14d718c2b47d9923deab1335e144eeee', source: 'test fixture'};
 const t0 = Date.parse('2026-12-04T19:00:00Z');
@@ -126,7 +126,7 @@ test('a transient failure recovers on the next attempt', async () => {
 test('ENSIP-25 registration keys are built only from a valid registry and agent id', async () => {
   const registry = '0x00010000010114d8da6bf26964af9d7eed9e03e53415d37aa96045';
   assert.equal(registrationKey(registry, '42'), `agent-registration[${registry}][42]`);
-  for (const [r, id] of [['not-hex', '1'], ['0x', '1'], [registry, ''], [registry, 'a[b'], [registry, 'a]'], [registry, 'x'.repeat(129)]]) {
+  for (const [r, id] of [['not-hex', '1'], ['0x', '1'], ['0x12', '1'], ['0x0001', '1'], [registry, ''], [registry, 'a[b'], [registry, 'a]'], [registry, 'x'.repeat(129)]]) {
     assert.equal(registrationKey(r, id), null, `${r} ${id}`);
   }
   const key = `agent-registration[${registry}][42]`;
@@ -135,6 +135,40 @@ test('ENSIP-25 registration keys are built only from a valid registry and agent 
   assert.equal(report.registrations[0].key, key);
   assert.equal(report.registrations[1].state, 'inconsistent');
   assert.equal(report.summary, 'inconsistent');
+});
+
+test('ERC-7930 structure: the valid vector passes; short, wrong-version, truncated, trailing and wrong-length values fail', () => {
+  const valid = '0x00010000010114d8da6bf26964af9d7eed9e03e53415d37aa96045';
+  assert.equal(isInteroperableAddress(valid), true);
+  const bad: Record<string, string> = {
+    short: '0x12', header_only: '0x000100000101', wrong_version: valid.replace('0x0001', '0x0002'),
+    truncated: valid.slice(0, -2), trailing: valid + '00', odd_length: valid + '0',
+    evm_address_19_bytes: '0x00010000010113' + 'ab'.repeat(19), empty: '0x00010000' + '0000',
+    leading_zero_chain: '0x0001000002' + '0001' + '14' + 'ab'.repeat(20),
+  };
+  for (const [name, value] of Object.entries(bad)) assert.equal(isInteroperableAddress(value), false, name);
+});
+
+test('the real command: a short 0x12 registry is invalid and exits non-zero; the valid vector exits 0', () => {
+  const script = fileURLToPath(new URL('./ens-report.ts', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'ens-reg-'));
+  const registry = '0x00010000010114d8da6bf26964af9d7eed9e03e53415d37aa96045';
+  const file = join(dir, 'records.json');
+  writeFileSync(file, JSON.stringify({chainId: 1, address: account, text: {
+    'agent-endpoint[web]': 'https://nograos.com/', [`agent-registration[${registry}][42]`]: '1', 'agent-registration[0x12][42]': '1'}}));
+  const go = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [script, 'nograos.eth', '--records-file', file, ...args], {encoding: 'utf8'});
+    return {status: result.status, report: result.stdout ? JSON.parse(result.stdout) : null};
+  };
+  const short = go('--registry', '0x12', '--agent-id', '42');
+  assert.equal(short.status, 1);
+  assert.equal(short.report.summary, 'inconsistent');
+  assert.equal(short.report.registrations[0].state, 'inconsistent');
+  assert.match(short.report.registrations[0].reason, /invalid registry/);
+  const ok = go('--registry', registry, '--agent-id', '42');
+  assert.equal(ok.status, 0);
+  assert.equal(ok.report.registrations[0].state, 'present');
+  assert.equal(go('--registry', registry).status, 2);
 });
 
 test('names, attempts and timeouts are validated before any lookup', async () => {
