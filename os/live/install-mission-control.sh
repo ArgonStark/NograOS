@@ -15,7 +15,7 @@ web=$root/usr/share/nogra/mission-control
 units=$root/etc/systemd/system
 apps=$root/usr/share/applications
 mkdir -p "$lib" "$web" "$units/multi-user.target.wants" "$apps"
-cp -R "$dist/." "$web/"
+python3 "$src/os/live/stage-web-dist.py" "$src" "$dist" "$web"
 install -m 755 "$src/runtime/local_tool.py" "$lib/local_tool.py"
 install -m 644 "$src/runtime/public-contract-files.json" "$lib/public-contract-files.json"
 install -m 644 "$src/runtime/serve.py" "$lib/serve.py"

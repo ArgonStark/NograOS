@@ -14,7 +14,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     echo "Usage: os/live/build.sh NEW_BUILD_DIRECTORY [MISSION_CONTROL_DIST]" >&2
     exit 2
 fi
-for tool in cargo cc lb sudo sha256sum; do
+for tool in cargo cc lb sudo sha256sum python3; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
 src=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)

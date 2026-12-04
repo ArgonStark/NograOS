@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import sys
 import time
+import unicodedata
 
 from capacity import host_memory
 
@@ -64,7 +65,8 @@ def plan(request, model, port):
                          {"Content-Type": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
-                raise PlanError("Local planner returned HTTP %d." % response.status)
+                raise PlanError(f"Local planner returned HTTP {response.status}. Check model alias "
+                                    f"{json.dumps(model, ensure_ascii=False)} on 127.0.0.1:{port}, then retry.")
             raw = response.read(65537)
         if len(raw) > 65536:
             raise PlanError("Planner response exceeded the size limit.")
@@ -75,7 +77,9 @@ def plan(request, model, port):
     except PlanError:
         raise
     except (OSError, http.client.HTTPException) as exc:
-        raise PlanError(f"Local planner unavailable at 127.0.0.1:{port}.") from exc
+        raise PlanError(f"Local planner unavailable at 127.0.0.1:{port}. "
+                        f"Start your local llama.cpp server on this port with model alias "
+                        f"{json.dumps(model, ensure_ascii=False)}, then retry the request.") from exc
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise PlanError("Planner returned an invalid response.") from exc
     if not isinstance(proposal, dict) or set(proposal) != {"tasks"}:
@@ -103,23 +107,27 @@ def measure(tool):
         return None
 
 
-def open_history():
+def open_history(*, read_only=False):
     base = Path(os.environ.get("XDG_STATE_HOME", ""))
     if not base.is_absolute():
         base = Path.home() / ".local/state"
     directory = base / "nograos/agent-terminal"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not read_only:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     entry = directory.lstat()
     if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid() or entry.st_mode & 0o077:
         raise ValueError("Agent history directory must be private to your account.")
     path = directory / "missions.sqlite3"
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    access = os.O_RDONLY if read_only else os.O_CREAT | os.O_RDWR
+    fd = os.open(path, access | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         entry = os.fstat(fd)
         if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid() or entry.st_mode & 0o077:
             raise ValueError("Agent history file must be private to your account.")
     finally:
         os.close(fd)
+    if read_only:
+        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
     db = sqlite3.connect(path, timeout=5)
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(SCHEMA)
@@ -188,38 +196,100 @@ def history(db):
         show(db, mission_id)
 
 
+def search_text(text):
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def recall(query):
+    query = query.strip()
+    if not query or len(query.encode()) > 2048:
+        raise ValueError("Enter recall search text of 1 to 2048 UTF-8 bytes.")
+    try:
+        db = open_history(read_only=True)
+    except FileNotFoundError:
+        print("No missions recorded.")
+        return
+    with closing(db):
+        db.create_function("search_text", 1, search_text, deterministic=True)
+        db.execute("BEGIN")
+        matches = db.execute("""
+            SELECT m.id FROM missions m
+            WHERE instr(search_text(m.request), :query) > 0
+               OR instr(search_text(m.status), :query) > 0
+               OR instr(search_text(m.detail), :query) > 0
+               OR EXISTS (SELECT 1 FROM subtasks s WHERE s.mission_id = m.id
+                          AND instr(search_text(s.tool), :query) > 0)
+            ORDER BY m.id DESC LIMIT 20
+        """, {"query": search_text(query)}).fetchall()
+        if not matches:
+            if db.execute("SELECT 1 FROM missions LIMIT 1").fetchone():
+                print("No matching missions.")
+            else:
+                print("No missions recorded.")
+        for mission_id, in matches:
+            show(db, mission_id)
+
+
+def command(action, text, model, port):
+    if action == "recall":
+        recall(text)
+    elif action == "run":
+        if port is None:
+            try:
+                port = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
+            except ValueError:
+                raise ValueError("NOGRA_AGENT_MODEL_PORT must be between 1 and 65535.") from None
+            if not 1 <= port <= 65535:
+                raise ValueError("NOGRA_AGENT_MODEL_PORT must be between 1 and 65535.")
+        with closing(open_history()) as db:
+            return run(db, text, model, port)
+    else:
+        with closing(open_history()) as db:
+            history(db)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default="nogra-local", help="alias on the local llama.cpp server")
-    parser.add_argument("--model-port", type=int, default=8080)
+    parser.add_argument("--model", default=os.environ.get("NOGRA_AGENT_MODEL", "nogra-local"),
+                        help="local llama.cpp alias (default: NOGRA_AGENT_MODEL or nogra-local)")
+    parser.add_argument("--model-port", type=int,
+                        help="loopback llama.cpp port (default: NOGRA_AGENT_MODEL_PORT or 8080)")
     actions = parser.add_subparsers(dest="action")
     actions.add_parser("run").add_argument("request")
     actions.add_parser("history", help="show the 20 most recent missions")
+    actions.add_parser("recall", help="find up to 20 matching saved missions, newest first").add_argument(
+        "query", nargs="+", help="literal text to find")
     args = parser.parse_args()
-    if not 1 <= args.model_port <= 65535:
+    if args.model_port is not None and not 1 <= args.model_port <= 65535:
         parser.error("model port must be between 1 and 65535")
     os.umask(0o077)
-    with closing(open_history()) as db:
-        if args.action == "history":
-            history(db)
-        elif args.action == "run":
-            return run(db, args.request, args.model, args.model_port)
+    if args.action:
+        text = " ".join(args.query) if args.action == "recall" else getattr(args, "request", "")
+        return command(args.action, text, args.model, args.model_port)
+
+    print("NograOS Agent Terminal\nAsk about this computer's RAM or root disk space. "
+          "/history lists missions. /recall QUERY searches them. /quit exits.")
+    while True:
+        try:
+            request = input("nogra> ").strip()
+        except EOFError:
+            break
+        if request == "/quit":
+            break
+        if not request:
+            continue
+        parts = request.split(maxsplit=1)
+        if parts[0] == "/recall":
+            action, text = "recall", parts[1] if len(parts) == 2 else ""
+        elif request == "/history":
+            action, text = "history", ""
         else:
-            print("NograOS Agent Terminal\nAsk about this computer's RAM or root disk space. /history lists missions. /quit exits.")
-            while True:
-                try:
-                    request = input("nogra> ").strip()
-                except EOFError:
-                    break
-                if request == "/quit":
-                    break
-                if request == "/history":
-                    history(db)
-                elif request:
-                    try:
-                        run(db, request, args.model, args.model_port)
-                    except ValueError as exc:
-                        print(exc, file=sys.stderr)
+            action, text = "run", request
+        try:
+            command(action, text, args.model, args.model_port)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
     return 0
 
 

@@ -58,3 +58,16 @@ Build the validator with `cargo build --locked --release -p nogra-intake`. The c
 Exit 0 means every document fits. Exit 1 reports an over-budget document. Exit 2 means the measurement is unknown. The output includes document positions and token counts, the SHA-256 of the UTF-8 bytes of the stored Rust request, a digest of the server profile and prompt configuration, and a digest binding both to the rendered prompts and measurements. Saved, approved orders can be rechecked after their admission deadline. The report measures the saved request independently of current eligibility. Offering capacity and accepting a payment are separate operations.
 
 The check requires the configured model alias, one idle 4096-token slot, llama.cpp build b12969-74e7f4465, the measured Qwen chat template and reasoning format `none`. It reads model metadata before and after the batch. The operator supplies verified model weights when starting the server. The profile digest identifies the configuration observed over the local API. The check has a 30-second overall deadline and sends requests only to the loopback model server's metadata, template and tokenizer endpoints.
+
+## Recall a personal terminal mission
+
+Search the signed-in user's saved Agent Terminal missions from the command line or the interactive prompt.
+
+```sh
+nogra-agent recall "فضای خالی"
+nogra-agent recall disk
+```
+
+At the `nogra>` prompt, enter `/recall فضای خالی`. Recall looks for a literal substring in the original request, status, detail or tool name. It supports Persian and other Unicode text, canonical Unicode equivalents and case-insensitive matches. Punctuation such as `%` and `_` is literal. Up to 20 matches appear in descending saved mission ID with their stored readings. For example, searching `disk` can find a Persian request that used the disk tool.
+
+Recall opens the account's existing `$XDG_STATE_HOME/nograos/agent-terminal/missions.sqlite3` read-only. The default state directory is `~/.local/state`. It searches locally without starting a planner, collecting new measurements or creating a history file. An empty history and a search with no matches have separate messages.

@@ -2,6 +2,7 @@
 """Stage Mission Control, submit the boot sample, and open the installed runtime."""
 import argparse
 import configparser
+import filecmp
 import json
 import os
 from pathlib import Path
@@ -14,18 +15,28 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+from agent_install_preflight import check_agent, check_private_inputs
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("intake", type=Path, help="built nogra-intake executable")
     parser.add_argument("dist", type=Path, help="built Mission Control web directory")
     parser.add_argument("--chromium", type=Path, help="also render the launch URL in a headless browser")
+    parser.add_argument("--check-local-agent-model", action="store_true",
+                        help="also ask the configured loopback model for a root disk plan")
     args = parser.parse_args()
     src = Path(__file__).resolve().parents[2]
 
     with tempfile.TemporaryDirectory() as work:
         root = Path(work).resolve()
         subprocess.run([src / "os/live/install-mission-control.sh", src, root, args.dist], check=True)
+        web = root / "usr/share/nogra/mission-control"
+        built = {p.relative_to(args.dist) for p in args.dist.rglob("*") if p.is_file()}
+        installed = {p.relative_to(web) for p in web.rglob("*") if p.is_file()}
+        assert installed == built and all(filecmp.cmp(web / p, args.dist / p, shallow=False) for p in built)
+        check_agent(root, check_local_model=args.check_local_agent_model)
+        check_private_inputs(src)
         launcher = configparser.ConfigParser(interpolation=None)
         launcher.read(root / "usr/share/applications/nogra-mission-control.desktop")
         command, launch_url = shlex.split(launcher["Desktop Entry"]["Exec"])
