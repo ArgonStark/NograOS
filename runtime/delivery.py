@@ -120,9 +120,27 @@ def validate_stored_request(raw, intake_bin):
         raise OSError("intake validator failed")
 
 
+@contextmanager
+def enqueue_transaction(db):
+    if not db.in_transaction:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            yield
+        return
+    # Worker claims already hold BEGIN IMMEDIATE. Roll back this order alone if
+    # its receipt conflicts, so unrelated queued work can still receive a lease.
+    db.execute("SAVEPOINT enqueue_order")
+    try:
+        yield
+    except BaseException:
+        db.execute("ROLLBACK TO enqueue_order")
+        raise
+    finally:
+        db.execute("RELEASE enqueue_order")
+
+
 def enqueue(db, order_id, recipient=None, *, intake_bin=None):
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    with enqueue_transaction(db):
         # Legacy ledgers have no checkout binding. For a bound order, verify the exact
         # bytes before honoring an old queue entry or consuming the reservation.
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name='checkout_bindings' AND type='table'").fetchone():

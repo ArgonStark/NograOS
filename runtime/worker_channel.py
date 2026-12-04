@@ -17,7 +17,7 @@ import threading
 import time
 
 import context_channel
-from delivery import SCHEMA, WorkerBusy, infer, verify_row, worker_slot
+from delivery import DEFAULT_INTAKE_BIN, SCHEMA, WorkerBusy, enqueue, infer, validate_recipient, verify_row, worker_slot
 
 MAX_BODY = 128 * 1024
 REQUEST_TIMEOUT = 10
@@ -36,7 +36,39 @@ def connect(path):
     return db
 
 
-def claim(path, db, owner, renewable=False):
+def handoff_reservation(db, recipient, intake_bin, now):
+    """Within the claim transaction, return the order to skip if its handoff fails."""
+    slot = db.execute("""
+        SELECT reserved_order, reserved_until_s FROM worker_capacity
+        WHERE slot=1 AND reserved_order IS NOT NULL AND typeof(reserved_until_s)='integer'
+          AND reserved_until_s>?
+    """, (now,)).fetchone()
+    if not slot:
+        return None
+    order_id, expires = slot
+    # A worker may start before checkout creates its own ledger. Only look up
+    # the current slot and its primary-key rows, including on idle polls.
+    tables = db.execute("""SELECT count(*) FROM sqlite_schema WHERE type='table'
+                           AND name IN ('payment_orders','payment_attempts','checkout_bindings')""").fetchone()[0]
+    if tables != 3:
+        return order_id
+    bound = db.execute("""
+        SELECT 1 FROM checkout_bindings b JOIN payment_attempts p USING(order_id)
+        JOIN admissions a USING(order_id)
+        WHERE b.order_id=? AND p.status='settled' AND
+              CASE WHEN json_valid(a.snapshot_json)
+                   THEN json_extract(a.snapshot_json,'$.quote.deadline_unix_s') END=?
+    """, (order_id, expires)).fetchone()
+    if not bound:
+        return order_id
+    try:
+        enqueue(db, order_id, recipient, intake_bin=intake_bin)
+    except (ValueError, KeyError, TypeError, IndexError, RecursionError, sqlite3.IntegrityError):
+        return order_id
+    return None
+
+
+def claim(path, db, owner, renewable=False, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN):
     # The file lock prevents a local dispatcher and a remote claim selecting work together.
     with worker_slot(path), db:
         db.execute("BEGIN IMMEDIATE")
@@ -44,12 +76,18 @@ def claim(path, db, owner, renewable=False):
         db.execute("DELETE FROM worker_leases WHERE completed=0 AND expires_s<=?", (now,))
         if db.execute("SELECT 1 FROM worker_leases WHERE completed=0").fetchone():
             return None
+        blocked_order = None
+        if settled_recipient:
+            blocked_order = handoff_reservation(db, settled_recipient, intake_bin, now)
+            now = int(time.time())  # Validation can cross a delivery deadline.
         jobs = db.execute("""
             SELECT d.order_id, a.request_json, a.snapshot_json FROM deliveries d JOIN admissions a USING(order_id)
             WHERE d.state IN ('queued','running')
             ORDER BY COALESCE(d.last_attempt_ns, d.queued_s * 1000000000), d.rowid
         """)
         for order_id, raw, snapshot_json in jobs:
+            if order_id == blocked_order:
+                continue
             order, snapshot = json.loads(raw), json.loads(snapshot_json)
             if (order["version"] != 1 or order["order_id"] != order_id or snapshot["order_id"] != order_id
                     or snapshot["status"] != "quoted" or snapshot["guard"]["decision"] != "approved"):
@@ -132,7 +170,11 @@ def complete(db, owner, body):
         return True
 
 
-def handler_for(path, credential):
+def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN):
+    if settled_recipient is not None:
+        validate_recipient(settled_recipient)
+        if not intake_bin.is_file() or not os.access(intake_bin, os.X_OK):
+            raise ValueError("settled-order handoff requires an executable intake validator")
     owner = digest(credential)
 
     class Handler(BaseHTTPRequestHandler):
@@ -210,7 +252,8 @@ def handler_for(path, credential):
                     if self.path == "/worker/claim":
                         if body and (set(body) != {"renewable"} or body["renewable"] is not True):
                             raise ValueError("invalid claim")
-                        result = claim(path, db, owner, renewable=bool(body))
+                        result = claim(path, db, owner, renewable=bool(body),
+                                       settled_recipient=settled_recipient, intake_bin=intake_bin)
                         return self.reply(200, result) if result else self.reply(204)
                     if self.path == "/worker/renew":
                         renewed = renew(db, owner, body)
@@ -380,7 +423,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8766)
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("serve").add_argument("database", type=Path)
+    serve = sub.add_parser("serve")
+    serve.add_argument("database", type=Path)
+    serve.add_argument("--settled-recipient", help="hand off the current settled reservation for this merchant on claim")
+    serve.add_argument("--intake-bin", type=Path, default=DEFAULT_INTAKE_BIN,
+                       help="trusted order validator for settled reservation handoff")
     work = sub.add_parser("work-once")
     loop = sub.add_parser("work-loop", help="poll a private queue while the local model is ready")
     check = sub.add_parser("check-once", help="measure one requested order on the local model")
@@ -399,7 +446,9 @@ def main():
     if args.action == "serve":
         with closing(connect(args.database)) as db:
             db.executescript(SCHEMA + context_channel.SCHEMA)
-        with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.database, credential)) as server:
+        handler = handler_for(args.database, credential, settled_recipient=args.settled_recipient,
+                              intake_bin=args.intake_bin.resolve())
+        with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     elif args.action == "work-loop":
         stop_requested = False
