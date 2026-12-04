@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 
+import context_channel
 from delivery import SCHEMA, WorkerBusy, infer, verify_row, worker_slot
 
 MAX_BODY = 128 * 1024
@@ -175,7 +176,8 @@ def handler_for(path, credential):
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), ("Bearer " + credential).encode()):
                 return self.reply(401)
-            if self.path not in ("/worker/claim", "/worker/renew", "/worker/complete"):
+            if self.path not in ("/worker/claim", "/worker/renew", "/worker/complete",
+                                 "/worker/context/claim", "/worker/context/complete", "/worker/context/release"):
                 return self.reply(404)
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
@@ -196,6 +198,15 @@ def handler_for(path, credential):
                 if not isinstance(body, dict):
                     raise ValueError("invalid body")
                 with closing(connect(path)) as db:
+                    if self.path == "/worker/context/claim":
+                        if body:
+                            raise ValueError("invalid context claim")
+                        job = context_channel.claim(db, owner)
+                        return self.reply(200, job) if job else self.reply(204)
+                    if self.path == "/worker/context/complete":
+                        return self.reply(200 if context_channel.complete(db, owner, body) else 409)
+                    if self.path == "/worker/context/release":
+                        return self.reply(200 if context_channel.release(db, owner, body) else 409)
                     if self.path == "/worker/claim":
                         if body and (set(body) != {"renewable"} or body["renewable"] is not True):
                             raise ValueError("invalid claim")
@@ -220,10 +231,13 @@ def post(port, endpoint, credential, payload):
         conn.request("POST", "/worker/" + endpoint, json.dumps(payload).encode(),
                      {"Authorization": "Bearer " + credential, "Content-Type": "application/json"})
         response = conn.getresponse()
-        data = response.read(MAX_BODY + 1)
+        # A context claim contains the full stored JSON encoded inside its JSON
+        # envelope. A canonical request can exceed the single-document limit.
+        limit = 2 * 1024 * 1024 if endpoint == "context/claim" else MAX_BODY
+        data = response.read(limit + 1)
         if response.status in (401, 403):
             raise PermissionError("worker credential rejected")
-        if response.status not in (200, 204) or len(data) > MAX_BODY:
+        if response.status not in (200, 204) or len(data) > limit:
             raise ValueError(f"worker channel returned HTTP {response.status}")
         return json.loads(data) if data else None
 
@@ -314,12 +328,33 @@ def work_once(port, credential, model, model_port, *, require_ready_slot=False, 
     return "checkpointed"
 
 
-def work_loop(port, credential, model, model_port, stopping):
+def check_once(port, credential, model, model_port, intake_bin):
+    from context_fit import check_request_bounded
+
+    job = post(port, "context/claim", credential, {})
+    if job is None:
+        return "idle"
+    if (not isinstance(job, dict) or type(job.get("expires_unix_s")) is not int
+            or time.time() >= job["expires_unix_s"]):
+        raise ValueError("invalid or expired context lease")
+    report = check_request_bounded(job["request_json"].encode("utf-8"), job["order_id"], model, model_port, intake_bin)
+    if report["decision"] == "unknown":
+        post(port, "context/release", credential, {"lease": job["lease"]})
+        return "context_unavailable"
+    if time.time() >= job["expires_unix_s"]:
+        raise ValueError("context lease elapsed")
+    post(port, "context/complete", credential, {"lease": job["lease"], "report": report})
+    return report["decision"]
+
+
+def work_loop(port, credential, model, model_port, stopping, *, context_intake_bin=None):
     previous = None
     retry_seconds = 1
     while not stopping():
         try:
             outcome = work_once(port, credential, model, model_port, require_ready_slot=True, stopping=stopping)
+            if outcome == "idle" and context_intake_bin is not None and not stopping():
+                outcome = check_once(port, credential, model, model_port, context_intake_bin)
         except PermissionError:
             raise
         except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, http.client.HTTPException):
@@ -328,7 +363,7 @@ def work_loop(port, credential, model, model_port, stopping):
         if outcome != previous:
             print(outcome, flush=True)
             previous = outcome
-        if outcome == "checkpointed":
+        if outcome in ("checkpointed", "fits", "too_large"):
             retry_seconds = 1
             continue
         if outcome in ("idle", "model_busy"):
@@ -348,9 +383,13 @@ def main():
     sub.add_parser("serve").add_argument("database", type=Path)
     work = sub.add_parser("work-once")
     loop = sub.add_parser("work-loop", help="poll a private queue while the local model is ready")
-    for action in (work, loop):
+    check = sub.add_parser("check-once", help="measure one requested order on the local model")
+    for action in (work, loop, check):
         action.add_argument("--model", required=True)
         action.add_argument("--model-port", type=int, default=8080)
+    check.add_argument("--intake-bin", type=Path, required=True)
+    loop.add_argument("--context-intake-bin", type=Path,
+                      help="also measure requested orders while the delivery queue is idle")
     work.add_argument("--require-ready-slot", action="store_true",
                       help="before claiming, check the warm one-slot, 4096-token llama.cpp profile")
     args = parser.parse_args()
@@ -359,7 +398,7 @@ def main():
         raise ValueError("set NOGRA_WORKER_TOKEN to a random alphanumeric secret (32+ characters)")
     if args.action == "serve":
         with closing(connect(args.database)) as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + context_channel.SCHEMA)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.database, credential)) as server:
             server.serve_forever()
     elif args.action == "work-loop":
@@ -371,7 +410,13 @@ def main():
 
         signal.signal(signal.SIGTERM, finish_poll)
         signal.signal(signal.SIGINT, finish_poll)
-        work_loop(args.port, credential, args.model, args.model_port, lambda: stop_requested)
+        work_loop(args.port, credential, args.model, args.model_port, lambda: stop_requested,
+                  context_intake_bin=args.context_intake_bin.resolve(strict=True) if args.context_intake_bin else None)
+    elif args.action == "check-once":
+        outcome = check_once(args.port, credential, args.model, args.model_port, args.intake_bin.resolve(strict=True))
+        print(outcome)
+        if outcome == "context_unavailable":
+            sys.exit(1)
     else:
         outcome = work_once(args.port, credential, args.model, args.model_port,
                             require_ready_slot=args.require_ready_slot)

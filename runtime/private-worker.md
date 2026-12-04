@@ -21,3 +21,23 @@ An empty claim body (`{}`) still grants a fixed, nonrenewable lease with the ear
 A completion carries the lease, the extraction object with answer and evidence, and integer inference time in milliseconds. An identical result returns 200 on replay by the same enrolled worker. A stale lease, changed job or conflicting replay returns 409. Invalid evidence returns 400. Requests have a ten-second total connection deadline and a 128 KiB body limit.
 
 The server stores the lease digest, credential digest, admitted request digest and document position in the queue database. It validates evidence against the stored document and commits each row and its lease outcome together. The final row and delivered result share that commit. After a lost claim response the worker can poll again after expiry. After losing a completion response, a new poll resumes at the first uncommitted document after any outstanding lease expires. Credential rotation invalidates previous leases for the replacement credential. Local and remote dispatch share the database's single execution slot. This channel runs independently of worker capacity offers and payment settlement.
+
+## Measure an order before payment
+
+After intake approves a quote, the operator can request a context check on the queue host:
+
+    python3 runtime/context_channel.py request orders.sqlite3 ORDER_ID
+
+The enrolled worker uses its existing tunnel and credential to measure the next requested order:
+
+    python3 runtime/worker_channel.py check-once --model nogra-local --intake-bin ./target/release/nogra-intake
+
+For continuous operation, add `--context-intake-bin ./target/release/nogra-intake` to `work-loop`. The worker gives queued deliveries priority and checks for sizing requests when its inference slot and the delivery queue are idle.
+
+Read the result on the queue host:
+
+    python3 runtime/context_channel.py status orders.sqlite3 ORDER_ID
+
+`pending` and `checking` indicate work in progress. A completed check returns `fits` or `too_large`, the prompt token count for each document, the request and model-profile digests, and an expiration time. The queue checks the original quote and request again when accepting and reading the result. Reports expire at the earliest of 20 seconds after completion, the end of the 40-second worker lease, or the quote deadline. To refresh an expired report while the quote remains valid, request another check. A worker that cannot measure the request releases its lease for retry. If the worker disconnects, another worker can reclaim unfinished work after lease expiry.
+
+This channel measures prompt size. A purchase implementation must match the expected profile, obtain a capacity reservation, and verify both at the point it accepts a first payment attempt. The context check itself never creates a delivery or payment.
