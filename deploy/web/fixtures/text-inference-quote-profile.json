@@ -1,0 +1,5 @@
+{
+  "order_version": 2,
+  "sample_order": "examples/text-inference-quote.json",
+  "instructions": "order-v1.md#text-inference-quotes"
+}
