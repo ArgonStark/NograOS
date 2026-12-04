@@ -35,8 +35,18 @@ def main():
         intake = subprocess.check_output([args.intake.resolve(), db, src / "contracts/examples/order.json"])
         expected = json.loads(intake)
         assert expected["order_id"] == "sample-001" and expected["status"] == "quoted"
-        before = db.read_bytes()
         lib = root / "usr/local/lib/nogra"
+
+        event = json.loads(subprocess.check_output([
+            sys.executable, lib / "local_tool.py", db, "sample-001", "notice", "count-document-bytes",
+        ]))
+        assert event["status"] == "completed" and event["byte_count"] == 39
+        denied = subprocess.run([
+            sys.executable, lib / "local_tool.py", db, "sample-001", "notice", "read-file",
+        ], capture_output=True, check=False)
+        rejection = json.loads(denied.stdout)
+        assert denied.returncode == 1 and rejection["reason"] == "tool_not_allowed"
+        before = db.read_bytes()
 
         with subprocess.Popen([
             sys.executable, lib / "serve.py", db, "--web-root", root / "usr/share/nogra/mission-control",
@@ -48,7 +58,12 @@ def main():
                 origin = line.split()[-1]
                 runpy.run_path(str(lib / "mission-control-ready.py"))["check"](origin)
                 with urlopen(origin + "/api/orders/sample-001/snapshot", timeout=5) as reply:
-                    assert json.load(reply) == expected
+                    actual = json.load(reply)
+                    history = actual.pop("local_tool_events")
+                    assert actual == expected
+                    assert history == [{k: record[k] for k in (
+                        "event_id", "at_unix_s", "document_id", "tool", "status", "reason", "byte_count"
+                    )} for record in (rejection, event)]
                 if args.chromium:
                     rendered = subprocess.check_output([
                         args.chromium, "--headless", "--no-first-run", "--disable-background-networking",
@@ -56,6 +71,8 @@ def main():
                         launch_url.replace("http://127.0.0.1:8765", origin),
                     ], timeout=45, text=True)
                     assert "Runtime: sample-001" in rendered and "mission-sample-001" in rendered
+                    for evidence in ("count-document-bytes", "39 bytes", "read-file", "denied"):
+                        assert evidence in rendered, evidence
             finally:
                 server.terminate()
         assert db.read_bytes() == before
