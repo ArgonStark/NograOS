@@ -160,6 +160,7 @@ export function createPaymentEndpoint(
       throw error;
     }
   };
+  const windowIsCurrent = () => !checkout() || !!db.prepare('SELECT 1 ' + currentCheckoutWindow(db)).get(quote.orderId);
   const authorized = (acquire: boolean) => !checkout() || reserveCheckout(db, quote, expectedProfileSha256, acquire);
   const unavailable = () => Response.json({ error: 'checkout_unavailable' }, {status: 409});
   const find = db.prepare('SELECT * FROM payment_attempts WHERE order_id = ?');
@@ -174,7 +175,7 @@ export function createPaymentEndpoint(
     const required = () => transaction(() => {
       if ((checkout() && find.get(quote.orderId)) || !authorized(signature === null)) return unavailable();
       bindQuote();
-      if (checkout() && !db.prepare('SELECT 1 ' + currentCheckoutWindow).get(quote.orderId)) return unavailable();
+      if (!windowIsCurrent()) return unavailable();
       return Response.json(challenge, { status: 402, headers: { 'PAYMENT-REQUIRED': encode(challenge) } });
     }, response => response.status === 402);
     if (!signature) return required();
@@ -188,7 +189,7 @@ export function createPaymentEndpoint(
       if (!matchesStoredQuote()) return unavailable();
       return attemptResponse(quote.orderId, requirements, attempt);
     };
-    const ready = transaction(() => (find.get(quote.orderId) as Attempt | undefined) ?? authorized(false));
+    const ready = transaction(() => (find.get(quote.orderId) as Attempt | undefined) ?? (authorized(false) && windowIsCurrent()));
     if (typeof ready === 'object') return respond(ready);
     if (!ready) return unavailable();
 
@@ -215,7 +216,7 @@ export function createPaymentEndpoint(
       bindQuote();
       if (checkout()) {
         const insert = db.prepare(`INSERT OR IGNORE INTO payment_attempts
-          (order_id,fingerprint,transaction_id,status) SELECT ?,?,?, 'pending_reconciliation' ` + currentCheckoutWindow);
+          (order_id,fingerprint,transaction_id,status) SELECT ?,?,?, 'pending_reconciliation' ` + currentCheckoutWindow(db));
         return insert.run(quote.orderId, fingerprint, transactionId, quote.orderId).changes === 1;
       }
       return claim.run(quote.orderId, fingerprint, transactionId).changes === 1;

@@ -12,7 +12,8 @@ import time
 import unittest
 
 import context_channel
-from delivery import PaymentConflict, enqueue
+from worker_channel import handler_for, publish_capacity
+from delivery import SCHEMA, PaymentConflict, enqueue
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUEST = """
@@ -42,6 +43,7 @@ const facilitator = {
     writer.exec('PRAGMA busy_timeout=1000');
     // A second writer can enter immediately while the facilitator is running.
     writer.exec('BEGIN IMMEDIATE');
+    if (action === 'expireHeartbeat') writer.exec('UPDATE worker_offer_heartbeat SET fresh_until_s=unixepoch()');
     if (action === 'withdraw') writer.exec('UPDATE worker_capacity SET available_until_s=0');
     if (action === 'loseSlot') writer.exec("UPDATE worker_capacity SET reserved_order='b'");
     if (action === 'expire') writer.exec('UPDATE context_checks SET fresh_until=0');
@@ -125,6 +127,61 @@ class CapacityTests(CapacityFixture):
                                          "-e", REQUEST, self.file, order, action, pin, recipient, payer, base], cwd=ROOT)
         result = json.loads(output)
         return result if details else result[:4]
+
+    def test_renewable_offer_disconnect_concurrent_reservations_and_attempt_expiry(self):
+        pin = "a" * 64
+        owner = hashlib.sha256(b"fixture-worker").digest()
+        self.db.executescript(SCHEMA)
+        handler_for(self.file, "fixture-worker", capacity_window=60, capacity_profile=pin)
+        for oid in ("a", "b"):
+            self.admit(oid, self.now + 40)
+        self.offer(250)  # Manual writes or a leftover offer cannot bypass enrollment.
+        self.assertEqual(self.request("a"), [409, False, 0, 0])
+        self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(self.request, ("a", "b")))
+        self.assertCountEqual([row[0] for row in outcomes], [402, 409])
+        winner = self.db.execute("SELECT reserved_order FROM worker_capacity").fetchone()[0]
+        self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        self.assertEqual(self.request(winner, "expireHeartbeat"), [409, False, 1, 0])
+        self.assertEqual(self.request(winner), [409, False, 0, 0])
+        self.assertEqual(self.request(winner, "pay"), [409, False, 0, 0])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM payment_attempts").fetchone(), (0,))
+        self.assertEqual(self.db.execute("SELECT reserved_order FROM worker_capacity").fetchone(), (winner,))
+        self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        with self.db:
+            self.db.execute("UPDATE worker_offer_heartbeat SET max_window_s=45")
+        self.assertEqual(self.request(winner), [409, False, 0, 0])  # original request window is 60
+        self.assertTrue(publish_capacity(self.db, b"wrong-owner", pin, pin, 60))
+        self.assertEqual(self.request(winner), [409, False, 0, 0])
+        self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        self.assertEqual(self.request(winner)[0], 402)
+        with self.db:
+            self.db.execute("UPDATE worker_offer_heartbeat SET fresh_until_s=unixepoch()+3600")
+        self.assertEqual(self.request(winner), [409, False, 0, 0])
+        self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        self.assertEqual(self.request(winner, "pay"), [200, False, 1, 1])
+        with self.db:
+            self.db.execute("DELETE FROM worker_offer_heartbeat")
+        self.assertEqual(self.request(winner, "pay"), [200, False, 0, 0])
+
+    def test_disconnected_worker_stops_new_checkout_before_offer_horizon(self):
+        from unittest.mock import patch
+        pin = "a" * 64
+        owner = hashlib.sha256(b"fixture-worker").digest()
+        self.db.executescript(SCHEMA)
+        handler_for(self.file, "fixture-worker", capacity_window=60, capacity_profile=pin)
+        self.admit("a", self.now + 40)
+        # Keep the queue, checkout, model proof and offer alive; stop only capacity heartbeats.
+        with patch("worker_channel.OFFER_FRESH_SECONDS", 2):
+            self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        self.assertEqual(self.request("a")[0], 402)
+        expires, = self.db.execute("SELECT fresh_until_s FROM worker_offer_heartbeat").fetchone()
+        time.sleep(max(0, expires - time.time()) + 0.05)
+        self.assertEqual(self.request("a"), [409, False, 0, 0])
+        self.assertGreater(self.db.execute("SELECT available_until_s FROM worker_capacity").fetchone()[0], expires)
+        self.assertTrue(publish_capacity(self.db, owner, pin, pin, 60))
+        self.assertEqual(self.request("a")[0], 402)
 
     def test_cli_challenges_real_intake_and_preserves_deadline(self):
         path = self.file.with_name("intake.db")

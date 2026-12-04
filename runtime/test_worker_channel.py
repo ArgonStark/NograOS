@@ -34,8 +34,8 @@ class ChannelTests(unittest.TestCase):
         self.token = "localOfflineFixtureOnly123456789012345"
 
     @contextmanager
-    def server(self, credential=None):
-        with ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self.file, credential or self.token)) as server:
+    def server(self, credential=None, **options):
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self.file, credential or self.token, **options)) as server:
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
@@ -52,6 +52,52 @@ class ChannelTests(unittest.TestCase):
             body = response.read()
             self.assertNotIn(self.token.encode(), body)
             return response.status, body
+
+    def test_capacity_publication_requires_opt_in_auth_pin_and_idle_queue(self):
+        pin = "a" * 64
+        payload = {"profile_sha256": pin}
+        opts = {"capacity_window": 60, "capacity_profile": pin}
+        with self.server() as port:
+            self.assertEqual(self.request(port, "capacity", payload)[0], 404)
+        with self.server(**opts) as port:
+            self.assertEqual(self.request(port, "capacity", payload, token="wrong")[0], 401)
+            self.assertEqual(self.request(port, "capacity", dict(payload, seconds=1000))[0], 400)
+            self.assertEqual(post(port, "capacity", self.token, payload), {"available": True})
+            with self.db:
+                self.db.execute("UPDATE worker_capacity SET reserved_order='job',reserved_until_s=unixepoch()+40")
+            slot = self.db.execute("SELECT reserved_order,reserved_until_s FROM worker_capacity").fetchone()
+            for report, expected in [(None, False), (pin, True), ("b" * 64, False), (pin, True)]:
+                self.assertEqual(post(port, "capacity", self.token, {"profile_sha256": report}), {"available": expected})
+                self.assertEqual(self.db.execute("SELECT reserved_order,reserved_until_s FROM worker_capacity").fetchone(), slot)
+            with self.db:
+                self.db.execute("INSERT INTO deliveries(order_id,state,queued_s) VALUES('job','queued',unixepoch())")
+            self.assertEqual(post(port, "capacity", self.token, payload), {"available": False})
+            with self.db:
+                self.db.execute("DELETE FROM deliveries")
+            self.assertEqual(post(port, "capacity", self.token, payload), {"available": True})
+        with self.server(credential="rotated" * 5, **opts) as port:
+            self.assertEqual(self.db.execute("SELECT count(*) FROM worker_offer_heartbeat").fetchone(), (0,))
+            self.assertEqual(self.db.execute("SELECT reserved_order,reserved_until_s FROM worker_capacity").fetchone(), slot)
+            self.assertEqual(self.request(port, "capacity", payload)[0], 401)
+
+    def test_poll_only_offers_after_idle_profile_and_withdraws_on_busy(self):
+        pin = "a" * 64
+        stop = threading.Event()
+        checks = iter(["idle", "model_busy"])
+        posts = []
+
+        def capture(port, endpoint, credential, payload):
+            posts.append((endpoint, payload))
+            if len(posts) == 2:
+                stop.set()
+            return {"available": payload["profile_sha256"] is not None}
+
+        with patch("worker_channel.work_once", side_effect=lambda *a, **k: next(checks)), \
+                patch("worker_channel.idle_profile", return_value=pin) as profile, \
+                patch("worker_channel.post", side_effect=capture), patch("worker_channel.time.sleep"):
+            work_loop(1, self.token, "test-model", 2, stop.is_set, publish=True)
+        self.assertEqual(posts, [("capacity", {"profile_sha256": pin}), ("capacity", {"profile_sha256": None})])
+        profile.assert_called_once_with("test-model", 2)
 
     def test_warm_worker_checks_model_before_contacting_queue(self):
         models = {"data": [{"id": "fixture"}]}
