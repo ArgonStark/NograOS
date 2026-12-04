@@ -15,27 +15,30 @@ const catalog = JSON.parse(await readFile(new URL('../../contracts/services.json
 const entry = fileURLToPath(new URL('./server.mjs', import.meta.url));
 const headers = { 'Content-Type': 'application/json', 'A2A-Version': '1.0' };
 const query = { messageId: 'query-1', contextId: 'catalog-demo', role: 'ROLE_USER', parts: [{ text: 'list available services' }] };
-let child, origin;
+let origin, stopMain;
 
-before(async () => {
-  child = spawn(process.execPath, [entry, '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+async function launchServer(onCleanup, ...args) {
+  const child = spawn(process.execPath, [entry, '--port', '0', ...args], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  onCleanup(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+  });
   for await (const line of createInterface({ input: child.stdout })) {
     const url = new URL(line);
     assert.equal(url.hostname, '127.0.0.1');
     assert.equal(url.pathname, cardPath);
-    origin = url.origin;
-    return;
+    return url.origin;
   }
   assert.fail('Server closed before announcing its card URL.');
-}, { timeout: 10000 });
+}
 
-after(async () => {
-  if (child && child.exitCode === null && child.signalCode === null) {
-    const closed = once(child, 'close');
-    child.kill();
-    await closed;
-  }
-});
+before(async () => {
+  origin = await launchServer(stop => { stopMain = stop; });
+}, { timeout: 10000 });
+after(() => stopMain?.());
 
 function rpc(method, params, id = 1) {
   return { jsonrpc: '2.0', id, method, params };
@@ -78,9 +81,17 @@ test('HTTP methods, paths and declared content types are restricted', async () =
   assert.deepEqual(card.supportedInterfaces, [{ url: origin + '/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }]);
 });
 
+test('a configured HTTPS origin changes the card URL on the loopback listener', { timeout: 10000 }, async t => {
+  const loopback = await launchServer(fn => t.after(fn), '--public-origin', 'https://directory.example');
+  const card = await (await fetch(loopback + cardPath)).json();
+  assert.equal(card.supportedInterfaces[0].url, 'https://directory.example/a2a/v1');
+});
+
 test('malformed envelopes and parts use JSON-RPC errors; unsupported inputs use A2A errors', async () => {
   const cases = [
     [null, -32600], [rpc('SendMessage', {}), -32602],
+    [rpc('SendMessage', { message: query, configuration: { returnImmediately: 'false' } }), -32602],
+    [rpc('SendMessage', { message: { ...query, referenceTaskIds: 'something' } }), -32602],
     [rpc('SendMessage', { message: { ...query, parts: [{ text: 'list available services', data: {} }] } }), -32602],
     [rpc('SendMessage', { message: { ...query, parts: [{ url: 'https://unused.invalid/document' }] } }), -32005],
     [rpc('SendMessage', { message: query, configuration: { acceptedOutputModes: ['image/png'] } }), -32005],
