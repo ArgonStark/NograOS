@@ -1,5 +1,6 @@
 import { verify as verifySignature } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
+import { PublicKey } from '@hiero-ledger/sdk';
 import { proto } from '@hiero-ledger/proto';
 import type { Facilitator, Requirements } from './adapter.ts';
 
@@ -69,10 +70,30 @@ function inspectTransaction(
   const pairs = signed.sigMap?.sigPair;
   if (pairs?.length !== 1) return null;
   const pair = pairs[0];
-  if (!pair.ed25519 || pair.ed25519.length !== 64 || pair.pubKeyPrefix?.length !== 32 ||
-      Object.keys(pair).some(key => key !== 'pubKeyPrefix' && key !== 'ed25519')) return null;
+  const algorithm = pair.ed25519 != null ? 'ed25519' : 'ECDSASecp256k1';
+  const signature = pair[algorithm];
+  const prefix = pair.pubKeyPrefix;
+  if (signature?.length !== 64 || prefix?.length !== (algorithm === 'ed25519' ? 32 : 33) ||
+      Object.keys(pair).some(key => key !== 'pubKeyPrefix' && key !== algorithm)) return null;
   const body = inspectBody(signed.bodyBytes, requirements);
-  return body && { ...body, bytes: signed.bodyBytes, signature: pair.ed25519, publicKey: pair.pubKeyPrefix };
+  return body && { ...body, bytes: signed.bodyBytes, signature, publicKey: prefix, algorithm };
+}
+
+type Candidate = NonNullable<ReturnType<typeof inspectTransaction>>;
+
+function matchesBuyerKey(key: KeyObject, candidates: Candidate[]) {
+  if (key.type !== 'public') return false;
+  if (key.asymmetricKeyType === 'ed25519') {
+    const expected = Buffer.from(key.export({ format: 'jwk' }).x!, 'base64url');
+    return candidates.every(c => c.algorithm === 'ed25519' && equalBytes(c.publicKey, expected) &&
+      verifySignature(null, c.bytes, key, c.signature));
+  }
+  if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'secp256k1') return false;
+  const sdkKey = PublicKey.fromBytesECDSA(key.export({ type: 'spki', format: 'der' }));
+  const expected = sdkKey.toBytesRaw();
+  // The Hiero SDK verifies the compact signature over Keccak-256 of each original body.
+  return candidates.every(c => c.algorithm === 'ECDSASecp256k1' && equalBytes(c.publicKey, expected) &&
+    sdkKey.verify(c.bytes, c.signature));
 }
 
 export function createSignedBodyVerifier(
@@ -92,7 +113,7 @@ export function createSignedBodyVerifier(
     Object.freeze(payload);
     Object.freeze(payment);
     const jsonBody = JSON.stringify({ x402Version: 2, paymentPayload: payment, paymentRequirements: requirements });
-    let candidates: NonNullable<ReturnType<typeof inspectTransaction>>[];
+    let candidates: Candidate[];
     try {
       const bytes = Buffer.from(payload.transaction, 'base64');
       if (!bytes.length || bytes.toString('base64') !== payload.transaction) return null;
@@ -114,10 +135,7 @@ export function createSignedBodyVerifier(
 
     // The buyer is the debit account, independent of the fee payer in the ID.
     const key = await resolveKey(first.buyer, requirements.network);
-    if (!key || key.type !== 'public' || key.asymmetricKeyType !== 'ed25519') return null;
-    const publicKey = Buffer.from(key.export({ format: 'jwk' }).x!, 'base64url');
-    if (candidates.some(candidate => !equalBytes(publicKey, candidate.publicKey) ||
-        !verifySignature(null, candidate.bytes, key, candidate.signature))) return null;
+    if (!key || !matchesBuyerKey(key, candidates)) return null;
 
     const hosted = await verifyHosted(jsonBody);
     if (typeof hosted !== 'object' || hosted === null ||

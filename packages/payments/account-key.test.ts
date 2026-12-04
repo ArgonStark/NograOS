@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { ECDH, generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { createMainnetAccountKeyResolver } from './account-key.ts';
 
@@ -27,6 +27,19 @@ test('resolves a raw Ed25519 key through the fixed read-only mainnet endpoint wi
     assert.equal(request.credentials, 'omit');
     assert.equal(request.headers.get('accept'), 'application/json');
   }
+});
+
+test('accepts a full compressed secp256k1 point only for a matching ECDSA Mirror key type', async () => {
+  const expected = generateKeyPairSync('ec', { namedCurve: 'secp256k1' }).publicKey.export({ format: 'jwk' });
+  const raw = Buffer.concat([Buffer.from([4]), Buffer.from(expected.x!, 'base64url'), Buffer.from(expected.y!, 'base64url')]);
+  const compressed = ECDH.convertKey(raw, 'secp256k1', undefined, 'hex', 'compressed') as string;
+  const resolve = (type: string, key: string) => createMainnetAccountKeyResolver(async () =>
+    Response.json({ ...account, key: { _type: type, key } }))(id, network);
+  assert.deepEqual((await resolve('ECDSA_SECP256K1', compressed))?.export({ format: 'jwk' }), expected);
+  for (const bad of [compressed.slice(2), raw.toString('hex'), '02' + 'ff'.repeat(32), '04' + compressed.slice(2)]) {
+    assert.equal(await resolve('ECDSA_SECP256K1', bad), null);
+  }
+  assert.equal(await resolve('ED25519', compressed), null);
 });
 
 test('rejects aliases, paths, noncanonical account IDs and non-mainnet before fetch', async () => {
