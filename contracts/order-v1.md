@@ -10,7 +10,7 @@ See [an example request](examples/order.json) and [the expected result for that 
 
 ## Initial admission policy
 
-The local CLI estimates a single available worker's processing time as 2 seconds plus one second per started 512 bytes of document and question text. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The quote adds a 20% margin on cost, rounded up. These constants are for local integration and require measurement before opening live orders.
+The local CLI estimates a single available worker's processing time as two seconds per document plus one second per started 512 bytes of total model input text. Each document contributes its UTF-8 bytes plus the UTF-8 bytes of the question asked with that document. Its sample cost is 1,000 tinybar per estimated second plus a fixed 500 tinybar. The quote adds a 20% margin on cost, rounded up. The estimate models sequential calls on a warm local worker. The cost and margin are provisional pricing inputs. Replays return the stored quote, including quotes admitted under an earlier estimator.
 
 Reject an over-budget quote or an estimate exceeding the delivery window. Otherwise record an approval for quoting. This step precedes capacity reservation, payment and execution. Record the decision, reason, estimated duration, estimated cost, quoted amount and absolute deadline in SQLite. An identical request returns its first recorded decision even after restart. A changed request using the same order ID returns a conflict. Replaying a historic decision never extends the original deadline.
 

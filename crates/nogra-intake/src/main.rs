@@ -75,9 +75,13 @@ impl Order {
     }
 
     fn snapshot(&self, ceiling: u64, now: u64) -> Value {
-        let bytes =
-            self.question.len() + self.documents.iter().map(|d| d.text.len()).sum::<usize>();
-        let seconds = 2 + bytes.div_ceil(512) as u64;
+        // The one-slot worker makes a separate model request for each document.
+        let input_bytes: usize = self
+            .documents
+            .iter()
+            .map(|document| self.question.len() + document.text.len())
+            .sum();
+        let seconds = 2 * self.documents.len() as u64 + input_bytes.div_ceil(512) as u64;
         let cost = seconds * 1000 + 500;
         let quote = cost + cost.div_ceil(5);
         let (status, decision, reason) = if quote > ceiling {

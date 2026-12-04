@@ -33,3 +33,16 @@ On the Linux amd64 worker, run the probe from the same cgroup in which the model
 The Python function `measure()` returns the same report. It reads `MemAvailable` and walks the worker's cgroup v2 ancestry. At each level a finite `memory.high` or `memory.max` contributes the remaining bytes after `memory.current`, which includes usage by siblings at that level. Unreadable measurements, a partial hierarchy, and an unsupported platform decline the slot. [Kernel memory estimates](https://docs.kernel.org/filesystems/proc.html#meminfo) · [Cgroup v2 memory interface](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)
 
 The initial policy leaves 512 MiB of headroom after taking the lowest host or cgroup estimate. The pinned weights occupy 1,280,835,840 bytes. The 2,056,929,280-byte measured peak already includes resident weights, so the profile uses the larger of the two values. Eligibility describes current memory for that one-slot, 4096-token configuration. A running model, request latency, future memory pressure and the operator's availability window need separate checks. The probe reads local kernel files and prints no hostname, network address, cgroup name or process ID.
+
+### Sequential batch timing
+
+The same warm CPU profile processed eight orders at concurrency one. Each run used the public library-hours question. Documents alternated between its notice and poster, prefixed with `Branch R-N. ` for repetition R and document number N (both one-based). Each repetition ran the following batch sizes in order, through a fresh admission database and `extract.py`. Wall time includes starting the worker client and validating its output. The model was already loaded.
+
+| Documents | First run (s) | Second run (s) | Earlier estimate (s) | Revised estimate (s) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.569 | 2.620 | 3 | 3 |
+| 2 | 2.982 | 3.386 | 3 | 5 |
+| 8 | 13.235 | 14.797 | 3 | 18 |
+| 16 | 28.398 | 29.827 | 4 | 35 |
+
+All 54 rows passed the fixture's answer and evidence checks. These observations cover short documents and short outputs on one warm model. Longer generations, model startup and queued work require separate measurements. The admission policy applies the per-document overhead and counts the question on each model call. [Admission policy](../../contracts/order-v1.md)
