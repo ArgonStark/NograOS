@@ -7,11 +7,13 @@ fi
 src=$1
 root=$2
 buyer=$3
-test -s "$buyer/market-buyer.mjs" && test -s "$buyer/jsonc-parser.LICENSE" || {
-    echo 'Build the unsigned client with npm run build:native-buyer in apps/mission-control.' >&2; exit 1;
+test -s "$buyer/market-buyer.mjs" && test -s "$buyer/jsonc-parser.LICENSE" && test -s "$buyer/hol-search.mjs" || {
+    echo 'Build the unsigned buyer and HOL search helpers with npm run build:native-buyer in apps/mission-control.' >&2; exit 1;
 }
 lib=$root/usr/local/lib/nogra-market
 mkdir -p "$lib" "$root/usr/local/bin" "$root/usr/share/applications"
+mkdir -p "$root/usr/local/lib/nogra"
+install -m 644 "$buyer/hol-search.mjs" "$root/usr/local/lib/nogra/hol-search.mjs"
 install -m 755 "$src/os/live/marketplace.py" "$lib/marketplace.py"
 install -m 644 "$buyer/market-buyer.mjs" "$buyer/jsonc-parser.LICENSE" "$lib/"
 for module in text_inference.py context_fit.py extract.py; do
