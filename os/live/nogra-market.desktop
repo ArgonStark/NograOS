@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NograOS Inference Market
+Comment=Browse installed services and request an unsigned evidence-extraction price quote
+Exec=/usr/local/bin/nogra-market
+Icon=system-search
+Terminal=false
+Categories=Office;
+Keywords=Inference;Marketplace;Agents;Quotes;

@@ -1,0 +1,12 @@
+// Build the same unsigned client used by CLI buyers for Debian 13's Node 20 runtime.
+import { build } from 'esbuild';
+import { copyFile, mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const app = new URL('../', import.meta.url);
+const out = new URL('native-dist/', app);
+await mkdir(out, { recursive: true });
+await build({ entryPoints: [fileURLToPath(new URL('../../packages/payments/market-buyer.ts', app))],
+  outfile: fileURLToPath(new URL('market-buyer.mjs', out)), platform: 'node', target: 'node20', format: 'esm',
+  bundle: true, alias: { 'jsonc-parser': fileURLToPath(new URL('node_modules/jsonc-parser/lib/esm/main.js', app)) } });
+await copyFile(new URL('node_modules/jsonc-parser/LICENSE.md', app), new URL('jsonc-parser.LICENSE', out));
