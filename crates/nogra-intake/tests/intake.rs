@@ -76,7 +76,7 @@ fn quote_survives_restart_and_a_conflicting_replay() {
     let mut order = example();
     dir.set_request(&order);
     let first = read(run(&dir.0));
-    assert_eq!(first["quote"]["amount_atomic"], "4200");
+    assert_eq!(first["quote"]["amount_atomic"], "6600");
     assert_eq!(first["status"], "quoted");
     assert_eq!(first["receipt"], Value::Null);
     order["question"] = json!("Another question?");
@@ -169,4 +169,45 @@ fn byte_pricing_and_exact_budget_boundary() {
         assert_eq!(snapshot["quote"]["estimated_seconds"], seconds);
         assert_eq!(snapshot["status"], expected_status);
     }
+}
+
+#[test]
+fn batch_deadline_counts_each_model_call_and_repeated_question() {
+    let dir = Fixture::new();
+    let mut order = example();
+    order["question"] = json!("Q".repeat(64));
+    order["documents"] = json!((0..8)
+        .map(|i| json!({"id": format!("doc-{i}"), "text": "x"}))
+        .collect::<Vec<_>>());
+    order["max_amount_atomic"] = json!("22200");
+    for (window, status) in [(17, "rejected"), (18, "quoted")] {
+        order["order_id"] = json!(format!("batch-{window}"));
+        order["delivery_window_secs"] = json!(window);
+        dir.set_request(&order);
+        let snapshot = read(run(&dir.0));
+        assert_eq!(snapshot["quote"]["estimated_seconds"], 18);
+        assert_eq!(snapshot["quote"]["amount_atomic"], "22200");
+        assert_eq!(snapshot["status"], status);
+        if window == 17 {
+            assert_eq!(snapshot["guard"]["reason"], "deadline_too_short");
+        }
+    }
+}
+
+#[test]
+fn previously_saved_quote_keeps_its_original_price_and_deadline() {
+    let dir = Fixture::new();
+    dir.set_request(&example());
+    let mut prior = read(run(&dir.0));
+    prior["quote"]["estimated_seconds"] = json!(3);
+    prior["quote"]["estimated_cost_atomic"] = json!("3500");
+    prior["quote"]["amount_atomic"] = json!("4200");
+    let db = rusqlite::Connection::open(dir.0.join("db.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE admissions SET snapshot_json=?1 WHERE order_id='sample-001'",
+        [prior.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(read(run(&dir.0)), prior);
 }
