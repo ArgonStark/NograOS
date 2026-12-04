@@ -5,26 +5,25 @@ import { positiveTinybar } from './tinybar.ts';
 import { fields } from './json-response.ts';
 import { isCanonicalAccountId } from './account-key.ts';
 
-type BuyerExpectations = {
+type ChallengeExpectations = {
   resourceUrl: string;
   orderId: string;
+  maxTinybar: string;
+};
+
+type BuyerExpectations = ChallengeExpectations & {
   payTo: string;
   feePayer: string;
-  maxTinybar: string;
   buyerAccount: string;
   nodeAccountIds: readonly string[];
 };
 
-// Operates exclusively on the received header and trusted caller inputs.
-export function prepareBuyerPaymentDraft(response: Response, expected: BuyerExpectations) {
-  const { resourceUrl, orderId, payTo, feePayer, buyerAccount, maxTinybar, nodeAccountIds } = expected;
+// The recipient and fee payer returned here are terms advertised by the server.
+export function readBuyerChallenge(response: Response, { resourceUrl, orderId, maxTinybar }: ChallengeExpectations) {
   if (typeof resourceUrl !== 'string' || !URL.canParse(resourceUrl) ||
       !['http:', 'https:'].includes(new URL(resourceUrl).protocol) ||
       typeof orderId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(orderId) ||
-      !positiveTinybar(maxTinybar) || !Array.isArray(nodeAccountIds) || !nodeAccountIds.length ||
-      ![buyerAccount, payTo, feePayer, ...nodeAccountIds].every(isCanonicalAccountId) ||
-      buyerAccount === feePayer || buyerAccount === payTo ||
-      new Set(nodeAccountIds).size !== nodeAccountIds.length) throw new Error('Invalid independent buyer terms');
+      !positiveTinybar(maxTinybar)) throw new Error('Invalid independent buyer terms');
 
   const header = response.headers.get('PAYMENT-REQUIRED');
   if (response.status !== 402 || !header || header.length > 65_536) throw new Error('Expected x402 challenge');
@@ -40,11 +39,13 @@ export function prepareBuyerPaymentDraft(response: Response, expected: BuyerExpe
   const term = fields(accepts.children[0]);
   const extra = fields(term?.get('extra'));
   const amount = term?.get('amount')?.value;
+  const payTo = term?.get('payTo')?.value;
+  const feePayer = extra?.get('feePayer')?.value;
   const timeout = term?.get('maxTimeoutSeconds')?.value;
   if (resource?.get('url')?.value !== resourceUrl || term?.get('scheme')?.value !== 'exact' ||
       term.get('network')?.value !== 'hedera:mainnet' || term.get('asset')?.value !== '0.0.0' ||
-      term.get('payTo')?.value !== payTo || extra?.get('feePayer')?.value !== feePayer ||
-      extra.get('orderId')?.value !== orderId || !positiveTinybar(amount) || BigInt(amount) > BigInt(maxTinybar) ||
+      !isCanonicalAccountId(payTo) || !isCanonicalAccountId(feePayer) ||
+      extra?.get('orderId')?.value !== orderId || !positiveTinybar(amount) || BigInt(amount) > BigInt(maxTinybar) ||
       !Number.isSafeInteger(timeout) || timeout < 1) throw new Error('Payment challenge conflicts with buyer terms');
 
   const method = extra.get('assetTransferMethod');
@@ -52,8 +53,25 @@ export function prepareBuyerPaymentDraft(response: Response, expected: BuyerExpe
       [...extra.keys()].some(key => !['assetTransferMethod', 'orderId', 'feePayer'].includes(key)) ||
       [...term.keys()].some(key => !['scheme', 'network', 'asset', 'amount', 'payTo', 'maxTimeoutSeconds', 'extra'].includes(key))) throw new Error('Unsupported Hedera payment requirements');
 
+  return Object.freeze({
+    scheme: 'exact', network: 'hedera:mainnet', asset: '0.0.0', amount, payTo,
+    maxTimeoutSeconds: timeout, extra: Object.freeze({
+      orderId, feePayer, ...(method ? { assetTransferMethod: 'cryptoTransfer' } : {}),
+    }),
+  });
+}
+
+export function prepareBuyerPaymentDraft(response: Response, expected: BuyerExpectations) {
+  const { resourceUrl, orderId, payTo, feePayer, buyerAccount, maxTinybar, nodeAccountIds } = expected;
+  if (!Array.isArray(nodeAccountIds) || !nodeAccountIds.length ||
+      ![buyerAccount, payTo, feePayer, ...nodeAccountIds].every(isCanonicalAccountId) ||
+      buyerAccount === feePayer || buyerAccount === payTo ||
+      new Set(nodeAccountIds).size !== nodeAccountIds.length) throw new Error('Invalid independent buyer terms');
+  const accepted = readBuyerChallenge(response, expected);
+  if (accepted.payTo !== payTo || accepted.extra.feePayer !== feePayer) throw new Error('Payment challenge conflicts with buyer terms');
+  const { amount } = accepted;
   const transactionId = TransactionId.generate(feePayer);
-  const duration = Math.min(120, timeout);
+  const duration = Math.min(120, accepted.maxTimeoutSeconds);
   const transaction = new TransferTransaction()
     .setTransactionId(transactionId)
     .setNodeAccountIds(nodeAccountIds.map(id => AccountId.fromString(id)))
@@ -62,13 +80,6 @@ export function prepareBuyerPaymentDraft(response: Response, expected: BuyerExpe
     .addHbarTransfer(buyerAccount, Hbar.fromTinybars(Long.fromString('-' + amount)))
     .addHbarTransfer(payTo, Hbar.fromTinybars(Long.fromString(amount)))
     .freeze();
-
-  const accepted = Object.freeze({
-    scheme: 'exact', network: 'hedera:mainnet', asset: '0.0.0', amount, payTo,
-    maxTimeoutSeconds: timeout, extra: Object.freeze({
-      orderId, feePayer, ...(method ? { assetTransferMethod: 'cryptoTransfer' } : {}),
-    }),
-  });
   const envelope = Object.freeze({ x402Version: 2, resource: Object.freeze({ url: resourceUrl }), accepted });
   const review = Object.freeze({
     resourceUrl, orderId, memo: orderId, buyerAccount, payTo, feePayer, network: accepted.network,
