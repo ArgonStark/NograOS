@@ -95,6 +95,36 @@ def plan(request, model, port):
     return tasks
 
 
+def model_status(model, port):
+    endpoint = f"127.0.0.1:{port}"
+    alias = json.dumps(model, ensure_ascii=False)
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as connection:
+            connection.request("GET", "/v1/models")
+            response = connection.getresponse()
+            if response.status != 200:
+                print(f"Model list at {endpoint} returned HTTP {response.status}. Check the local server, then retry.")
+                return 1
+            raw = response.read(65537)
+        if len(raw) > 65536:
+            raise ValueError
+        models = json.loads(raw, object_pairs_hook=unique_object)["data"]
+        if not isinstance(models, list) or not all(isinstance(item, dict) and isinstance(item.get("id"), str)
+                                                   for item in models):
+            raise ValueError
+    except (OSError, http.client.HTTPException):
+        print(f"Local planner unavailable at {endpoint}. Start your local llama.cpp server with alias {alias}, then retry.")
+        return 1
+    except (ValueError, KeyError, TypeError, RecursionError):
+        print(f"Invalid model list at {endpoint}. Check the local llama.cpp server, then retry.")
+        return 1
+    if not any(item["id"] == model for item in models):
+        print(f"Model alias {alias} is missing at {endpoint}. Check the local server alias or NOGRA_AGENT_MODEL.")
+        return 1
+    print(f"Local server at {endpoint} lists the configured model {alias}.")
+    return 0
+
+
 def measure(tool):
     try:
         if tool == "memory":
@@ -237,7 +267,7 @@ def recall(query):
 def command(action, text, model, port):
     if action == "recall":
         recall(text)
-    elif action == "run":
+    elif action in ("run", "status"):
         if port is None:
             try:
                 port = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
@@ -245,6 +275,8 @@ def command(action, text, model, port):
                 raise ValueError("NOGRA_AGENT_MODEL_PORT must be between 1 and 65535.") from None
             if not 1 <= port <= 65535:
                 raise ValueError("NOGRA_AGENT_MODEL_PORT must be between 1 and 65535.")
+        if action == "status":
+            return model_status(model, port)
         with closing(open_history()) as db:
             return run(db, text, model, port)
     else:
@@ -261,6 +293,7 @@ def main():
                         help="loopback llama.cpp port (default: NOGRA_AGENT_MODEL_PORT or 8080)")
     actions = parser.add_subparsers(dest="action")
     actions.add_parser("run").add_argument("request")
+    actions.add_parser("status", help="check whether the local server lists the configured model")
     actions.add_parser("history", help="show the 20 most recent missions")
     actions.add_parser("recall", help="find up to 20 matching saved missions, newest first").add_argument(
         "query", nargs="+", help="literal text to find")
@@ -273,7 +306,7 @@ def main():
         return command(args.action, text, args.model, args.model_port)
 
     print("NograOS Agent Terminal\nAsk about this computer's RAM or root disk space. "
-          "/history lists missions. /recall QUERY searches them. /quit exits.")
+          "/status checks the local model. /history lists missions. /recall QUERY searches them. /quit exits.")
     while True:
         try:
             request = input("nogra> ").strip()
@@ -286,8 +319,8 @@ def main():
         parts = request.split(maxsplit=1)
         if parts[0] == "/recall":
             action, text = "recall", parts[1] if len(parts) == 2 else ""
-        elif request == "/history":
-            action, text = "history", ""
+        elif request in ("/history", "/status"):
+            action, text = request[1:], ""
         else:
             action, text = "run", request
         try:

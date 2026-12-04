@@ -32,11 +32,20 @@ class AgentTerminalTests(unittest.TestCase):
         self.reply = '{"tasks":["memory","disk"]}'
         self.finish_reason = "stop"
         self.requests = []
+        self.model_list = b'{"data":[{"id":"test-model"}]}'
+        self.model_list_status = 200
         test = self
 
         class Planner(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
+
+            def do_GET(self):
+                test.requests.append((self.path, None))
+                self.send_response(test.model_list_status)
+                self.send_header("Content-Length", str(len(test.model_list)))
+                self.end_headers()
+                self.wfile.write(test.model_list)
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -138,6 +147,25 @@ class AgentTerminalTests(unittest.TestCase):
             self.assertIn("Mission 1 · completed", result.stdout)
             self.assertIn("Root disk (/)", result.stdout)
         self.assertEqual(len(self.requests), 1)
+
+    def test_status_checks_only_exact_model_listing_and_never_opens_history(self):
+        cases = [
+            (200, self.model_list, 0, 'lists the configured model "test-model"'),
+            (200, b'{"data":[{"id":"test-model-alt"}]}', 1, 'is missing'),
+            (503, b'not ready', 1, 'HTTP 503'),
+            (302, b'', 1, 'HTTP 302'),
+            (200, b'{"data":[],"data":[{"id":"test-model"}]}', 1, 'Invalid model list'),
+            (200, b'{"data":[{}]}', 1, 'Invalid model list'),
+            (200, self.model_list + b' ' * 65536, 1, 'Invalid model list'),
+        ]
+        for status, reply, code, message in cases:
+            with self.subTest(message=message), patch.object(agent, "open_history", side_effect=AssertionError):
+                self.model_list_status, self.model_list = status, reply
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(agent.command("status", "", "test-model", self.port), code)
+                self.assertIn(message, output.getvalue())
+        self.assertEqual(self.requests, [("/v1/models", None)] * len(cases))
 
     def test_closed_planner_port_records_failure_without_running_a_tool(self):
         with socket.socket() as offline:
