@@ -33,6 +33,7 @@ ln -sf ../lib/nogra/agent_terminal.py "$root/usr/local/bin/nogra-agent"
 install -m 644 "$src/os/live/nogra-agent-terminal.desktop" "$apps/"
 install -m 644 "$src/workers/local/extract.py" "$lib/extract.py"
 install -m 644 "$src/workers/local/supervisor.py" "$lib/supervisor.py"
+install -m 644 "$src/workers/local/workspace_info.py" "$lib/workspace_info.py"
 install -m 755 "$src/workers/local/mission_rpc.py" "$lib/mission_rpc.py"
 ln -sf ../lib/nogra/mission_rpc.py "$root/usr/local/bin/nogra-shell"
 userunits=$root/etc/systemd/user

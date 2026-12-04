@@ -19,6 +19,35 @@ class SupervisorTests(unittest.TestCase):
     def send(self, method, **args):
         return supervisor.dispatch({"version":1,"method":method,**args})
 
+    def test_workspace_inspection_reads_only_fixed_markers(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path / "Cargo.toml").write_text("[package]")
+            (path / "README.md").write_text("Project")
+            (path / ".git").mkdir()
+            (path / ".env").write_text("fixture")
+            (path / "package.json").symlink_to(path / ".env")
+            (path / "AGENTS.md").mkdir()
+            result = self.send("workspace.inspect", path=root)
+        self.assertEqual(result, {"workspace": path.name, "markers": ["Cargo.toml", "README.md"],
+                                  "ecosystems": ["rust"], "git_metadata_present": True})
+
+    def test_workspace_inspection_requires_an_owner_selected_directory(self):
+        with self.assertRaises(ValueError):
+            self.send("workspace.inspect", path="relative/project")
+        with tempfile.TemporaryDirectory() as root:
+            symlink = Path(root) / "link"
+            symlink.symlink_to(root)
+            with self.assertRaises(OSError):
+                self.send("workspace.inspect", path=str(symlink))
+
+    def test_tool_discovery_does_not_read_mission_history(self):
+        with patch.object(supervisor.terminal, "open_history", side_effect=AssertionError):
+            tools = {item["id"]: item for item in self.send("tools.list")}
+        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect"})
+        self.assertEqual(tools["summary"]["input"], "attached-document")
+        self.assertEqual(tools["workspace.inspect"]["effect"], "read")
+
     def test_role_graph_and_recall_after_reopening(self):
         m = self.send("create", goal="disk report and summary", document="Workers reported ready.")
         evidence = {"summary":"Worker is ready.", "evidence":"reported ready"}
