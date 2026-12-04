@@ -3,6 +3,8 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
 import { Market } from "./Market";
+import Wallet from "./Wallet";
+import { walletConfig } from "./walletBalance";
 
 // Vitest runs from the app folder, and its CSS handling empties a ?raw import, so read the files directly.
 // A Windows checkout may have CRLF line endings; the checks below do not depend on them.
@@ -93,6 +95,12 @@ describe("brand in the page", () => {
   it("shows the same mark on Market", () => {
     const { container } = render(<Market />);
     expect(screen.getByRole("heading", { level: 1, name: "Market" })).toBeInTheDocument();
+    expect(container.querySelector("img.brand-mark")).not.toBeNull();
+  });
+
+  it("shows the same mark on Wallet", () => {
+    const { container } = render(<Wallet config={walletConfig()} />);
+    expect(screen.getByRole("heading", { level: 1, name: "Wallet" })).toBeInTheDocument();
     expect(container.querySelector("img.brand-mark")).not.toBeNull();
   });
 
