@@ -61,7 +61,9 @@ import { verifyBuyerExpense } from './buyer-expense.ts';
 const result = await verifyBuyerExpense(draft.review, transactionId);
 ```
 
-A confirmed result contains `evidence.kind = "buyer_payment"`, the network, asset, order ID, canonical transaction ID, buyer, recipient, facilitator fee payer, principal in `amount_atomic` as a decimal tinybar string, consensus timestamp and public Mirror Node `ref`. Ledger consumers can deduplicate by network and transaction ID. Service delivery, supplier independence and profit each require separate evidence. Calling the verifier writes no ledger entry.
+A confirmed result contains `evidence.kind = "buyer_payment"`, the network, asset, order ID, canonical transaction ID, buyer, recipient, facilitator fee payer, principal in `amount_atomic` as a decimal tinybar string, consensus timestamp and public Mirror Node `ref`. The same confirmed result supplies a ready-to-use `cost_item` for the revenue report. Service delivery, supplier independence and profit each require separate evidence. Calling the verifier writes no ledger entry.
+
+After the operator selects the local sale by its own `order_id` and incoming `transaction_id`, append `result.cost_item` to that sale’s `costs.items` in the evidence manifest. The item contains the observed buyer debit as a positive decimal tinybar string, the Mirror Node URL as `ref`, and the stable ID `buyer-payment:<network>:<outgoing transaction ID>`. Replaying the proof counts once within that sale. The report rejects assignment of the same item to another sale. An unverified result has no cost item. Use `costs.complete: false` until the operator separately attests full coverage.
 
 The verifier uses one credential-free mainnet GET. It binds a single successful parent crypto transfer to the draft ID and order memo and requires one exact buyer debit and one equal seller credit. The separate facilitator account in the transaction ID must cover the reported transaction fee. Remaining credits must sum to that fee. Outgoing proof requires explicit `is_approval: false` on every HBAR leg and explicit empty `assessed_custom_fees` and `staking_reward_transfers` arrays. See the [Mirror Node transaction detail serializer](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/transactions.js). Split buyer or seller legs, overlapping account roles, approvals, staking rewards, assessed custom fees and paginated responses fall outside this verifier's evidence rules. Missing, ambiguous or mismatched proof returns `{ status: 'unverified', evidence: null }`. The response fields follow the [Mirror Node transaction schema](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/api/v1/openapi.yml).
 
@@ -69,6 +71,7 @@ Run the buyer evidence tests with the fixture reader from the repository root:
 
 ```sh
 node --test --test-isolation=none packages/payments/buyer-expense.test.ts
+python3 -B packages/payments/test_realized_revenue.py RevenueCLI.test_verified_buyer_debit_flows_once_to_operator_selected_sale -v
 ```
 
 ## Integration contract

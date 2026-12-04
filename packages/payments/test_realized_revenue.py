@@ -101,6 +101,52 @@ class RevenueCLI(unittest.TestCase):
         self.assertEqual(complete["totals_by_classification"]["independent"]["net_profit_atomic"], "-10")
         self.assertEqual(complete, self.run_report(records))
 
+    def test_verified_buyer_debit_flows_once_to_operator_selected_sale(self):
+        sale = self.sale("operator-selected-sale")
+        other = self.sale("another-sale")
+        debit = "9007199254740995"
+        tx = "0.0.94@101.000000123"
+        mirror_id = "0.0.94-101-000000123"
+        review = dict(TERMS, orderId="vendor-order", memo="vendor-order", buyerAccount="0.0.92",
+                      payTo="0.0.95", feePayer="0.0.94", transactionId=tx,
+                      maxTinybar=str(int(debit) + 10), amountAtomic=debit)
+        record = dict(transaction_id=mirror_id, consensus_timestamp="102.000000001",
+                      result="SUCCESS", name="CRYPTOTRANSFER", nonce=0, scheduled=False,
+                      memo_base64="dmVuZG9yLW9yZGVy", charged_tx_fee=7, token_transfers=[], nft_transfers=[],
+                      staking_reward_transfers=[], assessed_custom_fees=[], transfers=[
+                          dict(account=account, amount=amount, is_approval=False) for account, amount in
+                          [(review["buyerAccount"], -int(debit)), (review["payTo"], int(debit)),
+                           (review["feePayer"], -7), ("0.0.3", 7)]])
+        # Feed the exact Mirror JSON text to the fixture reader to preserve int64 tokens.
+        invoke = """
+            import { readFileSync } from 'node:fs';
+            import { verifyBuyerExpense } from './buyer-expense.ts';
+            const {review, body} = JSON.parse(readFileSync(0, 'utf8'));
+            const verify = intent => verifyBuyerExpense(intent, review.transactionId, async () => new Response(body));
+            console.log(JSON.stringify([await verify(review), await verify(review),
+                                        await verify({...review, buyerAccount: '0.0.96'})]));
+        """
+        proc = subprocess.run(["node", "--input-type=module", "-e", invoke], cwd=CLI.parent,
+                              input=json.dumps({"review": review, "body": json.dumps({"transactions": [record]})}),
+                              capture_output=True, text=True, check=True)
+        first, replay, mismatch = json.loads(proc.stdout)
+        self.assertEqual(first["status"], "confirmed")
+        self.assertEqual(mismatch, {"status": "unverified", "evidence": None})
+        item = first["cost_item"]
+        self.assertEqual(item, {"id": f"buyer-payment:hedera:mainnet:{tx}", "amount_atomic": debit,
+                                "ref": f"https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/{mirror_id}"
+                                       "?nonce=0&scheduled=false"})
+        manifest_row = dict(sale, costs={"complete": False, "items": [item, replay["cost_item"]]})
+        report = self.run_report([manifest_row])
+        rows = {r["order_id"]: r for r in report["orders"]}
+        selected = rows[sale["order_id"]]
+        self.assertEqual(selected["costs"], {"complete": False, "coverage_ref": None,
+                                             "items": [item], "recorded_atomic": debit})
+        self.assertEqual(selected["classification"], "unknown")
+        self.assertIsNone(selected["net_profit_atomic"])
+        self.assertEqual(rows[other["order_id"]]["costs"]["items"], [])
+        self.run_report([manifest_row, dict(other, costs={"complete": False, "items": [item]})], success=False)
+
     def test_complete_zero_expenses_do_not_establish_independence(self):
         zero = {"complete": True, "coverage_ref": "ledger/zero", "items": []}
         records = []

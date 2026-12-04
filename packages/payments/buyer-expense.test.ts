@@ -33,7 +33,9 @@ test('returns stable evidence for the exact int64 principal, independently of th
     calls.push(request);
     return response(row.replace('SUCCESS', 'DUPLICATE_TRANSACTION'), row);
   };
-  const expected = { status: 'confirmed', evidence: {
+  const expected = { status: 'confirmed', cost_item: {
+    id: `buyer-payment:hedera:mainnet:${review.transactionId}`, ref: url, amount_atomic: amount,
+  }, evidence: {
     kind: 'buyer_payment', network: review.network, asset: review.asset, order_id: review.orderId,
     transaction_id: review.transactionId, buyer: review.buyerAccount, recipient: review.payTo, fee_payer: review.feePayer,
     amount_atomic: amount, consensus_timestamp: '1796323951.000000001', ref: url,

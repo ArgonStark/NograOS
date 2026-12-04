@@ -20,15 +20,15 @@ export async function verifyBuyerExpense(review: BuyerReview, transactionId: str
   if (!record || record.fee === null || record.fee < 0n || !record.noCustomFeesOrRewards) return unverified;
 
   const principal = BigInt(amountAtomic);
-  let buyerDebited = false;
+  let buyerDebit: bigint | undefined;
   let sellerCredited = false;
   let feeDebit = 0n;
   let feeCredits = 0n;
   for (const { account, amount, direct } of record.transfers) {
     if (!direct || !isCanonicalAccountId(account)) return unverified;
     if (account === buyerAccount) {
-      if (buyerDebited || amount !== -principal) return unverified;
-      buyerDebited = true;
+      if (buyerDebit !== undefined || amount !== -principal) return unverified;
+      buyerDebit = -amount;
     } else if (account === payTo) {
       if (sellerCredited || amount !== principal) return unverified;
       sellerCredited = true;
@@ -40,10 +40,15 @@ export async function verifyBuyerExpense(review: BuyerReview, transactionId: str
       feeCredits += amount;
     }
   }
-  if (!buyerDebited || !sellerCredited || feeDebit !== record.fee || feeCredits !== record.fee) return unverified;
-  return { status: 'confirmed' as const, evidence: {
+  if (buyerDebit === undefined || !sellerCredited || feeDebit !== record.fee || feeCredits !== record.fee) return unverified;
+  const costItem = {
+    id: `buyer-payment:${network}:${transactionId}`,
+    amount_atomic: buyerDebit.toString(),
+    ref: record.url,
+  };
+  return { status: 'confirmed' as const, cost_item: costItem, evidence: {
     kind: 'buyer_payment', network, asset, order_id: orderId, transaction_id: transactionId,
-    buyer: buyerAccount, recipient: payTo, fee_payer: feePayer, amount_atomic: amountAtomic,
+    buyer: buyerAccount, recipient: payTo, fee_payer: feePayer, amount_atomic: costItem.amount_atomic,
     consensus_timestamp: record.timestamp, ref: record.url,
   } };
 }
