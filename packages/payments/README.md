@@ -51,6 +51,26 @@ The supported quote is a single `exact` native HBAR payment on `hedera:mainnet`.
 
 After an external signer returns the partially signed SDK transaction bytes, the x402 payment object is `{ ...draft.envelope, payload: { transaction: Buffer.from(signedBytes).toString('base64') } }`. The `PAYMENT-SIGNATURE` header is the base64 encoding of that object's UTF-8 JSON. Preserve that exact header for retries. Each new draft has a fresh transaction ID. The draft builder accepts no keys and performs no network I/O.
 
+## Verify an outgoing buyer payment for the Ledger
+
+Keep the original `draft.review` created from the buyer's independently checked admission and pinned accounts. Pass it and the specific transaction ID under review to the read-only verifier.
+
+```ts
+import { verifyBuyerExpense } from './buyer-expense.ts';
+
+const result = await verifyBuyerExpense(draft.review, transactionId);
+```
+
+A confirmed result contains `evidence.kind = "buyer_payment"`, the network, asset, order ID, canonical transaction ID, buyer, recipient, facilitator fee payer, principal in `amount_atomic` as a decimal tinybar string, consensus timestamp and public Mirror Node `ref`. Ledger consumers can deduplicate by network and transaction ID. Service delivery, supplier independence and profit each require separate evidence. Calling the verifier writes no ledger entry.
+
+The verifier uses one credential-free mainnet GET. It binds a single successful parent crypto transfer to the draft ID and order memo and requires one exact buyer debit and one equal seller credit. The separate facilitator account in the transaction ID must cover the reported transaction fee. Remaining credits must sum to that fee. Split buyer or seller legs, overlapping account roles, approvals, staking rewards, assessed custom fees and paginated responses fall outside this verifier's evidence rules. Missing, ambiguous or mismatched proof returns `{ status: 'unverified', evidence: null }`. The response fields follow the [Mirror Node transaction schema](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/api/v1/openapi.yml).
+
+Run the buyer evidence tests with the fixture reader from the repository root:
+
+```sh
+node --test --test-isolation=none packages/payments/buyer-expense.test.ts
+```
+
 ## Integration contract
 
 Create a server-side quote once per order and keep its terms stable. The example uses HBAR (`0.0.0`) and expresses its price in tinybars as a decimal string. The client must sign a Hedera transaction with the stable order ID in its memo. The injected verifier must validate the signed transfer against the server requirements, read the memo from the signed transaction, and provide its canonical Hedera transaction ID. An echoed `accepted.extra.orderId` alone is insufficient. See the [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) for wire and transfer validation rules.

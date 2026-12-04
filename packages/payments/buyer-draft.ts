@@ -1,6 +1,7 @@
 import { AccountId, Hbar, TransactionId, TransferTransaction } from '@hiero-ledger/sdk';
 import { parseTree, type ParseError } from 'jsonc-parser';
 import Long from 'long';
+import { positiveTinybar } from './tinybar.ts';
 import { fields } from './json-response.ts';
 import { isCanonicalAccountId } from './account-key.ts';
 
@@ -13,11 +14,6 @@ type BuyerExpectations = {
   buyerAccount: string;
   nodeAccountIds: readonly string[];
 };
-
-function positiveTinybar(value: unknown): value is string {
-  return typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) &&
-    BigInt(value) <= 9_223_372_036_854_775_807n;
-}
 
 // Operates exclusively on the received header and trusted caller inputs.
 export function prepareBuyerPaymentDraft(response: Response, expected: BuyerExpectations) {
