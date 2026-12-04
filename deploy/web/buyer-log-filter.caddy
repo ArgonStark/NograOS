@@ -1,0 +1,10 @@
+# Import inside the global options block. Covers reverse-proxy errors as well as normal logs.
+log default {
+	format filter {
+		wrap json
+		fields {
+			request>headers delete
+			request>uri delete
+		}
+	}
+}
