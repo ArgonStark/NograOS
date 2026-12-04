@@ -3,12 +3,16 @@
 
 Usage: seed-runtime-db.py <repository root> <database file>
 
+The database file must not exist yet: it is created exclusively, and an existing
+path is refused with an error and left exactly as it was.
+
 It holds one delivered order (smoke-delivered, with the contract's sample result)
 and one queued order (smoke-queued). Every value is made up. The delivery tables
 come from runtime/delivery.py so they cannot drift from the runtime. That file is
 read as text, not imported, so this also runs where `fcntl` does not exist.
 """
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -29,8 +33,14 @@ def main(root: Path, database: Path) -> None:
     request = json.loads((root / "contracts" / "examples" / "order.json").read_text(encoding="utf-8"))
     result = json.loads((root / "contracts" / "examples" / "result.json").read_text(encoding="utf-8"))
 
-    if database.exists():
-        database.unlink()
+    # O_EXCL fails if the path exists, even as a dangling link, so nothing that is
+    # already there can be replaced or deleted. An empty file is a valid new database.
+    try:
+        os.close(os.open(database, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        raise SystemExit(f"Refusing to overwrite an existing path: {database}") from None
+    except OSError as exc:
+        raise SystemExit(f"Cannot create {database}: {exc.strerror}") from None
     db = sqlite3.connect(database)
     with db:
         db.execute("CREATE TABLE admissions(order_id TEXT PRIMARY KEY, request_json TEXT, snapshot_json TEXT)")
