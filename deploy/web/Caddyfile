@@ -13,6 +13,7 @@
 		respond `{"service":"nograos-web","status":"ok","mode":"demo"}` 200
 	}
 
+	rewrite /.well-known/agent.json /.well-known/agent-card.json
 	@directory path /.well-known/agent-card.json /a2a/v1
 	handle @directory {
 		reverse_proxy 127.0.0.1:8767
