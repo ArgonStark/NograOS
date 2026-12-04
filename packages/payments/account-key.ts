@@ -1,4 +1,4 @@
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, ECDH } from 'node:crypto';
 import { fields, readJsonFields } from './json-response.ts';
 import { mainnetMirror } from './mirror.ts';
 import type { MirrorNodeReader } from './mirror.ts';
@@ -20,13 +20,20 @@ async function parseAccount(response: Response, accountId: string) {
 
   const key = fields(account.get('key'));
   const hex = key?.get('key')?.value;
-  if (key?.size !== 2 || key.get('_type')?.value !== 'ED25519' ||
-      typeof hex !== 'string' || hex.length !== 64 || !/^[0-9a-f]{64}$/i.test(hex)) return null;
-
-  return createPublicKey({
-    format: 'jwk',
-    key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hex, 'hex').toString('base64url') },
-  });
+  if (key?.size !== 2 || typeof hex !== 'string') return null;
+  const type = key.get('_type')?.value;
+  if (type === 'ED25519' && hex.length === 64 && /^[0-9a-f]{64}$/i.test(hex)) {
+    return createPublicKey({ format: 'jwk', key: {
+      kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hex, 'hex').toString('base64url'),
+    } });
+  }
+  if (type !== 'ECDSA_SECP256K1' || hex.length !== 66 || !/^0[23][0-9a-f]{64}$/i.test(hex)) return null;
+  // OpenSSL validates the compressed point before exposing its two JWK coordinates.
+  const point = ECDH.convertKey(Buffer.from(hex, 'hex'), 'secp256k1', undefined, undefined, 'uncompressed') as Buffer;
+  return createPublicKey({ format: 'jwk', key: {
+    kty: 'EC', crv: 'secp256k1', x: point.subarray(1, 33).toString('base64url'),
+    y: point.subarray(33).toString('base64url'),
+  } });
 }
 
 export function createMainnetAccountKeyResolver(

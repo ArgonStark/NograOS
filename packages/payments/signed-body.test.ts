@@ -5,6 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { prepareBuyerPaymentDraft } from './buyer-draft.ts';
 import { createBlocky402Facilitator } from './blocky402.ts';
 import { proto } from '@hiero-ledger/proto';
 import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hiero-ledger/sdk';
@@ -15,7 +16,7 @@ import { createSignedBodyVerifier } from './signed-body.ts';
 
 const buyer = generateKeyPairSync('ed25519');
 const other = generateKeyPairSync('ed25519');
-const unsupportedKey = generateKeyPairSync('ec', { namedCurve: 'secp256k1' }).publicKey;
+const unsupportedKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey;
 const quote = {
   orderId: 'offline-job', resourceUrl: 'https://worker.example/jobs/offline-job',
   asset: '0.0.0', amountAtomic: '9007199254740993',
@@ -230,6 +231,76 @@ test('accepts a native HBAR transaction built, signed and serialized offline by 
   } finally {
     db.close();
   }
+});
+
+test('verifies a multi-node ECDSA buyer draft against the Mirror key before hosted verification and replay', async t => {
+  syntheticEnvironment(t);
+  const signer = PrivateKey.generateECDSA();
+  const wrong = PrivateKey.generateECDSA();
+  let trusted = signer.publicKey;
+  const resolver = createMainnetAccountKeyResolver(async req => {
+    assert.equal(new URL(req.url).pathname, '/api/v1/accounts/' + buyerAccount);
+    return Response.json({ account: buyerAccount, deleted: false,
+      key: { _type: 'ECDSA_SECP256K1', key: trusted.toStringRaw() } });
+  });
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  let hostedPayer = quote.feePayer;
+  let expectedId = '';
+  const calls: { path: string; body: string }[] = [];
+  const facilitator = createBlocky402Facilitator(resolver, async req => {
+    const path = new URL(req.url).pathname;
+    calls.push({ path, body: await req.text() });
+    if (path === '/verify') return Response.json({ isValid: true, payer: hostedPayer });
+    return Response.json({ success: true, network: 'hedera:mainnet', transaction: expectedId });
+  });
+  const handle = createPaymentEndpoint(quote, facilitator, db);
+  const draft = prepareBuyerPaymentDraft(await handle(request()), {
+    ...quote, buyerAccount, payTo: quote.recipient, maxTinybar: quote.amountAtomic, nodeAccountIds: ['0.0.3', '0.0.4'],
+  });
+  expectedId = draft.review.transactionId;
+  const bytes = (await draft.transaction.sign(signer)).toBytes();
+  const submit = (wire: Uint8Array) => handle(request({ ...draft.envelope,
+    payload: { transaction: Buffer.from(wire).toString('base64') } }));
+  const attempts = () => db.prepare('SELECT count(*) AS n FROM payment_attempts').get()?.n;
+  trusted = wrong.publicKey;
+  assert.equal((await submit(bytes)).status, 402);
+  trusted = signer.publicKey;
+  for (const change of ['wrong-signature', 'short-key', 'recoverable', 'mixed-type', 'missing-memo', 'different-fee-payer']) {
+    const list = proto.TransactionList.decode(bytes);
+    assert.equal(list.transactionList.length, 2);
+    const node = list.transactionList[1];
+    const signed = proto.SignedTransaction.decode(node.signedTransactionBytes!);
+    const pair = signed.sigMap!.sigPair![0];
+    assert.equal(pair.ECDSASecp256k1!.length, 64);
+    assert.equal(pair.pubKeyPrefix!.length, 33);
+    if (change === 'wrong-signature') pair.ECDSASecp256k1 = wrong.sign(signed.bodyBytes);
+    if (change === 'short-key') pair.pubKeyPrefix = pair.pubKeyPrefix!.subarray(1);
+    if (change === 'recoverable') pair.ECDSASecp256k1 = Buffer.concat([pair.ECDSASecp256k1!, Buffer.from([0])]);
+    if (change === 'mixed-type') pair.ed25519 = pair.ECDSASecp256k1;
+    if (change === 'missing-memo' || change === 'different-fee-payer') {
+      const body = proto.TransactionBody.decode(signed.bodyBytes);
+      if (change === 'missing-memo') body.memo = '';
+      else body.transactionID!.accountID = { accountNum: Long.fromNumber(91) };
+      signed.bodyBytes = proto.TransactionBody.encode(body).finish();
+      pair.ECDSASecp256k1 = signer.sign(signed.bodyBytes);
+    }
+    node.signedTransactionBytes = proto.SignedTransaction.encode(signed).finish();
+    assert.equal((await submit(proto.TransactionList.encode(list).finish())).status, 402, change);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(attempts(), 0);
+  assert.equal((await submit(bytes)).status, 402);
+  assert.equal(attempts(), 0);
+  hostedPayer = buyerAccount;
+  const result = await submit(bytes);
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).transaction_id, expectedId);
+  assert.equal((await submit(bytes)).status, 200);
+  assert.equal(attempts(), 1);
+  assert.deepEqual(calls.map(c => c.path), ['/verify', '/verify', '/settle']);
+  assert.equal(calls[1].body, calls[2].body);
+  assert.equal(JSON.parse(calls[2].body).paymentPayload.payload.transaction, Buffer.from(bytes).toString('base64'));
 });
 
 test('a Mirror Node key and valid local signature cannot replace hosted payer verification', async () => {
