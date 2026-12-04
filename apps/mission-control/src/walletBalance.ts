@@ -2,6 +2,7 @@ import { parseTree, type Node, type ParseError } from "jsonc-parser";
 
 const MAINNET = "https://mainnet-public.mirrornode.hedera.com";
 const MAX_INT64 = 9_223_372_036_854_775_807n;
+const MAX_RESPONSE_BYTES = 256 * 1024;
 
 export type WalletConfig =
   | { kind: "unconfigured" | "invalid-config" | "wrong-network" }
@@ -26,17 +27,46 @@ function field(object: Node | undefined, key: string): Node | undefined {
   return matches && matches.length === 1 ? matches[0].children?.[1] : undefined;
 }
 
+async function readBalanceText(response: Response): Promise<string | null> {
+  const body = response.body;
+  if (!body) return null;
+  const length = response.headers.get("Content-Length");
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_RESPONSE_BYTES)) {
+    void body.cancel().catch(() => {});
+    return null;
+  }
+
+  const reader = body.getReader();
+  const bytes = new Uint8Array(MAX_RESPONSE_BYTES);
+  let used = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return new TextDecoder().decode(bytes.subarray(0, used));
+      if (value.byteLength > MAX_RESPONSE_BYTES - used) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      bytes.set(value, used);
+      used += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function readWalletBalance(config: Extract<WalletConfig, { kind: "configured" }>, signal: AbortSignal,
                                         fetcher = fetch): Promise<BalanceRead> {
   const url = `${MAINNET}/api/v1/accounts/${config.account}?transactions=false`;
-  let text: string;
+  let text: string | null;
   try {
     const response = await fetcher(url, { method: "GET", signal, redirect: "error", credentials: "omit",
       cache: "no-store", referrerPolicy: "no-referrer", headers: { Accept: "application/json" } });
     if (response.redirected || (response.url && response.url !== url)) return { kind: "invalid-response" };
     if (response.status === 404) return { kind: "not-found" };
     if (response.status !== 200) return { kind: "unavailable" };
-    text = await response.text();
+    text = await readBalanceText(response);
+    if (text === null) return { kind: "invalid-response" };
   } catch {
     return { kind: "unavailable" };
   }

@@ -32,6 +32,7 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   open("?view=market");
+  expect(screen.getByRole("link", { name: "Mission Control" })).toHaveAttribute("href", "?view=mission");
   expect(await screen.findByRole("heading", { name: "Evidence extraction" })).toBeVisible();
   expect(fetcher.mock.calls[0][0]).toBe("/contracts/services.json");
   expect(screen.getByRole("link", { name: "Agent identity" })).toHaveAttribute("href", "?view=identity");
