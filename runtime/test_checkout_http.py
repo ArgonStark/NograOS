@@ -4,8 +4,16 @@ from contextlib import contextmanager, closing
 import http.client
 import json
 import os
+from pathlib import Path
 import select
 import subprocess
+import time
+from urllib.request import urlopen
+from unittest.mock import patch
+
+from delivery import dispatch, recover_settled
+from serve import handler_for
+from test_settled_dispatch import loopback_server
 
 from test_capacity import CapacityFixture, ROOT
 
@@ -13,21 +21,31 @@ HOST = 'checkout.example'
 ORIGIN = 'https://' + HOST
 PATH = '/api/orders/a/payment'
 FIXTURE = '''
+import { createPublicKey } from 'node:crypto';
+import { createSignedBodyVerifier } from './packages/payments/signed-body.ts';
 import {checkoutConfig, createCheckoutServer, openCheckoutDatabase} from './runtime/checkout-http.ts';
 const [file, outcome] = process.argv.slice(1);
 const db = openCheckoutDatabase(file);
 db.exec('CREATE TABLE IF NOT EXISTS fixture_calls(operation TEXT)');
 const record = db.prepare('INSERT INTO fixture_calls VALUES (?)');
-const transaction = '0.0.20@1700000000.000000001';
+const buyerKey = process.env.FIXTURE_BUYER_JWK;
+const verifySigned = buyerKey && createSignedBodyVerifier(
+  async id => id === '0.0.91' ? createPublicKey({ format: 'jwk', key: JSON.parse(buyerKey) }) : null,
+  async () => ({ isValid: true, payer: '0.0.91' }),
+);
+const transactions = new WeakMap();
 const facilitator = {
-  async verify(_payment, terms) {
+  async verify(payment, terms) {
     record.run('verify');
-    return { signedOrderId: terms.extra.orderId, transactionId: transaction };
+    const proof = verifySigned ? await verifySigned(payment, terms)
+      : { signedOrderId: terms.extra.orderId, transactionId: '0.0.20@1700000000.000000001' };
+    if (proof) transactions.set(payment, proof.transactionId);
+    return proof;
   },
-  async settle() {
+  async settle(payment) {
     record.run('settle');
     if (outcome === 'pending') throw new Error('test settlement unconfirmed');
-    return { success: true, network: 'hedera:mainnet', transaction };
+    return { success: true, network: 'hedera:mainnet', transaction: transactions.get(payment) };
   },
 };
 const server = createCheckoutServer(checkoutConfig(process.env), facilitator, db);
@@ -161,3 +179,81 @@ class CheckoutHttpTests(CapacityFixture):
 
     def test_pending_replay(self):
         self.exercise_replay('pending', 202)
+
+    def test_lost_response_then_fresh_signed_transfer_delivers_once(self):
+        order = json.loads((ROOT / "contracts/examples/order.json").read_text())
+        order["delivery_window_secs"] = 180
+        order_id = order["order_id"]
+        path = f"/api/orders/{order_id}/payment"
+        admitted = json.loads(subprocess.check_output(
+            ["cargo", "run", "--quiet", "--offline", "--locked", "-p", "nogra-intake", "--", "--stdin", self.file],
+            input=json.dumps(order).encode(), cwd=ROOT))
+        metadata = subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--no-deps",
+                                            "--format-version", "1"], cwd=ROOT)
+        intake_bin = Path(json.loads(metadata)["target_directory"]) / "debug/nogra-intake"
+        self.measure(self.db, order_id)
+        self.offer()
+        with self.listening() as port:
+            status, headers, _ = self.send(port, path)
+            self.assertEqual(status, 402)
+        expected_terms = {"buyerAccount": "0.0.91", "nodeAccountIds": ["0.0.3"],
+                          "orderId": order_id, "resourceUrl": ORIGIN + path, "payTo": "0.0.10",
+                          "feePayer": "0.0.20", "maxTinybar": order["max_amount_atomic"]}
+        proofs = json.loads(subprocess.check_output(
+            ["node", "packages/payments/fixtures/signed-retries.mjs"], cwd=ROOT,
+            input=json.dumps({"challenge": headers["payment-required"], "expected": expected_terms}).encode()))
+        original, fresh = proofs["original"], proofs["fresh"]
+        key = json.dumps(proofs["publicKey"])
+        with self.listening(FIXTURE_BUYER_JWK=key) as port:
+            # Drop the connection after the settlement commits, without reading any response.
+            with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as buyer:
+                buyer.request("POST", path, headers={"Host": HOST, "Payment-Signature": original["signature"]})
+                until = time.monotonic() + 5
+                status_query = "SELECT status FROM payment_attempts WHERE order_id=?"
+                while self.db.execute(status_query, (order_id,)).fetchone() != ("settled",):
+                    self.assertLess(time.monotonic(), until, "first payment did not settle")
+                    time.sleep(0.01)
+
+        expected_result = json.loads((ROOT / "contracts/examples/result.json").read_text())
+        recipient = expected_terms["payTo"]
+        empty = {"queued": [], "needs_review": [], "missing_tables": []}
+        # A restarted checkout uses new merchant settings; retries must still use the stored binding.
+        with self.listening(FIXTURE_BUYER_JWK=key, NOGRA_CHECKOUT_RECIPIENT="0.0.11",
+                            NOGRA_CHECKOUT_FEE_PAYER="0.0.21") as port:
+            def assert_fresh_conflicts():
+                status, headers, body = self.send(port, path, headers=[("Payment-Signature", fresh["signature"])])
+                self.assertEqual((status, json.loads(body)), (409, {"error": "receipt_conflict"}))
+                self.assertNotIn("payment-response", headers)
+
+            assert_fresh_conflicts()
+            self.assertEqual(recover_settled(self.db, recipient, intake_bin), dict(empty, queued=[order_id]))
+            self.assertEqual(recover_settled(self.db, recipient, intake_bin), empty)
+            outputs = [{key: row[key] for key in ("answer", "evidence")} for row in expected_result["rows"]]
+            with patch("delivery.infer", side_effect=outputs) as model:
+                self.assertEqual(dispatch(self.db, "local", "fixture", 0),
+                                 {"order_id": order_id, "status": "delivered", "documents": 2})
+                self.assertEqual(recover_settled(self.db, recipient, intake_bin), empty)
+                self.assertEqual(dispatch(self.db, "local", "fixture", 0), {"status": "idle"})
+            self.assertEqual([call.args[:2] for call in model.call_args_list],
+                             [(order["question"], doc) for doc in order["documents"]])
+            assert_fresh_conflicts()
+            status, headers, body = self.send(port, path, headers=[("Payment-Signature", original["signature"])])
+            receipt = json.loads(body)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(base64.b64decode(headers["payment-response"])),
+                             {"success": True, "network": order["network"], "transaction": original["transactionId"]})
+            self.assertEqual(receipt, {"order_id": order_id, "status": "settled", "network": order["network"],
+                                       "asset": order["asset"], "amount_atomic": admitted["quote"]["amount_atomic"],
+                                       "recipient": recipient, "transaction_id": original["transactionId"]})
+
+        with loopback_server(handler_for(self.file)) as port:
+            url = f"http://127.0.0.1:{port}/api/orders/{order_id}"
+            with urlopen(url + "/result", timeout=5) as response:
+                self.assertEqual(json.load(response), expected_result)
+            with urlopen(url + "/snapshot", timeout=5) as response:
+                snapshot = json.load(response)
+            self.assertEqual((snapshot["status"], snapshot["receipt"]), ("delivered", receipt))
+        self.assertEqual(self.db.execute("SELECT operation FROM fixture_calls ORDER BY rowid").fetchall(),
+                         [("verify",), ("settle",)])
+        for table in ("payment_attempts", "paid_deliveries", "deliveries"):
+            self.assertEqual(self.db.execute(f"SELECT order_id FROM {table}").fetchall(), [(order_id,)], table)
