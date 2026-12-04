@@ -31,8 +31,52 @@ CREATE TABLE IF NOT EXISTS supervisor_agents (
  mission INTEGER NOT NULL REFERENCES supervisor_goals(id), ordinal INTEGER NOT NULL,
  tool TEXT NOT NULL, state TEXT NOT NULL, result TEXT, PRIMARY KEY (mission,ordinal)
 );
+CREATE TABLE IF NOT EXISTS supervisor_events (
+ mission INTEGER NOT NULL REFERENCES supervisor_goals(id), seq INTEGER NOT NULL,
+ at_unix_s INTEGER NOT NULL, type TEXT NOT NULL, ordinal INTEGER, reason TEXT,
+ PRIMARY KEY (mission, seq), FOREIGN KEY (mission, ordinal) REFERENCES supervisor_agents(mission, ordinal)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS supervisor_search USING fts5(goal);
 """
+
+
+class InvalidCapability(ValueError):
+    """The plan or checkpoint requested a capability outside the mission grant."""
+
+
+def record_event(db, mission, kind, ordinal=None, reason=None):
+    # The caller already holds the write transaction for this transition.
+    db.execute("INSERT INTO supervisor_events(mission,seq,at_unix_s,type,ordinal,reason) "
+               "SELECT ?,coalesce(max(seq),0)+1,?,?,?,? FROM supervisor_events WHERE mission=?",
+               (mission, int(time.time()), kind, ordinal, reason, mission))
+
+
+def timeline(mission, after):
+    """Read up to 100 committed events after a per-mission cursor without altering legacy history."""
+    if type(mission) is not int or not 1 <= mission < 2**63:
+        raise ValueError("Invalid mission ID.")
+    if type(after) is not int or not 0 <= after < 2**63:
+        raise ValueError("Invalid timeline cursor.")
+    try:
+        db = terminal.open_history(read_only=True)
+    except FileNotFoundError:
+        raise ValueError("Unknown mission.") from None
+    with closing(db):
+        db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND "
+                                           "name IN ('supervisor_goals','supervisor_events')")}
+        if ("supervisor_goals" not in tables or
+                not db.execute("SELECT 1 FROM supervisor_goals WHERE id=?", (mission,)).fetchone()):
+            raise ValueError("Unknown mission.")
+        rows = []
+        if "supervisor_events" in tables:
+            rows = db.execute("SELECT e.seq,e.at_unix_s,e.type,e.ordinal,a.tool,e.reason FROM supervisor_events e "
+                              "LEFT JOIN supervisor_agents a ON a.mission=e.mission AND a.ordinal=e.ordinal "
+                              "WHERE e.mission=? AND e.seq>? ORDER BY e.seq LIMIT 101", (mission, after)).fetchall()
+        events = [{"seq": seq, "at_unix_s": at, "type": kind, "child_id": f"{mission}.{pos}" if pos else None,
+                   "tool": tool, "reason": reason} for seq, at, kind, pos, tool, reason in rows[:100]]
+        return {"mission_id": mission, "events": events, "next_after": events[-1]["seq"] if events else after,
+                "has_more": len(rows) > 100}
 
 
 def structured_reply(instructions, text, schema, name):
@@ -74,6 +118,7 @@ def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS):
         cursor = db.execute("INSERT INTO supervisor_goals(goal,document,allowed,created,deadline,status) "
                             "VALUES(?,?,?,?,?,'new')", (goal, document, json.dumps(allowed), now, now+lifetime))
         mission = cursor.lastrowid
+        record_event(db, mission, "created")
         db.execute("INSERT INTO supervisor_search(rowid,goal) VALUES(?,?)", (mission,goal))
     return snapshot(db, mission)
 
@@ -101,10 +146,13 @@ def read_graph(db, mission):
             "external_data_allowed": False, "external_budget_tinybar": "0", "spent_tinybar": "0"}
 
 
-def revoke(db, mission, reason="Owner revoked this mission."):
+def revoke(db, mission, *, expired=False):
+    reason = "Mission deadline expired." if expired else "Owner revoked this mission."
     with db:
-        db.execute("UPDATE supervisor_goals SET status='cancelled', error=?, document=NULL WHERE id=? "
-                   "AND status NOT IN ('completed','cancelled','unsupported')", (reason, mission))
+        changed = db.execute("UPDATE supervisor_goals SET status='cancelled', error=?, document=NULL WHERE id=? "
+                             "AND status NOT IN ('completed','cancelled','unsupported')", (reason, mission))
+        if changed.rowcount:
+            record_event(db, mission, "cancelled", reason="deadline_expired" if expired else "owner_revoked")
         db.execute("UPDATE supervisor_agents SET state='cancelled' WHERE mission=? AND state IN ('pending','running')",
                    (mission,))
     return snapshot(db, mission)
@@ -130,7 +178,7 @@ def active(db, mission):
     if state["status"] in {"completed", "unsupported", "cancelled"}:
         return False
     if time.time() >= state["deadline"]:
-        revoke(db, mission, "Mission deadline expired.")
+        revoke(db, mission, expired=True)
         return False
     return True
 
@@ -149,7 +197,7 @@ def plan(goal, allowed):
     tasks = reply.get("tasks") if isinstance(reply, dict) and set(reply) == {"tasks"} else None
     if (not isinstance(tasks, list) or len(tasks) > len(allowed) or
             any(not isinstance(tool, str) or tool not in allowed for tool in tasks) or len(set(tasks)) != len(tasks)):
-        raise ValueError("Planner requested an invalid capability.")
+        raise InvalidCapability("Planner requested an invalid capability.")
     return tasks
 
 
@@ -173,10 +221,14 @@ def execute_tool(tool, document):
 
 def resume(db, mission):
     with execution_lock(db, mission):
-        if not active(db, mission):
-            return snapshot(db, mission)
-        try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not active(db, mission):
+                return snapshot(db, mission)
             state = snapshot(db, mission)
+            db.execute("UPDATE supervisor_goals SET status='running',error='' WHERE id=?", (mission,))
+            record_event(db, mission, "started" if state["status"] == "new" else "recovery_started")
+        try:
             if not state["agents"]:
                 tasks = plan(state["goal"], state["capabilities"])
                 with db:
@@ -186,6 +238,7 @@ def resume(db, mission):
                                    ("running" if tasks else "unsupported", mission))
                         db.executemany("INSERT INTO supervisor_agents VALUES(?,?,?,'pending',NULL)",
                                        [(mission, i, task) for i, task in enumerate(tasks, 1)])
+                        record_event(db, mission, "planned" if tasks else "unsupported")
                         if not tasks:
                             db.execute("UPDATE supervisor_goals SET document=NULL WHERE id=?", (mission,))
             for pos, tool in db.execute("SELECT ordinal,tool FROM supervisor_agents WHERE mission=? "
@@ -197,10 +250,11 @@ def resume(db, mission):
                     allowed, document = db.execute("SELECT allowed,document FROM supervisor_goals WHERE id=?",
                                                    (mission,)).fetchone()
                     if tool not in json.loads(allowed):
-                        raise ValueError("Capability not granted.")
+                        raise InvalidCapability("Capability not granted.")
                     db.execute("UPDATE supervisor_goals SET status='running',error='' WHERE id=?", (mission,))
                     db.execute("UPDATE supervisor_agents SET state='running' WHERE mission=? AND ordinal=?",
                                (mission, pos))
+                    record_event(db, mission, "child_started", pos)
                 result = execute_tool(tool, document)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
@@ -208,15 +262,24 @@ def resume(db, mission):
                         break
                     db.execute("UPDATE supervisor_agents SET state='completed',result=? WHERE mission=? AND ordinal=?",
                                (json.dumps(result, ensure_ascii=False), mission, pos))
+                    record_event(db, mission, "child_completed", pos)
             with db:
-                db.execute("UPDATE supervisor_goals SET status='completed', document=NULL WHERE id=? "
-                           "AND status='running' AND NOT EXISTS (SELECT 1 FROM supervisor_agents "
-                           "WHERE mission=? AND state!='completed')", (mission, mission))
+                changed = db.execute("UPDATE supervisor_goals SET status='completed', document=NULL WHERE id=? "
+                                     "AND status='running' AND NOT EXISTS (SELECT 1 FROM supervisor_agents "
+                                     "WHERE mission=? AND state!='completed')", (mission, mission))
+                if changed.rowcount:
+                    record_event(db, mission, "completed")
         except (ValueError, OSError) as exc:
             with db:
-                db.execute("UPDATE supervisor_goals SET status='failed',error=? WHERE id=? AND status!='cancelled'",
-                           (str(exc), mission))
-                db.execute("UPDATE supervisor_agents SET state='failed' WHERE mission=? AND state='running'", (mission,))
+                changed = db.execute("UPDATE supervisor_goals SET status='failed',error=? WHERE id=? AND status='running'",
+                                     (str(exc), mission))
+                if changed.rowcount:
+                    reason = "invalid_capability" if isinstance(exc, InvalidCapability) else "execution_error"
+                    children = db.execute("UPDATE supervisor_agents SET state='failed' WHERE mission=? AND state='running' "
+                                          "RETURNING ordinal", (mission,)).fetchall()
+                    for (pos,) in sorted(children):
+                        record_event(db, mission, "child_failed", pos, reason)
+                    record_event(db, mission, "failed", reason=reason)
         return snapshot(db, mission)
 
 
@@ -225,11 +288,13 @@ def dispatch(request):
         raise ValueError("Expected version 1.")
     method = request.get("method")
     fields = {"create": {"goal","document","lifetime","allow_tools"}, "list": set(), "recall":{"query"},
-              "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
+              "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
               "tools.list": set(), "workspace.inspect": {"path"}, "workspace.test": {"path"},
               "workspace.suggest": {"path", "filename", "goal"}, "service.discover": {"query"}}
     if not isinstance(method,str) or method not in fields or set(request) - fields[method] - {"method","version"}:
         raise ValueError("Unknown method or argument.")
+    if method == "timeline":
+        return timeline(request.get("mission_id"), request.get("after", 0))
     if method == "tools.list":
         return [
             {"id": tool, "role": role, "effect": "read", "description": TOOL_DESCRIPTIONS[tool],

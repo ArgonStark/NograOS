@@ -81,6 +81,9 @@ def cli(argv=None):
     suggest.add_argument("filename")
     suggest.add_argument("goal")
     actions.add_parser("recall").add_argument("query")
+    events = actions.add_parser("timeline", help="read recorded mission transitions")
+    events.add_argument("mission_id", type=int)
+    events.add_argument("--after", type=int, default=0, help="return events after this sequence number")
     for name in ("get", "resume", "cancel"):
         actions.add_parser(name).add_argument("mission_id", type=int)
     args = parser.parse_args(argv)
@@ -93,6 +96,8 @@ def cli(argv=None):
         if args.action == "run":
             print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
             result = call("resume", mission_id=result["mission_id"])
+    elif args.action == "timeline":
+        result = call("timeline", mission_id=args.mission_id, after=args.after)
     elif args.action == "recall":
         result = call("recall", query=args.query)
     elif args.action == "list":
