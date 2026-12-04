@@ -63,6 +63,9 @@ def main():
         if service["id"] == "evidence-extraction":
             extract.add_arguments(entry)
             entry.set_defaults(run=invoke_extraction)
+        elif service["id"] == "text-inference":
+            text_inference.arguments(entry)
+            entry.set_defaults(run=text_inference.invoke)
         elif service["id"] == "csv-to-records":
             entry.add_argument("input", help="CSV file path, or - for standard input")
             entry.set_defaults(run=invoke_csv, limits=service["input"]["limits"])

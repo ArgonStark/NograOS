@@ -22,14 +22,15 @@ assert.equal(message.parts.length, 1);
 const [part] = message.parts;
 assert.equal(part.mediaType, 'application/json');
 assert.deepEqual(part.data, catalog);
-assert.deepEqual(part.data.services.map(service => service.id), ['evidence-extraction', 'csv-to-records']);
-const [extraction, csv] = part.data.services;
+assert.deepEqual(part.data.services.map(service => service.id), ['evidence-extraction', 'csv-to-records', 'text-inference']);
+const [extraction, csv, inference] = part.data.services;
 assert.equal(extraction.public_quote.mode, 'quote-only');
 assert.equal(extraction.public_quote.url, 'https://nograos.com/api/quotes');
 assert.equal(extraction.public_quote.authorization, 'per-order-bearer');
 assert.equal(extraction.public_quote.unsigned_challenge.requires_available_capacity, true);
 assert.equal(extraction.public_quote.unsigned_challenge.accepts_payment_signatures, false);
 assert.equal(csv.public_quote, undefined);
+assert.equal(inference.public_quote, undefined);
 for (const service of part.data.services) {
   assert.equal(service.purchase_enabled, false);
   assert.equal(service.public_invoke_enabled, false);

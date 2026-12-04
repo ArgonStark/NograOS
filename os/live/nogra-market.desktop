@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NograOS Inference Market
+Comment=Run a local text prompt or request a price for document extraction
+Exec=/usr/local/bin/nogra-market
+Icon=system-search
+Terminal=false
+Categories=Office;
+Keywords=Inference;Marketplace;Agents;Quotes;

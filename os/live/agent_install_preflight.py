@@ -50,6 +50,14 @@ def check_agent(root, *, check_local_model=False):
         def log_message(self, *_):
             pass
 
+        def do_GET(self):
+            observed.append((self.path, None, None))
+            data = json.dumps({'data': [{'id': 'release-fixture'}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             observed.append((self.path, body['model'], body['messages'][-1]['content']))
@@ -73,6 +81,8 @@ def check_agent(root, *, check_local_model=False):
         # Reserve one loopback port and start listening only after observing the offline launch.
         with HTTPServer(('127.0.0.1', 0), Planner, bind_and_activate=False) as server:
             server.server_bind()
+            status = launch(server.server_port, '/status')
+            assert 'Local planner unavailable' in status and 'release-fixture' in status and not state.exists()
             output = launch(server.server_port, question)
             assert 'Mission 1 · failed' in output and f'127.0.0.1:{server.server_port}' in output
             assert 'Start your local llama.cpp server' in output and 'release-fixture' in output
@@ -80,11 +90,13 @@ def check_agent(root, *, check_local_model=False):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
+                status = launch(server.server_port, '/status')
+                assert 'lists the configured model "release-fixture"' in status
                 output = launch(server.server_port, question)
             finally:
                 server.shutdown()
                 thread.join()
-        assert observed == [('/v1/chat/completions', 'release-fixture', question)]
+        assert observed == [('/v1/models', None, None), ('/v1/chat/completions', 'release-fixture', question)]
         assert 'Mission 2 · completed' in output and 'Root disk (/)' in output
         dbfile = state / 'nograos/agent-terminal/missions.sqlite3'
         assert dbfile.stat().st_mode & 0o077 == 0 and dbfile.parent.stat().st_mode & 0o077 == 0

@@ -1,8 +1,8 @@
 # NograOS A2A service directory
 
-The `list-available-services` skill reads the public catalog from `contracts/services.json` at startup. Its single JSON data part contains the complete catalog, including each service's `public_invoke_enabled` and `purchase_enabled` values. Both services currently have both flags set to `false`. [Canonical service catalog](../../contracts/services.json)
+The `list-available-services` skill reads the public catalog from `contracts/services.json` at startup. Its single JSON data part contains the complete catalog, including each service's `public_invoke_enabled` and `purchase_enabled` values. All entries currently have both flags set to `false`. [Canonical service catalog](../../contracts/services.json)
 
-The evidence-extraction row also advertises its HTTP quote pilot, per-order bearer format, unsigned challenge conditions and [buyer instructions](../../contracts/order-v1.md#public-price-quote). The directory's only A2A method for buyers still lists services. A buyer can take the terms to the separate HTTP endpoint to request a price. CSV conversion remains local.
+The evidence-extraction row also advertises its HTTP quote pilot, per-order bearer format, unsigned challenge conditions and [buyer instructions](../../contracts/order-v1.md#public-price-quote). The directory's only A2A method for buyers still lists services. A buyer can take the terms to the separate HTTP endpoint to request a price. CSV conversion and general text inference run locally.
 
 ## Run locally
 
@@ -20,6 +20,7 @@ In a second terminal in the same package, run `npm run smoke`. The client discov
 ```text
 evidence-extraction purchase_enabled=false
 csv-to-records purchase_enabled=false
+text-inference purchase_enabled=false
 ```
 
 The card declares the `JSONRPC` binding and protocol version `1.0`. POST to `/a2a/v1` with `A2A-Version: 1.0` and `Content-Type: application/json`. The request body is limited to 16 KiB. A minimal request follows.

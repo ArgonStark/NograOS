@@ -27,7 +27,7 @@ class LocalServiceTests(unittest.TestCase):
         self.assertEqual(found.returncode, 0, found.stderr)
         catalog = json.loads(found.stdout)
         self.assertEqual(catalog, CATALOG_DATA)
-        self.assertEqual([s["id"] for s in catalog["services"]], ["evidence-extraction", "csv-to-records"])
+        self.assertEqual([s["id"] for s in catalog["services"]], ["evidence-extraction", "csv-to-records", "text-inference"])
         for service in catalog["services"]:
             self.assertIs(service["purchase_enabled"], False)
             self.assertIs(service["public_invoke_enabled"], False)

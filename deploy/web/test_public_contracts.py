@@ -80,7 +80,7 @@ class PublicContractTests(unittest.TestCase):
             parser.feed(response.read().decode("utf-8"))
         self.assertEqual([urljoin("/", path) for path in parser.links], [CATALOG])
         catalog = json.loads(self.get_public_file(CATALOG))
-        extraction, conversion = catalog["services"]
+        extraction, conversion, inference = catalog["services"]
         for descriptor in catalog["services"]:
             self.assertIs(descriptor["purchase_enabled"], False)
             self.assertIs(descriptor["public_invoke_enabled"], False)
@@ -96,6 +96,8 @@ class PublicContractTests(unittest.TestCase):
         self.assertTrue(challenge["requires_available_capacity"])
         self.assertFalse(challenge["accepts_payment_signatures"])
         self.assertNotIn("public_quote", conversion)
+        self.assertNotIn("public_quote", inference)
+        self.assertEqual(inference["input"]["limits"]["max_prompt_bytes"], 8192)
         guide = urlsplit(urljoin(CATALOG, pilot["instructions"]))
         self.assertEqual((guide.path, guide.fragment), (CONTRACT, "public-price-quote"))
         self.assertIn(b"## Public price quote", self.get_public_file(guide.path))
@@ -134,7 +136,7 @@ class PublicContractTests(unittest.TestCase):
             "/" + path.relative_to(DIST).as_posix()
             for path in (DIST / "contracts").rglob("*") if path.is_file()
         }
-        self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE} | EXAMPLES)
+        self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE, "/contracts/examples/text-inference.json"} | EXAMPLES)
         for path in ("/contracts/service-profile/README.md", "/contracts/service-profile/test_profile.py",
                      "/deploy/web/Caddyfile", "/runtime/serve.py", "/api/orders/sample-001/result", "/.env"):
             with self.subTest(path=path):

@@ -10,20 +10,27 @@ if [ "$ID" != debian ] || [ "$VERSION_ID" != 13 ] || [ "$(id -u)" -eq 0 ]; then
     echo "Run as a regular user on Debian 13; live-build will use sudo." >&2
     exit 1
 fi
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "Usage: os/live/build.sh NEW_BUILD_DIRECTORY [MISSION_CONTROL_DIST]" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 3 ]; then
+    echo "Usage: os/live/build.sh NEW_BUILD_DIRECTORY [MISSION_CONTROL_DIST [NATIVE_BUYER_DIST]]" >&2
     exit 2
 fi
 for tool in cargo cc lb sudo sha256sum python3; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
 src=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-if [ "$#" -eq 2 ]; then
+web="$src/apps/mission-control"
+if [ "$#" -ge 2 ]; then
     web_dist=$(CDPATH= cd -- "$2" && pwd)
 else
-    web="$src/apps/mission-control"
     (cd "$web" && npm ci && npm run build)
     web_dist="$web/dist"
+fi
+if [ "$#" -eq 3 ]; then
+    buyer_dist=$(CDPATH= cd -- "$3" && pwd)
+else
+    if [ "$#" -eq 2 ]; then (cd "$web" && npm ci); fi
+    (cd "$web" && npm run build:native-buyer)
+    buyer_dist="$web/native-dist"
 fi
 test -s "$web_dist/index.html" || { echo "Missing Mission Control build" >&2; exit 1; }
 mkdir -- "$1"
@@ -55,6 +62,7 @@ install -Dm644 "$src/os/live/nogra-boot-check.service" "$units/nogra-boot-check.
 mkdir -p "$units/multi-user.target.wants"
 ln -s ../nogra-boot-check.service "$units/multi-user.target.wants/nogra-boot-check.service"
 "$src/os/live/install-mission-control.sh" "$src" "$root" "$web_dist"
+"$src/os/live/install-inference-market.sh" "$src" "$root" "$buyer_dist"
 sudo lb build
 sha256sum live-image-amd64.hybrid.iso > SHA256SUMS
 echo "Image and SHA256SUMS in $work"
