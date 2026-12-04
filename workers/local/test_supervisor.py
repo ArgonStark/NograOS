@@ -1,0 +1,84 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import supervisor
+import mission_rpc
+
+
+class SupervisorTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = patch.dict(os.environ, {"XDG_STATE_HOME":state.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def send(self, method, **args):
+        return supervisor.dispatch({"version":1,"method":method,**args})
+
+    def test_role_graph_and_recall_after_reopening(self):
+        m = self.send("create", goal="disk report and summary", document="Workers reported ready.")
+        evidence = {"summary":"Worker is ready.", "evidence":"reported ready"}
+        with patch.object(supervisor, "structured_reply", side_effect=[{"tasks":["disk","summary"]}, evidence]):
+            result = self.send("resume", mission_id=m["mission_id"])
+        self.assertEqual(result["status"], "completed")
+        disk, reader = result["agents"]
+        self.assertEqual(disk["parent"], reader["parent"])
+        self.assertGreater(disk["result"]["total_bytes"], 0)
+        self.assertEqual(reader["result"], evidence)
+        self.assertEqual(reader["capabilities"], ["summary"])
+        self.assertFalse(result["external_data_allowed"])
+        self.assertEqual(self.send("recall",query="disk report"), [result])
+        self.assertEqual(self.send("resume",mission_id=m["mission_id"]), result)
+
+    def test_ungranted_tool_and_out_of_contract_fields(self):
+        m = self.send("create", goal="summarize everything")
+        with patch.object(supervisor, "structured_reply", return_value={"tasks":["summary"]}):
+            state = self.send("resume", mission_id=m["mission_id"])
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["agents"], [])
+        with self.assertRaises(ValueError):
+            self.send("resume", mission_id=m["mission_id"], file="/etc/passwd")
+
+    def test_completed_child_not_replayed_when_retrying_failed_summary(self):
+        m = self.send("create", goal="disk and summary", document="Source text.")
+        with patch.object(supervisor,"structured_reply",side_effect=[{"tasks":["disk","summary"]},
+                          {"summary":"x","evidence":"fabricated"}]):
+            state = self.send("resume", mission_id=m["mission_id"])
+        self.assertEqual([a["status"] for a in state["agents"]], ["completed","failed"])
+        with patch.object(supervisor.terminal,"measure",side_effect=AssertionError), patch.object(
+                supervisor, "structured_reply", return_value={"summary":"Source.", "evidence":"Source"}):
+            self.assertEqual(self.send("resume",mission_id=m["mission_id"])["status"],"completed")
+
+    def test_revocation_during_running_child_prevents_next_child_and_discards_late_result(self):
+        m = self.send("create", goal="disk and memory")
+        mid = m["mission_id"]
+        def cancel_on_measure(tool, document):
+            self.send("cancel", mission_id=mid)
+            return {"available_bytes":1, "total_bytes":2}
+        with patch.object(supervisor,"plan",return_value=["disk","memory"]), patch.object(
+                supervisor,"execute_tool",side_effect=cancel_on_measure) as tools:
+            result = self.send("resume", mission_id=mid)
+        self.assertEqual(tools.call_count, 1)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertTrue(all(a["result"] is None for a in result["agents"]))
+        self.assertEqual(self.send("resume", mission_id=mid),result)
+
+    def test_deadline_and_file_boundary(self):
+        with patch.object(supervisor.time,"time",return_value=100):
+            mid = self.send("create",goal="disk",lifetime=1)["mission_id"]
+        with patch.object(supervisor.time,"time",return_value=102), patch.object(
+                supervisor,"plan",side_effect=AssertionError):
+            self.assertEqual(self.send("resume",mission_id=mid)["status"],"cancelled")
+        with tempfile.TemporaryDirectory() as root:
+            link = Path(root) / "link"
+            link.symlink_to("/etc/hosts")
+            with self.assertRaises(OSError):
+                mission_rpc.read_attachment(link)
+            file = Path(root) / "large"
+            file.write_bytes(b"a"*8193)
+            with self.assertRaises(ValueError):
+                mission_rpc.read_attachment(file)
