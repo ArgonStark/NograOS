@@ -6,7 +6,7 @@ import { readWalletBalance, walletConfig } from "./walletBalance";
 const account = "0.0.987654321012345678";
 const config = { kind: "configured", account } as const;
 const signal = new AbortController().signal;
-const reply = (amount: string, id = account) => `{"account":"${id}","deleted":false,"balance":{"balance":${amount}}}`;
+const reply = (amount: string, id = account) => `{"account":"${id}","deleted":false,"balance":{"balance":${amount},"timestamp":null}}`;
 
 it("requires a numeric owner account and an explicit mainnet deployment", () => {
   expect(walletConfig()).toEqual({kind: "unconfigured"});
@@ -40,4 +40,29 @@ it("distinguishes a missing account, an outage and an invalid balance", async ()
     fetcher.mockResolvedValueOnce(new Response(body));
     expect(await readWalletBalance(config, signal, fetcher)).toEqual({kind: "invalid-response"});
   }
+});
+
+it.each([
+  ["1800000000", "2027-01-15T08:00:00.000000000Z"],
+  ["1800000000.1", "2027-01-15T08:00:00.100000000Z"],
+  ["1800000000.000001", "2027-01-15T08:00:00.000001000Z"],
+  ["1800000000.000000001", "2027-01-15T08:00:00.000000001Z"],
+  [null, undefined],
+])("keeps the balance and reads Mirror timestamp %s exactly", async (timestamp, balanceAt) => {
+  const body = JSON.stringify({ account, deleted: false, balance: { balance: 42, timestamp } });
+  const result = await readWalletBalance(config, signal, vi.fn().mockResolvedValue(new Response(body)));
+  expect(result).toMatchObject({ kind: "ready", tinybar: "42", balanceAt, observedAt: expect.any(String) });
+});
+
+it.each([
+  '{"balance":42}',
+  '{"balance":42,"timestamp":null,"timestamp":"1800000000.1"}',
+  '{"balance":42,"timestamp":"1800000000","timestamp":null}',
+  '{"balance":42,"timestamp":"1800000000","timestamp":"1800000000.1"}',
+  '{"balance":42,"timestamp":{}}', '{"balance":42,"timestamp":1800000000}',
+  '{"balance":42,"timestamp":"1800000000."}', '{"balance":42,"timestamp":"1800000000.1234567890"}',
+])("rejects a missing, repeated or malformed Mirror timestamp in %s", async balance => {
+  const body = `{"account":"${account}","deleted":false,"balance":${balance}}`;
+  expect(await readWalletBalance(config, signal, vi.fn().mockResolvedValue(new Response(body))))
+    .toEqual({ kind: "invalid-response" });
 });

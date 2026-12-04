@@ -54,12 +54,14 @@ export async function readWalletBalance(config: Extract<WalletConfig, { kind: "c
       || amount?.type !== "number") return { kind: "invalid-response" };
   const tinybar = text.slice(amount.offset, amount.offset + amount.length);
   if (!/^(0|[1-9][0-9]{0,18})$/.test(tinybar) || BigInt(tinybar) > MAX_INT64) return { kind: "invalid-response" };
-  const timestamp = field(balance, "timestamp")?.value;
+  const timestamp = field(balance, "timestamp");
+  if (!timestamp) return { kind: "invalid-response" };
   let balanceAt: string | undefined;
-  if (timestamp != null) {
-    if (typeof timestamp !== "string" || !/^\d{1,10}\.\d{9}$/.test(timestamp)) return { kind: "invalid-response" };
-    const [seconds, nanos] = timestamp.split(".");
-    balanceAt = new Date(Number(seconds) * 1000).toISOString().slice(0, 19) + "." + nanos + "Z";
+  if (timestamp.type !== "null") {
+    const parts = timestamp.type === "string" && /^(\d{1,10})(?:\.(\d{1,9}))?$/.exec(timestamp.value);
+    if (!parts) return { kind: "invalid-response" };
+    const [, seconds, fraction = ""] = parts;
+    balanceAt = new Date(Number(seconds) * 1000).toISOString().slice(0, 19) + "." + fraction.padEnd(9, "0") + "Z";
   }
   return { kind: "ready", tinybar, observedAt: new Date().toISOString(), balanceAt };
 }
