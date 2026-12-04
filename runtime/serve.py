@@ -9,6 +9,7 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
+import context_channel
 
 ROUTE = re.compile(r"/api/orders/([a-zA-Z0-9_-]{1,64})/(snapshot|result)")
 
@@ -54,6 +55,23 @@ def add_delivery(snapshot, delivery):
                 snapshot["steps"].append({"status": label, "at_unix_s": when})
         snapshot["completed_inference_ms"] = elapsed or 0
     return snapshot
+
+
+def add_model_context(db, snapshot):
+    order_id = snapshot["order_id"]
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_checks'").fetchone():
+        return
+    if not db.execute("SELECT 1 FROM context_checks WHERE order_id=?", (order_id,)).fetchone():
+        return
+    check = context_channel.status(db, order_id)
+    summary = {"state": check["state"]}
+    if check["state"] in ("fits", "too_large"):
+        report = check["report"]
+        summary.update(valid_until_unix_s=check["valid_until_unix_s"],
+                       context_tokens=report["context_tokens"],
+                       reserved_output_tokens=report["reserved_output_tokens"],
+                       prompt_tokens=[doc["prompt_tokens"] for doc in report["documents"]])
+    snapshot["model_context"] = summary
 
 
 def handler_for(database, web_root=None, *, order_id=None):
@@ -108,6 +126,7 @@ def handler_for(database, web_root=None, *, order_id=None):
                         if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
                             raise ValueError("mismatched stored snapshot")
                         if route[2] == "snapshot":
+                            add_model_context(db, snapshot)
                             events = read_tool_events(db, route[1], snapshot.get("mission_id"))
                             if events:
                                 snapshot["local_tool_events"] = events
