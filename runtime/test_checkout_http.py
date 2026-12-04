@@ -8,12 +8,14 @@ import json
 import os
 from pathlib import Path
 import select
+import secrets
 import sqlite3
 import subprocess
 import time
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 
+import quote_http
 from delivery import dispatch, recover_settled
 from serve import handler_for
 from worker_channel import handler_for as worker_handler, post, work_once
@@ -206,12 +208,26 @@ class CheckoutHttpTests(CapacityFixture):
         order["delivery_window_secs"] = 180
         order_id = order["order_id"]
         path = f"/api/orders/{order_id}/payment"
-        admitted = json.loads(subprocess.check_output(
-            ["cargo", "run", "--quiet", "--offline", "--locked", "-p", "nogra-intake", "--", "--stdin", self.file],
-            input=json.dumps(order).encode(), cwd=ROOT))
         metadata = subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--no-deps",
                                             "--format-version", "1"], cwd=ROOT)
         intake_bin = Path(json.loads(metadata)["target_directory"]) / "debug/nogra-intake"
+        if worker_claim:
+            subprocess.run(["cargo", "build", "--quiet", "--offline", "--locked", "-p", "nogra-intake"],
+                           check=True, cwd=ROOT)
+            buyer_key = secrets.token_hex(32)
+            api_key = "privateQuoteListenerFixtureOnly1234"
+            buyer_api = quote_http.handler_for(self.file, intake_bin, api_key, buyer_results=True)
+            with loopback_server(buyer_api) as port:
+                request = Request(f"http://127.0.0.1:{port}/api/quotes", data=json.dumps(order).encode(),
+                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key,
+                                           "Nogra-Result-Token": buyer_key})
+                with urlopen(request, timeout=5) as response:
+                    admitted = json.load(response)
+                    self.assertEqual(response.getheader("Link"), f'</api/orders/{order_id}/result>; rel="result"')
+        else:
+            admitted = json.loads(subprocess.check_output(
+                ["cargo", "run", "--quiet", "--offline", "--locked", "-p", "nogra-intake", "--", "--stdin", self.file],
+                input=json.dumps(order).encode(), cwd=ROOT))
         self.measure(self.db, order_id)
         self.offer()
         with self.listening() as port:
@@ -270,6 +286,12 @@ class CheckoutHttpTests(CapacityFixture):
                                        "asset": order["asset"], "amount_atomic": admitted["quote"]["amount_atomic"],
                                        "recipient": recipient, "transaction_id": original["transactionId"]})
 
+        if worker_claim:
+            with loopback_server(buyer_api) as port:
+                request = Request(f"http://127.0.0.1:{port}/api/orders/{order_id}/result",
+                                  headers={"Authorization": "Bearer " + buyer_key})
+                with urlopen(request, timeout=5) as response:
+                    self.assertEqual(json.load(response), expected_result)
         with loopback_server(handler_for(self.file)) as port:
             url = f"http://127.0.0.1:{port}/api/orders/{order_id}"
             with urlopen(url + "/result", timeout=5) as response:

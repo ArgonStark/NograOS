@@ -51,3 +51,26 @@ Read the result on the queue host:
 `pending` and `checking` indicate work in progress. A completed check returns `fits` or `too_large`, the prompt token count for each document, the request and model-profile digests, and an expiration time. The queue checks the original quote and request again when accepting and reading the result. Reports expire at the earliest of 20 seconds after completion, the end of the 40-second worker lease, or the quote deadline. To refresh an expired report while the quote remains valid, request another check. A worker that cannot measure the request releases its lease for retry. If the worker disconnects, another worker can reclaim unfinished work after lease expiry.
 
 This channel measures prompt size. A purchase implementation must match the expected profile, obtain a capacity reservation, and verify both at the point it accepts a first payment attempt. The context check itself never creates a delivery or payment.
+
+## Private buyer result reads
+
+Start the private quote service with the rebuilt `nogra-intake` binary and `--buyer-results`
+to support order-specific result reads. A buyer generates 32 random bytes with a cryptographic
+random source and keeps their 64-character lowercase hex encoding. Use a fresh secret for
+each order and retain it across retries.
+
+| Request | Credentials | Response |
+| --- | --- | --- |
+| `POST /api/quotes` | Existing intake bearer plus `Nogra-Result-Token: <buyer secret>` | The original admission snapshot. An approved quote also includes `Link: </api/orders/ORDER_ID/result>; rel="result"`. |
+| `GET /api/orders/ORDER_ID/result` on the same quote listener | `Authorization: Bearer <buyer secret>` | The existing order result JSON once a paid delivery has completed. |
+
+Admission and the SHA-256 digest of the decoded secret commit in one SQLite transaction.
+A retry must present the original order content and secret. A conflicting request returns
+409. Orders created without a buyer token keep their original quote workflow and cannot
+acquire one later. Losing the secret also loses access to this reader. Send the secret
+only in the named headers over the private tunnel or a trusted TLS connection.
+
+Result responses use `Cache-Control: no-store`. Missing or malformed credentials return 401.
+Unknown orders, mismatched credentials and undelivered results share a 404 response.
+The option is off by default. This listener binds to loopback; the public Caddy routes keep
+the order API disabled.

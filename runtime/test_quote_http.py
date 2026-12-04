@@ -1,9 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stderr
+import hashlib
 import http.client
 from http.server import HTTPServer
 import io
 import json
 import select
+import secrets
 from pathlib import Path
 import socket
 import sqlite3
@@ -15,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import context_channel
+from delivery import SCHEMA as DELIVERY_SCHEMA
 import quote_http
 
 
@@ -61,6 +65,135 @@ class QuoteHTTPTests(unittest.TestCase):
                 self.assertNotIn(private, raw)
                 self.assertNotIn(private, self.log.getvalue().encode())
             return response.status, json.loads(raw)
+
+    def buyer_http(self, method, path, *, headers=(), order=None, port=None):
+        data = json.dumps(order).encode() if order is not None else None
+        with closing(http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=5)) as conn:
+            conn.putrequest(method, path)
+            for name, value in headers:
+                conn.putheader(name, value)
+            if data is not None:
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", str(len(data)))
+            conn.endheaders(data)
+            res = conn.getresponse()
+            self.assertEqual(res.getheader("Cache-Control"), "no-store")
+            return res.status, json.loads(res.read()), res.getheader("Link")
+
+    def bind(self, order, key, *, port=None):
+        headers = [("Authorization", "Bearer " + TOKEN), ("Nogra-Result-Token", key)]
+        return self.buyer_http("POST", "/api/quotes", headers=headers, order=order, port=port)
+
+    def test_opt_in_and_original_admission_control_the_result_binding(self):
+        key = secrets.token_hex(32)
+        other = secrets.token_hex(32)
+        order_id = self.order["order_id"]
+        url = f"/api/orders/{order_id}/result"
+        self.assertEqual(self.bind(self.order, key)[0], 400)
+        self.assertEqual(self.buyer_http("GET", url)[0], 404)
+        self.assertFalse(self.db.exists())
+        self.server.RequestHandlerClass = quote_http.handler_for(self.db, self.binary, TOKEN, buyer_results=True)
+        for invalid in ("", "x" * 64, "ab" * 31, "ABCDEF" * 11):
+            self.assertEqual(self.bind(self.order, invalid)[0], 400)
+        auth = [("Authorization", "Bearer " + TOKEN)]
+        self.assertEqual(self.buyer_http("POST", "/api/quotes", order=self.order,
+                                        headers=auth + [("Nogra-Result-Token", key)] * 2)[0], 400)
+        self.assertEqual(self.buyer_http("POST", "/api/quotes", order=self.order,
+                                        headers=[("Nogra-Result-Token", key)])[0], 401)
+        self.assertFalse(self.db.exists())
+
+        legacy = dict(self.order, order_id="legacy")
+        self.assertEqual(self.send(json.dumps(legacy))[0], 200)
+        self.assertEqual(self.bind(legacy, key)[0], 409)
+        self.assertEqual(self.send(json.dumps(legacy))[0], 200)
+        initial = self.bind(self.order, key)
+        self.assertEqual((initial[0], initial[2]), (200, f'<{url}>; rel="result"'))
+        self.assertEqual(self.bind(dict(reversed(list(self.order.items()))), key), initial)
+        self.assertEqual(self.bind(self.order, other)[0], 409)
+        self.assertEqual(self.bind(dict(self.order, question="different"), key)[0], 409)
+        self.assertEqual(self.send(json.dumps(self.order))[0], 409)
+        self.assertEqual(self.bind(dict(self.order, order_id="second"), key)[0], 409)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT order_id,token_digest FROM result_readers").fetchall(),
+                             [(order_id, hashlib.sha256(bytes.fromhex(key)).hexdigest())])
+            self.assertFalse(db.execute("SELECT 1 FROM admissions WHERE order_id='second'").fetchone())
+        for secret in (key, other):
+            self.assertNotIn(secret, repr(initial))
+            self.assertNotIn(secret.encode(), self.db.read_bytes())
+            self.assertNotIn(secret, self.log.getvalue())
+
+    def test_result_read_requires_that_orders_bearer_and_a_paid_delivery(self):
+        self.server.RequestHandlerClass = quote_http.handler_for(self.db, self.binary, TOKEN, buyer_results=True)
+        keys = [secrets.token_hex(32) for _ in range(2)]
+        results = []
+        for n, key in enumerate(keys):
+            order_id = f"buyer-{n}"
+            order = dict(self.order, order_id=order_id)
+            self.assertEqual(self.bind(order, key)[0], 200)
+            results.append({"order_id": order_id, "rows": [{"id": "notice", "answer": str(n), "evidence": PRIVATE}]})
+
+        def read(n, key):
+            return self.buyer_http("GET", f"/api/orders/buyer-{n}/result", headers=[("Authorization", "Bearer " + key)])
+
+        self.assertEqual(read(0, keys[0])[0], 404)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript(DELIVERY_SCHEMA)
+            for n, result in enumerate(results):
+                db.execute("INSERT INTO deliveries(order_id,state,queued_s,result_json) VALUES(?,'delivered',1,?)",
+                           (result["order_id"], json.dumps(result)))
+        self.assertEqual(read(0, keys[0])[0], 404)  # A manually completed demo job has no paid-delivery record.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            for n, result in enumerate(results):
+                db.execute("INSERT INTO paid_deliveries VALUES(?,?,?)", (result["order_id"], f"test-receipt-{n}", "{}"))
+            db.execute("UPDATE deliveries SET state='running' WHERE order_id='buyer-1'")
+        self.assertEqual(read(0, keys[0]), (200, results[0], None))
+        self.assertEqual(read(0, keys[0]), (200, results[0], None))
+        self.assertEqual(read(1, keys[1])[0], 404)
+        self.assertEqual(read(0, keys[1]), read(1, keys[0]))
+        self.assertEqual(read(0, keys[1]), (404, {"error": "result_unavailable"}, None))
+        no_access = self.buyer_http("GET", "/api/orders/buyer-0/result")
+        self.assertEqual(no_access[0], 401)
+        self.assertEqual(self.buyer_http("GET", "/api/orders/buyer-0/result",
+                                        headers=[("Authorization", "Bearer " + keys[0])] * 2), no_access)
+        self.assertEqual(read(0, TOKEN), no_access)
+        self.assertEqual(self.buyer_http("GET", "/api/orders/buyer-0/result?token=" + keys[0])[0], 404)
+        self.assertEqual(self.buyer_http("GET", "/api/orders/buyer-0/snapshot",
+                                        headers=[("Authorization", "Bearer " + keys[0])])[0], 404)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE deliveries SET state='delivered' WHERE order_id='buyer-1'")
+        self.assertEqual(read(1, keys[1]), (200, results[1], None))
+        # Losing the original admission also revokes this result grant.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE admissions SET request_json='{}' WHERE order_id='buyer-0'")
+        self.assertEqual(read(0, keys[0])[0], 404)
+        # A partial restore with orphaned delivery rows cannot reassign old results to a new buyer.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM admissions WHERE order_id='buyer-0'")
+        new_key = secrets.token_hex(32)
+        self.assertEqual(self.bind(dict(self.order, order_id="buyer-0"), new_key)[0], 409)
+        self.assertEqual(read(0, new_key)[0], 404)
+        for key in keys:
+            self.assertNotIn(key, self.log.getvalue())
+
+    def test_concurrent_admission_has_exactly_one_reader(self):
+        handler = quote_http.handler_for(self.db, self.binary, TOKEN, buyer_results=True)
+        self.server.RequestHandlerClass = handler
+        keys = [secrets.token_hex(32) for _ in range(2)]
+        with HTTPServer(("127.0.0.1", 0), handler) as other:
+            thread = threading.Thread(target=other.serve_forever)
+            thread.start()
+            try:
+                with ThreadPoolExecutor(2) as pool:
+                    futures = [pool.submit(self.bind, self.order, key, port=port)
+                               for key, port in zip(keys, [self.port, other.server_port])]
+                    statuses = [future.result()[0] for future in futures]
+            finally:
+                other.shutdown()
+                thread.join()
+        self.assertEqual(sorted(statuses), [200, 409])
+        winner = statuses.index(200)
+        self.assertEqual(self.bind(self.order, keys[winner])[0], 200)
+        self.assertEqual(self.bind(self.order, keys[1 - winner])[0], 409)
 
     def test_quote_replay_and_conflict_use_the_original_rust_snapshot(self):
         body = json.dumps(self.order)
