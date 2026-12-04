@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Create a local mission quote from the GNOME desktop."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import stat
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import uuid
 
+import local_tool
 from serve import ThreadingHTTPServer, handler_for
 
 
 INTAKE = "/usr/local/bin/nogra-intake"
 WEB = Path("/usr/share/nogra/mission-control")
+DOCUMENT_ID = "document"
 
 
 def personal_database():
@@ -42,6 +46,11 @@ def submit(database, order):
     if reply.returncode:
         raise ValueError("The local intake could not save this quote.")
     return json.loads(reply.stdout)
+
+
+def count_document(database, order_id):
+    with closing(local_tool.open_owner_database(database)) as db:
+        return local_tool.run(db, order_id, DOCUMENT_ID, local_tool.TOOL)
 
 
 def main():
@@ -87,6 +96,41 @@ def main():
     viewer = None
     handoff_dir = None
 
+    def add_document_tool(database):
+        action = Gtk.Button(label="Count document bytes")
+        status = Gtk.Label(xalign=0)
+        status.set_line_wrap(True)
+        column.pack_start(action, False, False, 0)
+        column.pack_start(status, False, False, 0)
+
+        def finish(message, retry):
+            status.set_text(message)
+            action.set_sensitive(retry)
+            return False
+
+        def run():
+            try:
+                event = count_document(database, order_id)
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                GLib.idle_add(finish, "Could not read the mission or record the tool result. Try again.", True)
+                return
+            if event["status"] == "completed":
+                message = f'Document size: {event["byte_count"]} UTF-8 bytes.'
+            elif event["reason"] == "deadline_elapsed":
+                message = "The delivery window has ended."
+            else:
+                message = f'Tool {event["status"]}: {event["reason"]}.'
+            GLib.idle_add(finish, message, event["status"] == "failed" and event["reason"] != "deadline_elapsed")
+
+        def start(_button):
+            action.set_sensitive(False)
+            status.set_text("Counting document bytes…")
+            threading.Thread(target=run, daemon=True).start()
+
+        action.connect("clicked", start)
+        action.show()
+        status.show()
+
     def show_result(database, snapshot, error):
         nonlocal viewer, handoff_dir
         if error is not None:
@@ -99,6 +143,8 @@ def main():
                       f'{quote["estimated_seconds"]} s\n{snapshot["guard"]["reason"]}\nOrder {order_id}'
                       '\nKeep this window open while viewing the quote in Mission Control.')
         button.set_label("Open in Mission Control")
+        if snapshot["status"] == "quoted" and snapshot["guard"]["decision"] == "approved":
+            add_document_tool(database)
         try:
             viewer = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(database, WEB, order_id=order_id))
             handoff_dir = tempfile.TemporaryDirectory(prefix="nogra-view-", dir=GLib.get_user_runtime_dir())
@@ -131,7 +177,7 @@ def main():
         order = {"version": 1, "order_id": order_id, "network": "hedera:mainnet", "asset": "0.0.0",
                  "max_amount_atomic": budget.get_text().strip(), "delivery_window_secs": seconds.get_value_as_int(),
                  "question": question.get_text(), "documents": [
-                     {"id": "document", "text": buffer.get_text(*buffer.get_bounds(), False)}]}
+                     {"id": DOCUMENT_ID, "text": buffer.get_text(*buffer.get_bounds(), False)}]}
         form.set_sensitive(False)
         button.set_sensitive(False)
         note.set_text("Requesting a local quote…")
