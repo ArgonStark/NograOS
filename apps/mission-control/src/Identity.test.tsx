@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { readIdentity } from "./ensIdentity";
+import { AGENT_CARD, PROPOSED_RECORDS, readIdentity } from "./ensIdentity";
 import Identity from "./Identity";
 
 vi.mock("./ensIdentity", async importOriginal => ({
@@ -14,8 +14,8 @@ it("retains the pinned snapshot as a previous read when refresh fails", async ()
     height: "42", hash: blockHash, at: "2026-12-04T13:29:35.000Z", status: "Registered",
     owner: "0x0000000000000000000000000000000000000001", expiry: "2027-12-04T13:29:35.000Z",
     resolver: "Unknown", records: [
-      {key: "agent-context", status: "Published", value: "Worker <img src=x>"},
-      {key: "agent-endpoint[a2a]", status: "Published", value: "https://worker.example/a2a"},
+      {key: "agent-context", status: "Published", value: "Worker <img src=x>", matchesProposal: false},
+      {key: "agent-endpoint[a2a]", status: "Published", value: "https://worker.example/a2a", matchesProposal: false},
     ],
   }).mockRejectedValueOnce(new Error("unavailable"));
   render(<Identity />);
@@ -36,5 +36,33 @@ it("offers refresh without displaying invented ownership when the first read fai
   render(<Identity />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Live identity unavailable");
   expect(screen.queryByText("Owner")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", {name: "NograOS A2A Agent Card"})).toHaveAttribute("href", AGENT_CARD);
+  expect(screen.getByRole("link", {name: "NograOS HOL profile"})).toHaveAttribute("href", PROPOSED_RECORDS["agent-context"]);
+  expect(screen.getAllByText("No confirmed read")).toHaveLength(2);
+  expect(screen.queryByText("Exact text match")).not.toBeInTheDocument();
   expect(screen.getByRole("button", {name: "Refresh"})).toBeEnabled();
+});
+
+it.each([
+  ["Registered", "Published", "Exact text match"],
+  ["Registered", "Empty", "Empty"],
+  ["Unregistered", "Published", "Name unregistered"],
+  ["Reserved", "Published", "Name reserved"],
+] as const)("shows comparisons for %s with %s records", async (registration, status, expected) => {
+  vi.mocked(readIdentity).mockResolvedValue({
+    status: registration, height: "43", hash: `0x${"a".repeat(64)}`, at: "2026-12-04T16:10:59.000Z",
+    owner: registration === "Registered" ? "0x0000000000000000000000000000000000000001" : null,
+    expiry: null, resolver: "0x0000000000000000000000000000000000000002",
+    records: [
+      status === "Published" ? {key: "agent-context", status, value: PROPOSED_RECORDS["agent-context"], matchesProposal: true}
+        : {key: "agent-context", status},
+      {key: "agent-endpoint[a2a]", status: "Unknown"},
+    ],
+  });
+  render(<Identity />);
+  const region = screen.getByRole("region", {name: "Public directory links"});
+  expect(await screen.findByText(/Compared with nograos.eth at Ethereum block 43/)).toBeVisible();
+  expect(region).toHaveTextContent(expected);
+  if (registration === "Registered") expect(region).toHaveTextContent("Record unreadable");
+  if (expected !== "Exact text match") expect(region).not.toHaveTextContent("Exact text match");
 });

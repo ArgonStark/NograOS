@@ -59,3 +59,19 @@ A public negative control using `ens.eth` and agent `167` at Ethereum block `265
 | [ENSIP-31](https://docs.ens.domains/ensip/31/) | The package does not read or publish ordered ENS payment preferences. |
 
 The ETHGlobal Agentic Markets ENS track requests a functional live URL, meaningful ENSv2 usage and a registered name that resolves. The package supplies reproducible mainnet reads for the identity portion of that demonstration. Run the existing permission preflight separately for any publishing grant. [ETHGlobal ENS track](https://ethglobal.com/events/agenticmarkets/prizes) · [Permission preflight](delegation.md)
+
+## Compare the public directory with ENS
+
+Open the [identity view](https://nograos.com/?view=identity) and refresh the mainnet read. The proposed `agent-endpoint[a2a]` value is the JSON-RPC endpoint in the [public Agent Card](https://nograos.com/.well-known/agent-card.json). The proposed `agent-context` value is the complete [HOL profile URL](https://hol.org/registry/agent/uaid:aid:7Y6WngXKasQKneXgi2XLKWnQ6ipaMxzwatkPeueUb8PQiMi3YoWfApRey3RbAm96RT). This is one possible plain-text context under [ENSIP-26](https://docs.ens.domains/ensip/26/). The comparison requires an active registration, a confirmed resolver read and exact text in the corresponding record. Matching text shows what the name publishes. Ownership of the directory, control of a signing key and a reciprocal registry attestation require separate evidence.
+
+On December 4, 2026, DNS returned an IPv4 address for `nograos.com`. Its HTTPS Agent Card advertised JSON-RPC 1.0 at `https://nograos.com/a2a/v1`. The [HOL broker search](https://hol.org/registry/api/v1/search?q=NograOS&limit=5&includeAggregations=false) returned the linked UAID with primary endpoint `https://nograos.com`. The broker also advertised a legacy `/.well-known/agent.json` location which returned HTTP 404. At [Ethereum block 26557899](https://etherscan.io/block/26557899), the registry reported `nograos.eth` registered and both proposed records read empty. DNS, HTTPS and the broker are observations from their respective services at the time of the request.
+
+To reproduce the ENS reads with an archive-capable `ENS_RPC_URL`, run the following from the repository root. The live directory and DNS commands observe their current state.
+
+```sh
+node packages/identity/cli.ts --block 26557899 --probe-text 'agent-endpoint[a2a]' nograos.eth
+node packages/identity/cli.ts --block 26557899 --probe-text agent-context nograos.eth
+dig +short A nograos.com
+curl --fail --silent --show-error https://nograos.com/.well-known/agent-card.json
+node packages/discovery/cli.ts --query NograOS --limit 5
+```

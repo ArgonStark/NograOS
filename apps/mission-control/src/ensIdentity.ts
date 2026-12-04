@@ -7,6 +7,13 @@ const UNIVERSAL_RESOLVER = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
 const LABEL_ID = BigInt(keccak256(toHex("nograos")));
 export const RECORD_KEYS = ["agent-context", "agent-endpoint[a2a]", "agent-endpoint[mcp]", "agent-endpoint[web]"] as const;
 
+const projectOrigin = "https://nograos.com";
+export const AGENT_CARD = projectOrigin + "/.well-known/agent-card.json";
+export const PROPOSED_RECORDS = {
+  "agent-endpoint[a2a]": projectOrigin + "/a2a/v1",
+  "agent-context": "https://hol.org/registry/agent/uaid:aid:7Y6WngXKasQKneXgi2XLKWnQ6ipaMxzwatkPeueUb8PQiMi3YoWfApRey3RbAm96RT",
+} as const;
+
 const registryAbi = parseAbi([
   "function getState(uint256) view returns ((uint8 status,uint64 expiry,address latestOwner,uint256 tokenId,uint256 resource))",
   "function getOwner(uint256) view returns (address)",
@@ -49,7 +56,11 @@ export async function readIdentity(signal: AbortSignal) {
     if (resolver === zeroAddress) return { key, status: "No resolver" };
     try {
       const value = await getEnsText(client, { ...lookup, key, strict: true, gatewayUrls: [] });
-      return value ? { key, status: "Published", value: displayText(value) } : { key, status: "Empty" };
+      if (!value) return { key, status: "Empty" };
+      // Compare the original resolver text, before display truncation or control-character replacement.
+      const proposed = key === "agent-context" || key === "agent-endpoint[a2a]" ? PROPOSED_RECORDS[key] : undefined;
+      return { key, status: "Published", value: displayText(value),
+        matchesProposal: proposed === undefined ? undefined : value === proposed };
     } catch {
       return { key, status: "Unknown" };
     }
