@@ -35,6 +35,15 @@ def read_tool_events(db, order_id, mission_id):
     """, (order_id, mission_id))]
 
 
+def add_tool_stop(db, snapshot):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_tool_stops'").fetchone():
+        stop = db.execute("SELECT stopped_unix_s FROM local_tool_stops WHERE order_id=? AND mission_id=?",
+                          (snapshot["order_id"], snapshot.get("mission_id"))).fetchone()
+        if stop:
+            snapshot["steps"].append({"status": "local_tools_stopped", "at_unix_s": stop[0]})
+            snapshot["steps"].sort(key=lambda step: step["at_unix_s"])
+
+
 def add_delivery(snapshot, delivery):
     if delivery:
         state, queued, started, ended, worker, _, elapsed = delivery
@@ -109,6 +118,9 @@ def handler_for(database, web_root=None, *, order_id=None):
                         ).fetchone():
                             paid = db.execute("SELECT receipt_json FROM paid_deliveries WHERE order_id=?",
                                               (route[1],)).fetchone()
+                        if route[2] == "snapshot":
+                            add_delivery(snapshot, delivery)
+                            add_tool_stop(db, snapshot)
                     finally:
                         db.close()
                     if route[2] == "result":
@@ -119,7 +131,7 @@ def handler_for(database, web_root=None, *, order_id=None):
                     else:
                         if paid:
                             snapshot["receipt"] = json.loads(paid[0])
-                        self.reply(200, json.dumps(add_delivery(snapshot, delivery)).encode("utf-8"))
+                        self.reply(200, json.dumps(snapshot).encode("utf-8"))
                     return
                 except (sqlite3.Error, ValueError, TypeError):
                     self.reply(503, b'{"error":"snapshot_unavailable"}')
