@@ -124,6 +124,18 @@ an explicit absolute path to the project root and returns its top-level project 
 ecosystems and whether Git metadata is present. It checks fixed filenames without reading
 file contents or following marker symlinks. It grants no permissions to child agents.
 
+### Search the HOL service registry
+
+On the installed desktop, send an explicit public search term from the private owner shell:
+
+```sh
+nogra-shell discover-service 'evidence extraction'
+```
+
+The `service.discover` socket method accepts one `query` field. The installed Node helper makes one anonymous HTTPS GET to the HOL Registry Broker. It rejects redirects, limits the response to 2 MiB and uses a 15-second request deadline. The handler sets an 18-second process deadline. The first page yields up to five unique UAIDs in registry order.
+
+A `listed` report labels the shortlist `registry_advertised`. Capabilities, protocol endpoints and payment metadata are the listings’ claims; endpoint reachability, service availability and pricing require separate evidence. An `empty` report carries an empty list. An `unavailable` report has a null shortlist, a reason and CLI exit 1. Only the explicit query is sent; mission history, goals, documents and wallet data are outside this method. The tool list identifies this read as owner-scoped. [HOL search API](https://hol.org/docs/registry-broker/search/)
+
 ### Select a local model context
 
 From the repository root on x86-64 Linux, use the same user and resource limits as the local model. Supply the absolute path passed to `llama-server -m`. The command probes its loopback port and prints one JSON object. The first example checks the full measured extraction budget. The second explicitly requests the measured 4K context with a smaller output reserve.

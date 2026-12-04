@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 import agent_terminal as terminal
+import hol_search
 import workspace_suggest
 import workspace_unittest
 from extract import model_slot
@@ -215,7 +216,7 @@ def dispatch(request):
     fields = {"create": {"goal","document","lifetime"}, "list": set(), "recall":{"query"},
               "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
               "tools.list": set(), "workspace.inspect": {"path"}, "workspace.test": {"path"},
-              "workspace.suggest": {"path", "filename", "goal"}}
+              "workspace.suggest": {"path", "filename", "goal"}, "service.discover": {"query"}}
     if not isinstance(method,str) or method not in fields or set(request) - fields[method] - {"method","version"}:
         raise ValueError("Unknown method or argument.")
     if method == "tools.list":
@@ -232,8 +233,13 @@ def dispatch(request):
              "input": "absolute-temporary-project-path"},
             {"id": "workspace.suggest", "role": "owner", "scope": "owner", "effect": "propose",
              "description": "Ask the pinned local model for a diff to one selected Python source.",
-             "input": "temporary-project-path, python-basename, goal"}
+             "input": "temporary-project-path, python-basename, goal"},
+            {"id": "service.discover", "role": "owner", "scope": "owner", "effect": "read",
+             "description": "Send the owner's explicit query to the public HOL Registry Broker.",
+             "input": "public-registry-query"}
         ]
+    if method == "service.discover":
+        return hol_search.discover(request.get("query"))
     if method == "workspace.inspect":
         return inspect_workspace(request.get("path"))
     if method == "workspace.suggest":

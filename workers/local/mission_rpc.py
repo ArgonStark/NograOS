@@ -68,6 +68,7 @@ def cli(argv=None):
         sub.add_argument("--file", help="Grant this mission a local snapshot of one UTF-8 document (8 KiB)")
         sub.add_argument("--lifetime", type=int, default=900)
     actions.add_parser("list")
+    actions.add_parser("discover-service", help="send your explicit query to the public HOL registry").add_argument("query")
     actions.add_parser("tools", help="list available local tools")
     actions.add_parser("workspace-inspect", help="inspect project markers in a workspace").add_argument(
         "directory", type=Path)
@@ -91,6 +92,8 @@ def cli(argv=None):
         result = call("recall", query=args.query)
     elif args.action == "list":
         result = call("list")
+    elif args.action == "discover-service":
+        result = call("service.discover", query=args.query)
     elif args.action == "tools":
         result = call("tools.list")
     elif args.action == "workspace-suggest":
@@ -101,6 +104,8 @@ def cli(argv=None):
     else:
         result = call(args.action, mission_id=args.mission_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.action == "discover-service":
+        return int(result["status"] == "unavailable")
     if args.action == "workspace-test":
         return result["exit"]
     return int(args.action in {"run", "resume"} and result["status"] != "completed")
