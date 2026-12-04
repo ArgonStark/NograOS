@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { createMainnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
 import type { Facilitator } from '../packages/payments/adapter.ts';
-import { createBlocky402Facilitator } from '../packages/payments/blocky402.ts';
+import { amntFeePayer } from '../packages/payments/facilitator-discovery.ts';
+import { createAmntFacilitator, createBlocky402Facilitator } from '../packages/payments/hosted-facilitator.ts';
 import { createReservedPaymentEndpoint } from './reserved-payment.ts';
 
 export function checkoutConfig(env: NodeJS.ProcessEnv) {
@@ -84,13 +85,17 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
 if (import.meta.main) {
   const [file, port, optIn] = process.argv.slice(2);
   if (process.argv.length !== 5 || !file || !/^(0|[1-9]\d{0,4})$/.test(port) || Number(port) > 65535 ||
-      optIn !== '--hosted-blocky402') {
-    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT --hosted-blocky402');
+      (optIn !== '--hosted-blocky402' && optIn !== '--hosted-amnt')) {
+    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--hosted-blocky402 | --hosted-amnt)');
     process.exitCode = 2;
   } else {
     try {
       const config = checkoutConfig(process.env);
-      const facilitator = createBlocky402Facilitator(createMainnetAccountKeyResolver(fetch), fetch);
+      if (optIn === '--hosted-amnt' && config.feePayer !== amntFeePayer) {
+        throw new Error('Configured fee payer does not match the AMNT mainnet pin');
+      }
+      const factory = optIn === '--hosted-amnt' ? createAmntFacilitator : createBlocky402Facilitator;
+      const facilitator = factory(createMainnetAccountKeyResolver(fetch), fetch);
       const db = openCheckoutDatabase(file);
       const server = createCheckoutServer(config, facilitator, db);
       server.once('error', () => {
@@ -107,7 +112,7 @@ if (import.meta.main) {
         process.once('SIGTERM', stop);
       });
     } catch {
-      console.error('Checkout startup failed. Check hosted credentials, merchant settings, worker pin and admission database.');
+      console.error('Checkout startup failed. Check the selected provider, its fee payer, merchant settings, worker pin and admission database.');
       process.exitCode = 1;
     }
   }
