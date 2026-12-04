@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from . import extract
+from . import extract, text_inference
 
 CATALOG = Path(__file__).resolve().parents[2] / "contracts" / "services.json"
 
@@ -53,7 +53,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("discover", help="print the machine-readable service catalog")
     invoke = commands.add_parser("invoke").add_subparsers(dest="service_id", required=True)
+    text = invoke.add_parser("text-inference", help="run a bounded general text prompt from standard input")
+    text_inference.arguments(text)
+    text.set_defaults(run=text_inference.invoke)
     for service in catalog["services"]:
+        if service["id"] == "text-inference":
+            continue
         entry = invoke.add_parser(service["id"], help=service["description"])
         if service["id"] == "evidence-extraction":
             extract.add_arguments(entry)

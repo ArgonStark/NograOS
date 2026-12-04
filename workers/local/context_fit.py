@@ -12,7 +12,10 @@ import sqlite3
 import subprocess
 import sys
 
-from extract import MAX_OUTPUT_TOKENS, completion_request
+if __package__:
+    from .extract import MAX_OUTPUT_TOKENS, completion_request
+else:
+    from extract import MAX_OUTPUT_TOKENS, completion_request
 
 
 CONTEXT_TOKENS = 4096
@@ -94,8 +97,8 @@ def check_request(raw_bytes, order_id, model, port, intake_bin):
     return measure(order, sha256(raw_bytes), model, port)
 
 
-def request_json(port, path, body=None):
-    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+def request_json(port, path, body=None, *, timeout=5, max_bytes=MAX_BYTES):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)) as conn:
         if body is None:
             conn.request("GET", path)
         else:
@@ -103,8 +106,8 @@ def request_json(port, path, body=None):
         response = conn.getresponse()
         if response.status != 200:
             raise Unavailable("model_endpoint_unavailable")
-        raw = response.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
+        raw = response.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             raise Unavailable("model_response_too_large")
         return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
 
@@ -130,19 +133,24 @@ def profile(port, model):
                               "tokenize": TOKENIZE_OPTIONS, "request_format": completion_request("", {"text": ""}, model)}))
 
 
+def prompt_tokens(port, messages):
+    prompt = request_json(port, "/apply-template", {"messages": messages})["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise Unavailable("invalid_templated_prompt")
+    tokens = request_json(port, "/tokenize", {"content": prompt, **TOKENIZE_OPTIONS})["tokens"]
+    if not isinstance(tokens, list) or not tokens or any(type(t) is not int or t < 0 for t in tokens):
+        raise Unavailable("invalid_tokenization")
+    return prompt, tokens
+
+
 def measure(order, request_hash, model, port):
     profile_hash = profile(port, model)
     results = []
     prompt_hashes = []
     for pos, doc in enumerate(order["documents"]):
         messages = completion_request(order["question"], doc, model)["messages"]
-        prompt = request_json(port, "/apply-template", {"messages": messages})["prompt"]
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise Unavailable("invalid_templated_prompt")
+        prompt, tokens = prompt_tokens(port, messages)
         prompt_hashes.append(sha256(prompt.encode()))
-        tokens = request_json(port, "/tokenize", {"content": prompt, **TOKENIZE_OPTIONS})["tokens"]
-        if not isinstance(tokens, list) or not tokens or any(type(t) is not int or t < 0 for t in tokens):
-            raise Unavailable("invalid_tokenization")
         results.append({"position": pos, "prompt_tokens": len(tokens),
                         "fits": len(tokens) + MAX_OUTPUT_TOKENS <= CONTEXT_TOKENS})
     if profile(port, model) != profile_hash:

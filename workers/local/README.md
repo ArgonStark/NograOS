@@ -71,3 +71,20 @@ nogra-agent recall disk
 At the `nogra>` prompt, enter `/recall فضای خالی`. Recall looks for a literal substring in the original request, status, detail or tool name. It supports Persian and other Unicode text, canonical Unicode equivalents and case-insensitive matches. Punctuation such as `%` and `_` is literal. Up to 20 matches appear in descending saved mission ID with their stored readings. For example, searching `disk` can find a Persian request that used the disk tool.
 
 Recall opens the account's existing `$XDG_STATE_HOME/nograos/agent-terminal/missions.sqlite3` read-only. The default state directory is `~/.local/state`. It searches locally without starting a planner, collecting new measurements or creating a history file. An empty history and a search with no matches have separate messages.
+
+## Private general text inference
+
+An operator can allocate a dedicated loopback llama.cpp instance to general text generation. The supported runtime uses the operator-provisioned Qwen3.5-2B Q4_K_M weights and the `nogra-local` alias described above. Run from the repository root with a single JSON request on standard input.
+
+```sh
+printf '%s\n' '{"model":"nogra-local","prompt":"Reply with the single word READY.","max_output_tokens":16}' |
+  python3 -m workers.local.services invoke text-inference
+```
+
+Use `--port PORT` to select the local model server. The prompt must be nonblank UTF-8 of at most 8192 bytes and the output budget must be an integer from 1 through 256. The CLI accepts at most 64 KiB of request JSON. It applies the actual chat template, checks that the prompt tokens plus the requested budget fit the 4096-token context, and has a 60-second deadline.
+
+The response contains the exact assistant text, `stop` or `length`, the reported prompt/completion/total token counts and elapsed milliseconds on the worker. A `length` result consumed its output budget. The reported prompt count must match the independent tokenizer count. Recompute `output_sha256` over the UTF-8 text and `request_sha256` over the sorted-key UTF-8 JSON request with compact separators and unescaped Unicode. The model identifier names the configured weights; `profile_sha256` identifies the observed server configuration. The hashes provide integrity checks. Prompt content and generated text stay on the worker and its invoking process.
+
+The text executor takes an exclusive, nonblocking per-user lock for the model port. The upgraded extraction work-loop holds a shared lock throughout enrollment, including while its model appears idle; direct local extraction and one-shot queue workers hold it during their work. Use the same OS account and local lock directory for clients of a given model instance. Before repurposing an older unenrolled server, drain outstanding capacity, reservations and jobs and park its other model clients, or provision a separate instance with its own compute resources. This command has no public admission, payment, or delivery route.
+
+A single private Acer run returned 19 prompt tokens and 2 completion tokens in 306 ms. Its stored result preserves the empty reasoning tags emitted by this llama.cpp template. [Request, output, usage and independently checked weight hash](benchmarks/text-inference-acer.json)

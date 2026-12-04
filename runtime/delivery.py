@@ -14,7 +14,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workers/local"))
-from extract import infer, verify_row
+from extract import ModelSlotBusy, infer, model_slot, verify_row
 
 
 DEFAULT_INTAKE_BIN = Path(__file__).resolve().parents[1] / "target/debug/nogra-intake"
@@ -250,6 +250,14 @@ def worker_slot(database):
 
 
 def dispatch(db, worker, model, port):
+    try:
+        with model_slot(port):
+            return dispatch_in_slot(db, worker, model, port)
+    except ModelSlotBusy:
+        return {"status": "busy"}
+
+
+def dispatch_in_slot(db, worker, model, port):
     # Both the local work command and remote claim hold worker_slot during selection.
     if db.execute("SELECT 1 FROM worker_leases WHERE completed=0 AND expires_s>?", (time.time(),)).fetchone():
         return {"status": "busy"}

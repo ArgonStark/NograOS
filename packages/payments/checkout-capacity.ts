@@ -24,7 +24,7 @@ function fitsEveryDocument(report: unknown, profile: string, requestSha: string,
 
 // Evaluate SQLite's clock in the statement that publishes the challenge or inserts
 // the attempt, even if a previous reservation update took time inside this transaction.
-export const currentCheckoutWindow = `
+const baseCheckoutWindow = `
   FROM context_checks c JOIN admissions a USING(order_id)
   JOIN worker_capacity w ON w.slot=1 AND w.reserved_order=c.order_id
   WHERE c.order_id=? AND c.fresh_until>unixepoch('subsec') AND c.lease_until>unixepoch('subsec')
@@ -33,6 +33,21 @@ export const currentCheckoutWindow = `
     AND w.reserved_until_s=c.deadline_s AND w.reserved_until_s>unixepoch('subsec')
     AND typeof(w.available_until_s)='integer' AND w.available_until_s>=c.deadline_s
     AND NOT EXISTS (SELECT 1 FROM deliveries WHERE state IN ('queued','running') OR order_id=c.order_id)`;
+
+export function currentCheckoutWindow(db: DatabaseSync) {
+  // Legacy/manual databases have no heartbeat table. Once enrolled, an empty
+  // table fails closed even when a previous offer/reservation covers the order.
+  const enrolled = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_offer_heartbeat' AND type='table'").get();
+  if (!enrolled) return baseCheckoutWindow;
+  return baseCheckoutWindow + `
+    AND EXISTS (SELECT 1 FROM worker_offer_heartbeat h JOIN checkout_bindings b ON b.order_id=c.order_id
+      WHERE h.slot=w.slot AND h.owner=c.owner AND h.profile=b.profile_sha
+        AND typeof(h.fresh_until_s)='integer' AND h.fresh_until_s>unixepoch('subsec')
+        AND h.fresh_until_s<=unixepoch()+15
+        AND typeof(h.max_window_s)='integer' AND h.max_window_s BETWEEN 1 AND 300
+        AND json_type(a.request_json,'$.delivery_window_secs')='integer'
+        AND json_extract(a.request_json,'$.delivery_window_secs') BETWEEN 1 AND h.max_window_s)`;
+}
 
 // Called synchronously under the adapter's BEGIN IMMEDIATE. The same lock protects
 // the reservation, admission bytes, worker report and the first attempt insertion.

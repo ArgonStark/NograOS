@@ -52,6 +52,25 @@ Read the result on the queue host:
 
 This channel measures prompt size. A purchase implementation must match the expected profile, obtain a capacity reservation, and verify both at the point it accepts a first payment attempt. The context check itself never creates a delivery or payment.
 
+## Renewable availability for one private worker
+
+Upgrade the reserved checkout listener first. Then start the queue with its existing worker credential, merchant and validator settings, plus the operator-approved profile and maximum original delivery window. For the pilot, a 60-second window admits the standard 60-second example and shorter orders.
+
+    python3 runtime/worker_channel.py --port 18766 serve orders.sqlite3 \
+      --settled-recipient "$NOGRA_CHECKOUT_RECIPIENT" --intake-bin ./target/release/nogra-intake \
+      --capacity-profile-sha256 "$NOGRA_WORKER_PROFILE_SHA256" --capacity-window-seconds 60
+
+On the enrolled worker, use its existing local SSH tunnel port and model alias.
+
+    python3 runtime/worker_channel.py --port "$LOCAL_QUEUE_PORT" work-loop --model nogra-local \
+      --context-intake-bin ./target/release/nogra-intake --publish-capacity
+
+The idle polling loop measures the pinned llama.cpp alias, build, template, reasoning settings and one idle 4096-token slot. It sends its measured profile through the authenticated queue at most once per five seconds. The queue checks its configured pin and local delivery state. Checkout also matches the worker that measured the order to the worker that published capacity. A busy or unavailable model withdraws its advertisement. A disconnect expires the last observation within 15 seconds of receipt. Queued and running deliveries occupy the slot independently.
+
+The server accepts delivery windows from 1 to 300 seconds. Each heartbeat covers the configured window plus one polling interval, so a newly admitted order at the configured maximum can fit between polls. The original request window remains capped. Checkout checks worker liveness, reservation, original deadline and document fit when issuing a challenge and when recording the first payment attempt. Keeping or withdrawing an offer preserves any order already holding the slot.
+
+Stopping the publisher pauses new checkouts after the freshness interval. Restarting the enrolled queue clears its last observation and waits for a new one. Enrollment persists in SQLite, so a manual offer alone cannot reopen checkout. Existing databases retain manual behavior until first enrolled. To roll back to an older checkout binary, stop the publisher, wait through the last advertised availability horizon and any existing reservation, then restore the previous service configuration. Historical payment replays retain their original terms.
+
 ## Private buyer result reads
 
 Start the private quote service with the rebuilt `nogra-intake` binary and `--buyer-results`
