@@ -156,28 +156,38 @@ def archived_purchases(market):
     proofs = market.get("purchase_proofs", [])
     if not isinstance(proofs, list):
         raise ValueError("invalid purchase archive")
+    internal = market.get("internal_recipients", {})
+    if not isinstance(internal, dict):
+        raise ValueError("invalid internal recipients")
+    for ref in internal.values():
+        reference(ref)
     by_tx = {}
     for proof in proofs:
         tx = proof["review"]["transactionId"]
         if not TX.fullmatch(tx) or by_tx.setdefault(tx, proof) != proof:
             raise ValueError("conflicting purchase archive")
-    verified = {}
+    verified, internal_debits = {}, {}
     reviewable = []
     for proof in by_tx.values():
-        if (not proof.get("supplier_ref") or not proof.get("input_ref") or
-                not isinstance(proof.get("mirror_json"), str) or
+        if (not isinstance(proof.get("mirror_json"), str) or
                 not market.get("buyer_account") or proof["review"].get("buyerAccount") != market["buyer_account"]):
             continue
-        reference(proof["supplier_ref"])
-        reference(proof["input_ref"])
+        if proof["review"].get("payTo") not in internal:
+            if not proof.get("supplier_ref") or not proof.get("input_ref"):
+                continue
+            reference(proof["supplier_ref"])
+            reference(proof["input_ref"])
         reviewable.append(proof)
     if reviewable:
         proc = subprocess.run(["node", str(Path(__file__).with_name("verify-archived-purchases.ts").resolve())],
                               input=json.dumps(reviewable), capture_output=True, text=True, check=True, timeout=30)
-        for item in decode(proc.stdout):
+        for proof, item in zip(reviewable, decode(proc.stdout)):
             if item is not None:
-                verified[item["id"]] = item
-    return by_tx, verified
+                if proof["review"]["payTo"] in internal:
+                    internal_debits[proof["review"]["transactionId"]] = int(item["amount_atomic"])
+                else:
+                    verified[item["id"]] = item
+    return by_tx, verified, internal_debits
 
 
 def summarize_market(orders, totals, shared, market, invalid, unused):
@@ -193,8 +203,10 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
     if not covered:
         reasons.append("missing_cost_coverage")
 
-    archives, verified = archived_purchases(market)
-    incoming = {order["transaction_id"] for order in orders}
+    archives, verified, internal_debits = archived_purchases(market)
+    incoming = {order["transaction_id"]: order["classification"] for order in orders}
+    if any(incoming[tx] != "internal" for tx in internal_debits.keys() & incoming.keys()):
+        reasons.append("conflicting_internal_transfer")
     independent = [order for order in orders if order["classification"] == "independent"]
     costs = [item for order in independent for item in order["costs"]["items"]]
     if any(item["id"].startswith("buyer-payment:") for order in independent for item in order["refunds"]["items"]):
@@ -220,7 +232,7 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
             remaining_operating.remove(item["id"])
     if remaining_operating:
         reasons.append("unmatched_operating_cost_id")
-    if archives.keys() - seen:
+    if archives.keys() - seen - internal_debits.keys():
         reasons.append("unreconciled_purchase_archive")
 
     purchase_unknown = any(reason in reasons for reason in (
@@ -236,6 +248,8 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
             "recorded_operating_costs_atomic": str(sum(operating)) if operating_known else None,
             "operating_profit_atomic": profit, "status": "known" if profit is not None else "unknown",
             "unknown_reasons": sorted(set(reasons)),
+            "verified_internal_outgoing": {"count": len(internal_debits),
+                                           "amount_atomic": str(sum(internal_debits.values()))},
             "other_incoming_transfers": {scope: {"count": totals[scope]["matched_orders"],
                                                   "amount_atomic": totals[scope]["gross_atomic"]}
                                          for scope in SCOPES if scope != "independent"}}

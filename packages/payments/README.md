@@ -203,3 +203,27 @@ Run the offline CLI fixtures with:
 ```sh
 python3 -B packages/payments/test_realized_revenue.py -v
 ```
+
+### Market operating profit
+
+Run the local summary over an existing orders database and its version 1 sales evidence manifest:
+
+```sh
+python3 -B packages/payments/realized-revenue.py /path/to/orders.sqlite3 --market-summary --evidence /path/to/sales-evidence.json
+```
+
+The reporting scope is the independent, delivered and settled sales matched in this database, their refunds and costs, and the market's recorded unallocated costs over the same activity. Profit in tinybar equals gross independent receipts less refunds, verified input purchases and operating costs. Incoming internal, fixture, test and unclassified transfers have separate diagnostic totals. Confirmed transfers to other operator-owned accounts appear under `verified_internal_outgoing`. An internal transfer visible in both directions can appear in both diagnostics. Neither direction contributes to profit.
+
+Keep the existing `sales` classifications, coverage and cost items. Add a top-level `market` object to the same manifest:
+
+| Field | Local evidence |
+| --- | --- |
+| `unallocated_costs` | Same `{complete, coverage_ref, items}` contract as a sale's costs. Include recorded shared overhead and input purchases not already allocated to a sale. A reviewed empty list establishes zero shared costs. |
+| `operating_cost_ids` | Array of existing cost item IDs the operator has reviewed as actual operating expenses, such as a metered energy charge. Each ID identifies one allocation in either a sale or shared costs. Untyped legacy allocations require review. |
+| `buyer_account` | Independently known debit account for outgoing payment evidence. Required when reporting purchases or internal outgoing transfers. |
+| `purchase_proofs` | Array of archives. Each contains the original buyer draft's `review` and the saved transaction-detail response as a UTF-8 JSON string in `mirror_json`. Preserve the response text so int64 transfers retain their exact digits. For an external purchase, include `supplier_ref` attesting supplier independence and `input_ref` identifying the useful input received. |
+| `internal_recipients` | Optional object mapping other operator-owned recipient accounts to ownership evidence references. Supply an archive for each outgoing internal transfer and keep it out of cost allocations. |
+
+For each external input, include the original buyer verifier's `cost_item` once in the appropriate `items` list. Using the package's Node runtime and dependencies, the CLI reruns `verifyBuyerExpense` with the archived response injected locally. It checks the resulting ID, amount and Mirror reference against that allocation. Only the buyer's principal is an expense. The separate facilitator pays the transaction fee. Exclude that fee from manual allocations. This check depends on the provenance of the saved draft and Mirror response. The operator supplies the ownership, independence, delivery and coverage attestations. The CLI makes no network requests.
+
+All amounts are decimal strings. Incomplete evidence yields `status: "unknown"`, a null profit and reason codes. Each cost subtotal requires complete coverage of sale and shared costs. Identical records count once. Conflicting allocation IDs or a manual alias for the same verified transfer require correction. An empty database with the payment and order tables yields unknown profit. Missing database files or required tables produce a read error. The CLI never creates a database or supplies sample records.
