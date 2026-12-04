@@ -139,3 +139,5 @@ The sample returns `{"version": 1, "service_id": "csv-summary", "headers": ["rec
 The worker accepts at most 64 KiB of UTF-8 CSV, with an optional BOM, up to 500 records beyond the header, 32 columns and 128 UTF-8 bytes per header. It allows one second of wall time for reading stdin and validating the CSV. Exit 2 indicates invalid arguments, malformed input or a size limit. Exit 124 indicates timeout. Exit 1 indicates an input error. A failed invocation emits no result.
 
 This smoke exercises the worker through a local process pipe. The marketplace's buyer result route requires a supported admission, a settled delivery link and the matching reader capability.
+
+The [loopback CSV demo](../../contracts/csv-private-delivery.md) exercises buyer-bound result delivery with a separate local database.
