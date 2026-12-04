@@ -43,7 +43,7 @@ export interface EnsOptions {
 }
 
 const namePattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+eth$/;
-const registryPattern = /^0x[0-9a-fA-F]{2,128}$/;
+const registryPattern = /^0x(?:[0-9a-fA-F]{2}){1,128}$/;
 
 export function httpsEndpoint(value: string): string | null {
   let url: URL;
@@ -54,8 +54,29 @@ export function httpsEndpoint(value: string): string | null {
 
 const sameUrl = (a: string, b: string) => httpsEndpoint(a) !== null && httpsEndpoint(a) === httpsEndpoint(b);
 
+/**
+ * Structure of an ERC-7930 interoperable address in its binary form:
+ * version(2, 0x0001) | chainType(2) | chainRefLen(1) | chainRef | addrLen(1) | address, with no trailing bytes.
+ * At least one of chainRef and address must be non-empty. For the EVM chain type (0x0000) the address is empty or
+ * 20 bytes and a chain reference has no leading zero byte. Other chain types are checked for structure only.
+ */
+export function isInteroperableAddress(value: string): boolean {
+  if (!registryPattern.test(value)) return false;
+  const b = Buffer.from(value.slice(2), 'hex');
+  if (b.length < 6 || b.readUInt16BE(0) !== 1) return false;
+  const chainRefLen = b[4];
+  if (b.length < 6 + chainRefLen) return false;
+  const addrLen = b[5 + chainRefLen];
+  if (b.length !== 6 + chainRefLen + addrLen || (chainRefLen === 0 && addrLen === 0)) return false;
+  if (b.readUInt16BE(2) === 0) {
+    if (addrLen !== 0 && addrLen !== 20) return false;
+    if (chainRefLen > 0 && b[5] === 0) return false;
+  }
+  return true;
+}
+
 export function registrationKey(registry: string, agentId: string): string | null {
-  if (!registryPattern.test(registry) || agentId === '' || /[\[\]]/.test(agentId) || agentId.length > 128) return null;
+  if (!isInteroperableAddress(registry) || agentId === '' || /[\[\]]/.test(agentId) || agentId.length > 128) return null;
   return `agent-registration[${registry}][${agentId}]`;
 }
 

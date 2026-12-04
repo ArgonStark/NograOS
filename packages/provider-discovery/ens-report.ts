@@ -2,18 +2,20 @@ import { readFileSync } from 'node:fs';
 import { readEnsDiscovery, type EnsReader } from './ens-discovery.ts';
 import { defaultRpc, viemEnsReader, type EnsNetwork } from './ens-viem.ts';
 
-const usage = 'Usage: node ens-report.ts NAME.eth [--network mainnet|sepolia] [--rpc URL] [--a2a URL] [--mcp URL] [--web URL] [--address 0x..] [--records-file FILE]';
+const usage = 'Usage: node ens-report.ts NAME.eth [--network mainnet|sepolia] [--rpc URL] [--a2a URL] [--mcp URL] [--web URL] [--address 0x..] [--records-file FILE] [--registry 0x.. --agent-id ID]';
 // --a2a, --mcp, --web and --address make that record required: if it is absent the report lists it under
 // `missing` and the command exits non-zero, even when other records are present.
+// --registry with --agent-id requires that ENSIP-25 attestation; the registry must be a valid ERC-7930 address.
 // --records-file replays saved records (QA only, marked in the report) and makes no network call.
 const [name, ...rest] = process.argv.slice(2);
 const flags: Record<string, string> = {};
 let bad = !name || name.startsWith('--');
 for (let i = 0; i < rest.length && !bad; i += 2) {
-  if (!['--network', '--rpc', '--a2a', '--mcp', '--web', '--address', '--records-file'].includes(rest[i]) ||
+  if (!['--network', '--rpc', '--a2a', '--mcp', '--web', '--address', '--records-file', '--registry', '--agent-id'].includes(rest[i]) ||
       rest[i + 1] === undefined || rest[i].slice(2) in flags) bad = true;
   else flags[rest[i].slice(2)] = rest[i + 1];
 }
+if ((flags.registry === undefined) !== (flags['agent-id'] === undefined)) bad = true;
 const network = (flags.network ?? 'mainnet') as EnsNetwork;
 if (bad || !(network in defaultRpc)) {
   console.error(usage);
@@ -42,7 +44,8 @@ if (bad || !(network in defaultRpc)) {
   if (source) {
     const report = await readEnsDiscovery({
       name, reader: source.reader, deployment: source.deployment,
-      expect: { a2a: flags.a2a, mcp: flags.mcp, web: flags.web, address: flags.address },
+      expect: { a2a: flags.a2a, mcp: flags.mcp, web: flags.web, address: flags.address,
+        registrations: flags.registry === undefined ? undefined : [{ registry: flags.registry, agentId: flags['agent-id'] }] },
     });
     console.log(JSON.stringify(report, null, 2));
     // 0 consistent, 1 inconsistent, 3 nothing discoverable (no_records or address_only), 4 partial (unreadable),
