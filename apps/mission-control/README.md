@@ -226,11 +226,12 @@ Then open `snapshot.json` with **Open snapshot…**. Do not commit the SQLite fi
 
 ## Brand and colour
 
-The page uses the NograOS mark and palette from `os/branding`. The mark sits beside the
-title on Mission Control, Market and Agent identity (`src/components/Brand.tsx`, decorative,
-the words carry the name), and `public/favicon.svg` and `public/favicon-32.png` are the
-favicon. Colours are custom properties at the top of `src/styles.css`, light by default and
-dark through `prefers-color-scheme`:
+The shared header links the NograOS mark to the product home from Mission Control, Market,
+Agent identity and Wallet. The web mark is `public/brand/nogra-mark.svg`. The two favicon
+formats live in `public/`. Use the fixed `--nogra-midnight`, `--nogra-blue` and
+`--nogra-indigo` tokens from `src/brand.css` to share colours with other product views.
+The same stylesheet defines the light and dark semantic colours, selected through
+`prefers-color-scheme`.
 
 - Blue (`--accent`) is interaction: links, buttons, focus. In the light scheme it is darkened to
   `#1D4ED8` so white button text passes; in the dark scheme it is the reference Nogra Blue
@@ -241,8 +242,8 @@ dark through `prefers-color-scheme`:
 
 `src/brand.test.tsx` reads the stylesheets and checks the WCAG contrast of every text and
 control pair in both schemes, that no rule has a hard-coded colour, that every variable used is
-defined, and that the mark and favicon are present. The page layout and the links to Market,
-Agent identity and the order view are unchanged.
+defined, and that the mark and favicon are present. Use `?view=mission` for the console and
+`?order=ORDER_ID` for the launcher's direct order route.
 
 To look at it in the two desktop sizes, light and dark (Chrome or Chromium needed):
 
@@ -251,8 +252,8 @@ npm run build
 node scripts/capture-ui.mjs docs/brand        # 1366x768 and 1920x1080, light and dark
 ```
 
-The files land in `docs/brand/`. `os/branding/tools/desktop-preview.mjs` composes them over the
-wallpaper (see `os/branding/README.md`).
+The browser previews are written to `docs/brand/`. The desktop identity and wallpaper tooling
+are maintained in [the desktop identity change](https://github.com/ArgonStark/NograOS/pull/71).
 
 ## Notes
 
