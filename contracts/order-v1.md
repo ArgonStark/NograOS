@@ -35,7 +35,7 @@ printf 'Authorization: Bearer %s\n' "$NOGRA_INTAKE_TOKEN" | curl --header @- \
 
 `POST /api/quotes` accepts a UTF-8 JSON order with one Content-Length of up to 256 KiB. The receive deadline is five seconds for headers and body together. HTTP 200 contains the Rust admission snapshot, including a stored `rejected` decision for an insufficient budget or delivery window. An identical order returns the original snapshot. A different valid order reusing that ID returns HTTP 409. Invalid orders or framing return 400, invalid authentication returns 401, oversized bodies return 413, unsupported media types return 415 and an unavailable intake returns 503. The service passes request bytes to `nogra-intake --stdin DATABASE` and stores the admission in the same SQLite database used by the CLI.
 
-Add `--request-context-check` to the quote service command to request worker sizing on approval. The HTTP success body remains the Rust snapshot. See the [private worker guide](../runtime/private-worker.md#measure-an-order-before-payment) for queue status and retries.
+Add `--request-context-check` to the quote service command to request worker sizing on approval. The HTTP success body remains the Rust snapshot. See the [private worker guide](https://github.com/ArgonStark/NograOS/blob/main/runtime/private-worker.md#measure-an-order-before-payment) for queue status and retries.
 
 ## Read a saved mission
 

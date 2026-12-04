@@ -40,3 +40,21 @@ To repeat the launcher check, add `--launch` to the headless boot command. Inspe
 A 1,831,075,840-byte Debian 13 amd64 image booted under both QEMU PC BIOS and OVMF UEFI with two vCPUs, 3 GiB of RAM, no attached disk and no network device. The guest ran kernel `6.12.118+deb13-amd64`. Both serial logs reported `NOGRA_DEMO_QUOTE_READY` for the local order `sample-001` with a quote of 4,200 tinybar. The [UEFI desktop capture](xfce-uefi.png) shows the XFCE live session.
 
 The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518dec73299`. The build started from `635dbaf` and resumed from cached stages after correcting the HTTPS mirror and bootstrap CA configuration. The checksum identifies that specific artifact. Physical UEFI boot and disk installation remain separate milestones.
+
+## Agent Terminal
+
+Open **NograOS Agent Terminal** from GNOME Activities. With the local llama.cpp
+server running on port 8080 under the alias `nogra-local`, ask a question such
+as “How much RAM and root disk space are available on this computer?” The
+planner selects the resources. Linux reports the measurements. The live image
+installs the client; the model and its server must be provisioned separately.
+For the tested CPU model and server configuration see the [worker guide](../../workers/local/README.md).
+
+    nogra-agent --model nogra-local --model-port 8080 run "How much free disk space do I have?"
+    nogra-agent history
+
+The terminal sends the request to the model on IPv4 loopback. Each mission
+records the request, outcome, and per-resource byte counts in the owner's
+`$XDG_STATE_HOME/nograos/agent-terminal/missions.sqlite3`, defaulting to
+`~/.local/state`. In interactive mode, use `/history` for the latest 20 missions
+and `/quit` to close the terminal.

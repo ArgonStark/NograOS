@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MissionView } from "./components/MissionView";
+import { ResultPanel, type ResultState } from "./components/ResultPanel";
 import { RuntimeForm } from "./components/RuntimeForm";
 import { SamplePicker } from "./components/SamplePicker";
 import { DEMO_SAMPLES } from "./demo";
+import { fetchResult } from "./result";
 import { fetchSnapshot, isValidOrderId, type RuntimeError } from "./runtime";
 import { parseSnapshotText } from "./snapshot";
 import type { Snapshot, Source } from "./types";
@@ -16,6 +18,8 @@ interface RuntimeView {
   /** True from the first failed refresh until a refresh succeeds. */
   stale: boolean;
   error: RuntimeError | null;
+  /** The delivered result of THIS order. Starts only when the owner clicks. */
+  result: ResultState;
 }
 
 type View =
@@ -40,29 +44,48 @@ function demoView(id: string): View {
 interface Props {
   /** Reads one order's snapshot from the runtime. Replaced in tests. */
   load?: typeof fetchSnapshot;
+  /** Reads one delivered order's result. Replaced in tests. */
+  loadResult?: typeof fetchResult;
   now?: () => number;
 }
 
-export function App({ load = fetchSnapshot, now = Date.now }: Props) {
+export function App({ load = fetchSnapshot, loadResult = fetchResult, now = Date.now }: Props) {
+  // A launcher link such as /?order=<id> opens that runtime order directly.
   const [initialOrder] = useState(() => {
     const id = new URLSearchParams(window.location.search).get("order");
     return id && isValidOrderId(id) ? id : null;
   });
-  const [view, setView] = useState<View>(() => initialOrder
-    ? { kind: "runtime", orderId: initialOrder, last: null, pending: true, stale: false, error: null }
-    : demoView(DEMO_SAMPLES[0].id));
+  const [view, setView] = useState<View>(() =>
+    initialOrder
+      ? { kind: "runtime", orderId: initialOrder, last: null, pending: true, stale: false, error: null, result: { phase: "idle" } }
+      : demoView(DEMO_SAMPLES[0].id),
+  );
   const fileInput = useRef<HTMLInputElement>(null);
   // Every action that picks what is on screen takes a new ticket. An answer
   // that arrives holding an old ticket is dropped, so a slow reply for an
   // earlier order, sample or file can never replace the current view.
   const ticket = useRef(0);
   const inFlight = useRef<AbortController | null>(null);
+  // The result request has its own ticket: it is dropped when the order, the
+  // source or the delivered state changes, but a plain Refresh of the same
+  // delivered order leaves it alone.
+  const resultTicket = useRef(0);
+  const resultFlight = useRef<AbortController | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
-  const nextTicket = useCallback((): number => {
+  const cancelResult = useCallback(() => {
+    resultFlight.current?.abort();
+    resultFlight.current = null;
+    resultTicket.current++;
+  }, []);
+
+  const nextTicket = useCallback((keepResult = false): number => {
     inFlight.current?.abort();
     inFlight.current = null;
+    if (!keepResult) cancelResult();
     return ++ticket.current;
-  }, []);
+  }, [cancelResult]);
 
   function showDemo(id: string) {
     nextTicket();
@@ -70,7 +93,9 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
   }
 
   const openRuntime = useCallback((orderId: string) => {
-    const mine = nextTicket();
+    const cur = viewRef.current;
+    const sameOrder = cur.kind === "runtime" && cur.orderId === orderId;
+    const mine = nextTicket(sameOrder);
     const controller = new AbortController();
     inFlight.current = controller;
     // Asking for the same order again keeps its last good snapshot. Any other
@@ -78,7 +103,7 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
     setView((prev) =>
       prev.kind === "runtime" && prev.orderId === orderId
         ? { ...prev, pending: true, error: null }
-        : { kind: "runtime", orderId, last: null, pending: true, stale: false, error: null },
+        : { kind: "runtime", orderId, last: null, pending: true, stale: false, error: null, result: { phase: "idle" } },
     );
     const settle = (change: (v: RuntimeView) => RuntimeView) => {
       if (mine !== ticket.current) return;
@@ -87,9 +112,19 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
     load(orderId, controller.signal).then(
       (res) => {
         const receivedAtMs = now();
+        // Once the order is no longer delivered, a result shown for it is cleared.
+        const leftDelivered = res.ok && res.snapshot.status !== "delivered";
+        if (leftDelivered && mine === ticket.current) cancelResult();
         settle((v) =>
           res.ok
-            ? { ...v, last: { snapshot: res.snapshot, receivedAtMs }, pending: false, stale: false, error: null }
+            ? {
+                ...v,
+                last: { snapshot: res.snapshot, receivedAtMs },
+                pending: false,
+                stale: false,
+                error: null,
+                result: leftDelivered ? { phase: "idle" } : v.result,
+              }
             : { ...v, pending: false, stale: v.last !== null, error: res.error },
         );
       },
@@ -101,12 +136,37 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
           error: { kind: "network", message: "Could not reach the runtime. Check the connection and try again." },
         })),
     );
-  }, [load, now, nextTicket]);
+  }, [load, now, nextTicket, cancelResult]);
 
   useEffect(() => {
     if (initialOrder) openRuntime(initialOrder);
     return () => { nextTicket(); };
   }, [initialOrder, openRuntime, nextTicket]);
+
+  // Runs only from a click on "Open delivered result", and only for a delivered runtime order.
+  function openResult() {
+    const cur = viewRef.current;
+    if (cur.kind !== "runtime" || cur.last?.snapshot.status !== "delivered") return;
+    const orderId = cur.orderId;
+    resultFlight.current?.abort();
+    const mine = ++resultTicket.current;
+    const controller = new AbortController();
+    resultFlight.current = controller;
+    const show = (result: ResultState) => {
+      if (mine !== resultTicket.current) return;
+      setView((prev) => (prev.kind === "runtime" && prev.orderId === orderId ? { ...prev, result } : prev));
+    };
+    show({ phase: "loading" });
+    loadResult(orderId, controller.signal).then(
+      (res) => show(res.ok ? { phase: "ok", result: res.result } : { phase: "error", error: res.error }),
+      () => show({ phase: "error", error: { kind: "network", message: "Could not reach the runtime. Check the connection and try again." } }),
+    );
+  }
+
+  function closeResult() {
+    cancelResult();
+    setView((prev) => (prev.kind === "runtime" ? { ...prev, result: { phase: "idle" } } : prev));
+  }
 
   async function openFile(file: File) {
     const mine = nextTicket();
@@ -178,15 +238,29 @@ export function App({ load = fetchSnapshot, now = Date.now }: Props) {
               </button>
             </section>
           )}
-          {view.kind === "runtime" && <RuntimePanel view={view} onRefresh={() => openRuntime(view.orderId)} />}
+          {view.kind === "runtime" && (
+            <RuntimePanel
+              view={view}
+              onRefresh={() => openRuntime(view.orderId)}
+              onOpenResult={openResult}
+              onCloseResult={closeResult}
+            />
+          )}
         </main>
       </div>
     </div>
   );
 }
 
-function RuntimePanel({ view, onRefresh }: { view: RuntimeView; onRefresh: () => void }) {
-  const { orderId, last, pending, stale, error } = view;
+interface PanelProps {
+  view: RuntimeView;
+  onRefresh: () => void;
+  onOpenResult: () => void;
+  onCloseResult: () => void;
+}
+
+function RuntimePanel({ view, onRefresh, onOpenResult, onCloseResult }: PanelProps) {
+  const { orderId, last, pending, stale, error, result } = view;
   return (
     <div className="runtime">
       <div className="runtime-bar">
@@ -222,6 +296,13 @@ function RuntimePanel({ view, onRefresh }: { view: RuntimeView; onRefresh: () =>
         <MissionView
           snapshot={last.snapshot}
           source={{ kind: "runtime", label: orderId, receivedAtMs: last.receivedAtMs, stale }}
+          onOpenResult={last.snapshot.status === "delivered" ? onOpenResult : undefined}
+          openingResult={result.phase === "loading"}
+          afterDelivery={
+            last.snapshot.status === "delivered" ? (
+              <ResultPanel state={result} orderId={orderId} onRetry={onOpenResult} onClose={onCloseResult} />
+            ) : null
+          }
         />
       )}
     </div>

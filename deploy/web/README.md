@@ -6,7 +6,7 @@ Build the frontend with the commands below. Publish the contents of `dist/` unde
     npm ci
     npm run build
 
-Clients can start at `/contracts/service-profile/profile.json`. Its relative links resolve to `/contracts/service-profile/order.json` and `/contracts/order-v1.md`. The contract links to `/contracts/examples/order.json` and `/contracts/examples/result.json`. Each build copies these five files from the repository's `contracts/` directory.
+Clients can follow the `rel="service-desc"` link on the built homepage to `/contracts/services.json`. The catalog lists two locally runnable services and links their sample inputs. Public invocation and purchase are disabled for both. The existing extraction profile remains at `/contracts/service-profile/profile.json`. Its relative links resolve to `/contracts/service-profile/order.json` and `/contracts/order-v1.md`. The contract links to `/contracts/examples/order.json` and `/contracts/examples/result.json`. Each build copies only the catalog, profiles, contract and examples listed in the [public file manifest](../../runtime/public-contract-files.json). The local Mission Control runtime serves the same files.
 
 After building, run `python3 deploy/web/test_public_contracts.py` from the repository root to verify the files over local HTTP.
 

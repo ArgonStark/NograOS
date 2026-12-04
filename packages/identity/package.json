@@ -4,9 +4,10 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "node --test identity.test.ts mainnet.test.ts delegation.test.ts preflight.test.ts",
+    "test": "node --test identity.test.ts mainnet.test.ts delegation.test.ts preflight.test.ts registration.test.ts",
     "resolve": "node cli.ts",
-    "preflight": "node preflight-cli.ts"
+    "preflight": "node preflight-cli.ts",
+    "inspect-registration": "node registration-cli.ts"
   },
   "dependencies": { "viem": "2.58.8" }
 }
