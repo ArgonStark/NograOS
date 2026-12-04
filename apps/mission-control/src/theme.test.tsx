@@ -3,13 +3,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Brand } from "./components/Brand";
 import { applyTheme, chooseTheme, currentTheme, resolveTheme, THEME_KEY } from "./theme";
 
+// The tests bring their own storage: how a test browser provides localStorage differs between Node
+// and jsdom versions, and the code under test must work with whatever the page is given.
+const realStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+function useStorage(storage: Pick<Storage, "getItem" | "setItem">) {
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+}
+function memoryStorage() {
+  const data = new Map<string, string>();
+  return { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
+}
+const stored = () => window.localStorage.getItem(THEME_KEY);
+
 beforeEach(() => {
-  window.localStorage.clear();
+  useStorage(memoryStorage());
   delete document.documentElement.dataset.theme;
   document.head.insertAdjacentHTML("beforeend", '<meta name="theme-color" content="#080c20" />');
 });
 afterEach(() => {
-  vi.restoreAllMocks();
+  if (realStorage) Object.defineProperty(window, "localStorage", realStorage);
+  else delete (window as { localStorage?: unknown }).localStorage;
   vi.unstubAllGlobals();
   document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
 });
@@ -26,25 +39,24 @@ describe("theme choice", () => {
 
   it("uses a theme asked for in the address and remembers it", () => {
     expect(resolveTheme("?theme=light")).toBe("light");
-    expect(window.localStorage.getItem(THEME_KEY)).toBe("light");
+    expect(stored()).toBe("light");
     expect(resolveTheme("?view=market")).toBe("light");
   });
 
   it("lets the address override a stored choice", () => {
     window.localStorage.setItem(THEME_KEY, "light");
     expect(resolveTheme("?theme=dark")).toBe("dark");
-    expect(window.localStorage.getItem(THEME_KEY)).toBe("dark");
+    expect(stored()).toBe("dark");
   });
 
   it("ignores values that are not a theme", () => {
     window.localStorage.setItem(THEME_KEY, "sepia");
     expect(resolveTheme("?theme=neon")).toBe("dark");
-    expect(window.localStorage.getItem(THEME_KEY)).toBe("sepia");
+    expect(stored()).toBe("sepia");
   });
 
   it("falls back to dark when the browser blocks storage", () => {
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    useStorage({ getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } });
     expect(resolveTheme("")).toBe("dark");
     expect(resolveTheme("?theme=light")).toBe("light");
   });
@@ -65,7 +77,7 @@ describe("Theme button", () => {
     render(<Brand title="Market" />);
     fireEvent.click(screen.getByRole("button", { name: "Switch to light theme" }));
     expect(currentTheme()).toBe("light");
-    expect(window.localStorage.getItem(THEME_KEY)).toBe("light");
+    expect(stored()).toBe("light");
     expect(resolveTheme("")).toBe("light");
     fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
     expect(currentTheme()).toBe("dark");

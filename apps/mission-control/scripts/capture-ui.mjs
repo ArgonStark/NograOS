@@ -25,7 +25,7 @@ if (!chrome) { console.error("Chrome not found. Set CHROME to its path."); proce
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const previewPort = 4173, debugPort = 9300 + Math.floor(Math.random() * 500);
 const profile = mkdtempSync(join(tmpdir(), "nogra-capture-"));
-const preview = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--port", String(previewPort), "--strictPort"], { stdio: "ignore" });
+const preview = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--host", "127.0.0.1", "--port", String(previewPort), "--strictPort"], { stdio: "ignore" });
 const browser = spawn(chrome, [
   "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", `--user-data-dir=${profile}`,
   `--remote-debugging-port=${debugPort}`, ...(process.env.NO_SANDBOX ? ["--no-sandbox"] : []), "about:blank",
