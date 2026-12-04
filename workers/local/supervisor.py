@@ -9,9 +9,15 @@ import time
 
 import agent_terminal as terminal
 from extract import model_slot
+from workspace_info import inspect_workspace
 
 
 ROLES = {"memory": "resource-inspector", "disk": "storage-inspector", "summary": "document-reader"}
+TOOL_DESCRIPTIONS = {
+    "memory": "Inspect memory capacity on this device.",
+    "disk": "Inspect root filesystem capacity on this device.",
+    "summary": "Summarize the document attached to this mission.",
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS supervisor_goals (
  id INTEGER PRIMARY KEY, goal TEXT NOT NULL, document TEXT, allowed TEXT NOT NULL,
@@ -205,9 +211,22 @@ def dispatch(request):
         raise ValueError("Expected version 1.")
     method = request.get("method")
     fields = {"create": {"goal","document","lifetime"}, "list": set(), "recall":{"query"},
-              "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"}}
+              "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
+              "tools.list": set(), "workspace.inspect": {"path"}}
     if not isinstance(method,str) or method not in fields or set(request) - fields[method] - {"method","version"}:
         raise ValueError("Unknown method or argument.")
+    if method == "tools.list":
+        return [
+            {"id": tool, "role": role, "effect": "read", "description": TOOL_DESCRIPTIONS[tool],
+             "input": "attached-document" if tool == "summary" else "none"}
+            for tool, role in ROLES.items()
+        ] + [
+            {"id": "workspace.inspect", "role": "owner", "effect": "read",
+             "description": "Identify available project tools from top-level workspace markers.",
+             "input": "absolute-workspace-path"}
+        ]
+    if method == "workspace.inspect":
+        return inspect_workspace(request.get("path"))
     with closing(terminal.open_history()) as db:
         db.executescript(SCHEMA)
         if method == "create":

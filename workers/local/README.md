@@ -112,6 +112,18 @@ and summaries can be retried after interruption. Revoking a mission blocks furth
 discards late results. Use `/mission GOAL` in the interactive Agent Terminal for resource-only
 missions. Model alias and port default to nogra-local and 8080 in the systemd user environment.
 
+Use the same owner socket to list available local tools and inspect a project directory.
+
+```sh
+nogra-shell tools
+nogra-shell workspace-inspect .
+```
+
+`tools.list` describes the current tools and their inputs. `workspace.inspect` accepts
+an explicit absolute path to the project root and returns its top-level project markers,
+ecosystems and whether Git metadata is present. It checks fixed filenames without reading
+file contents or following marker symlinks. It grants no permissions to child agents.
+
 ### Select a local model context
 
 From the repository root on x86-64 Linux, use the same user and resource limits as the local model. Supply the absolute path passed to `llama-server -m`. The command probes its loopback port and prints one JSON object. The first example checks the full measured extraction budget. The second explicitly requests the measured 4K context with a smaller output reserve.

@@ -68,6 +68,9 @@ def cli(argv=None):
         sub.add_argument("--file", help="Grant this mission a local snapshot of one UTF-8 document (8 KiB)")
         sub.add_argument("--lifetime", type=int, default=900)
     actions.add_parser("list")
+    actions.add_parser("tools", help="list available local tools")
+    actions.add_parser("workspace-inspect", help="inspect project markers in a workspace").add_argument(
+        "directory", type=Path)
     actions.add_parser("recall").add_argument("query")
     for name in ("get", "resume", "cancel"):
         actions.add_parser(name).add_argument("mission_id", type=int)
@@ -82,6 +85,10 @@ def cli(argv=None):
         result = call("recall", query=args.query)
     elif args.action == "list":
         result = call("list")
+    elif args.action == "tools":
+        result = call("tools.list")
+    elif args.action == "workspace-inspect":
+        result = call("workspace.inspect", path=str(args.directory.absolute()))
     else:
         result = call(args.action, mission_id=args.mission_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
