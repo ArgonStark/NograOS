@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "service_id": "csv-summary",
+  "order_id": "csv-demo-001",
+  "csv": "id,note\n1,example\n2,synthetic\n"
+}
