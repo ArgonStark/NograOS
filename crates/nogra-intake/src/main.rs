@@ -148,8 +148,15 @@ fn read_order(input: impl Read) -> Result<(Order, u64)> {
 
 fn run() -> Result<i32> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--validate-stdin" {
+        return Ok(if read_order(std::io::stdin().lock()).is_ok() {
+            0
+        } else {
+            2
+        });
+    }
     if args.len() != 2 {
-        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json | nogra-intake --stdin DATABASE.sqlite3".into());
+        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json | nogra-intake --stdin DATABASE.sqlite3 | nogra-intake --validate-stdin".into());
     }
     let stdin = args[0] == "--stdin";
     let (database, parsed) = if stdin {

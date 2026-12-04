@@ -60,6 +60,16 @@ For an approved order, configure the payment adapter with the stored admission p
 
 The dispatcher checks the persisted x402 terms and settled attempt against the order, recipient, network, asset and tinybar amount. It commits the receipt and queue entry together. Replaying a paid enqueue returns its current state. Demo jobs retain their original unpaid status. An expired admission cannot start a new delivery; a payment that arrives too late requires operator reconciliation. The local snapshot includes the linked receipt once queued.
 
+### Recover a settlement that missed enqueue
+
+After an interruption between settlement and enqueue, run the following command against the existing shared database. Supply the merchant recipient from trusted configuration.
+
+    python3 runtime/delivery.py orders.sqlite3 recover-settled --recipient MERCHANT_ACCOUNT
+
+The command scans settled attempts. Before queueing a missing delivery it validates the saved request with the Rust intake contract, inside the enqueue transaction. Build `nogra-intake` as above or use `--intake-bin PATH` for an installed binary that supports `--validate-stdin`. Validation reads the request from stdin and does not recalculate its quote. Each successful queue entry and paid receipt link commit together. The original admission deadline still applies. The command can be rerun after an interruption. Pending and unpaid orders stay outside the scan. For existing deliveries, the command compares both the linked transaction ID and the full stored receipt with the canonical receipt derived from settlement. A missing or conflicting link or receipt goes to operator review and the stored delivery is preserved.
+
+The JSON output lists newly `queued` order IDs and `needs_review` entries with reason `expired`, `conflict` or `invalid`. Review entries leave other orders eligible for recovery. Exit 0 means the scan completed cleanly, including when there was nothing to queue. Exit 2 with JSON means follow-up is needed. A legacy database missing admission or payment tables reports them in `missing_tables` before any schema write. With those source tables present, recovery initializes the delivery tables on first use. A missing database or an operational error exits unsuccessfully. Recovery uses only local SQLite state.
+
 Run the offline integration suite with Node 24, Python 3.9+ and Cargo after fetching the locked Rust dependencies:
 
     python3 -m unittest discover -s runtime
