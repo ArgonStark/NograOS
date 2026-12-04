@@ -103,7 +103,13 @@ impl Order {
     }
 }
 
-fn admit(db: &mut Connection, order: &Order, ceiling: u64, now: u64) -> Result<Option<Value>> {
+fn admit(
+    db: &mut Connection,
+    order: &Order,
+    ceiling: u64,
+    now: u64,
+    reader_digest: Option<&str>,
+) -> Result<Option<Value>> {
     let request = serde_json::to_string(order)?;
     db.busy_timeout(Duration::from_secs(5))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -112,6 +118,19 @@ fn admit(db: &mut Connection, order: &Order, ceiling: u64, now: u64) -> Result<O
         order_id TEXT PRIMARY KEY, request_json TEXT NOT NULL, snapshot_json TEXT NOT NULL
     )",
     )?;
+    if reader_digest.is_some() {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS result_readers (
+                order_id TEXT PRIMARY KEY NOT NULL REFERENCES admissions(order_id) ON DELETE CASCADE,
+                token_digest TEXT UNIQUE NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS forget_replaced_result_reader AFTER INSERT ON admissions
+            BEGIN DELETE FROM result_readers WHERE order_id=NEW.order_id; END;
+            CREATE TRIGGER IF NOT EXISTS forget_changed_result_reader AFTER UPDATE ON admissions
+            WHEN OLD.order_id != NEW.order_id OR OLD.request_json != NEW.request_json OR OLD.snapshot_json != NEW.snapshot_json
+            BEGIN DELETE FROM result_readers WHERE order_id=OLD.order_id; END;",
+        )?;
+    }
     let existing: Option<(String, String)> = tx
         .query_row(
             "SELECT request_json, snapshot_json FROM admissions WHERE order_id = ?1",
@@ -123,13 +142,59 @@ fn admit(db: &mut Connection, order: &Order, ceiling: u64, now: u64) -> Result<O
         if original != request {
             return Ok(None);
         }
+        let readers_exist: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='result_readers' AND type='table')",
+            [], |row| row.get(0),
+        )?;
+        let stored: Option<String> = if readers_exist {
+            tx.query_row(
+                "SELECT token_digest FROM result_readers WHERE order_id=?1",
+                [&order.order_id],
+                |row| row.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        if stored.as_deref() != reader_digest {
+            return Ok(None);
+        }
         return Ok(Some(serde_json::from_str(&snapshot)?));
+    }
+    if reader_digest.is_some() {
+        // A restored queue may still contain delivery history for a missing admission.
+        // Never attach a new buyer to that history, even on databases without FK enforcement.
+        let deliveries_exist: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='deliveries' AND type='table')",
+            [],
+            |row| row.get(0),
+        )?;
+        if deliveries_exist {
+            let used: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deliveries WHERE order_id=?1)",
+                [&order.order_id],
+                |row| row.get(0),
+            )?;
+            if used {
+                return Ok(None);
+            }
+        }
     }
     let snapshot = order.snapshot(ceiling, now);
     tx.execute(
         "INSERT INTO admissions (order_id, request_json, snapshot_json) VALUES (?1, ?2, ?3)",
         params![order.order_id, request, serde_json::to_string(&snapshot)?],
     )?;
+    if let Some(digest) = reader_digest {
+        let inserted = tx.execute(
+            "INSERT INTO result_readers(order_id,token_digest) VALUES (?1,?2)
+             ON CONFLICT(token_digest) DO NOTHING",
+            params![order.order_id, digest],
+        )?;
+        if inserted == 0 {
+            return Ok(None); // Roll back the admission too if this key already belongs to an order.
+        }
+    }
     tx.commit()?;
     Ok(Some(snapshot))
 }
@@ -155,10 +220,23 @@ fn run() -> Result<i32> {
             2
         });
     }
-    if args.len() != 2 {
-        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json | nogra-intake --stdin DATABASE.sqlite3 | nogra-intake --validate-stdin".into());
-    }
-    let stdin = args[0] == "--stdin";
+    let bound = args.first().is_some_and(|arg| arg == "--stdin-with-result");
+    let reader_digest = if bound && args.len() == 3 {
+        let digest = args[2].to_str().ok_or("invalid result reader digest")?;
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err("invalid result reader digest".into());
+        }
+        Some(digest)
+    } else if !bound && args.len() == 2 {
+        None
+    } else {
+        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256 | --validate-stdin".into());
+    };
+    let stdin = bound || args[0] == "--stdin";
     let (database, parsed) = if stdin {
         (&args[1], read_order(std::io::stdin().lock()))
     } else {
@@ -170,7 +248,13 @@ fn run() -> Result<i32> {
         Err(error) => return Err(error),
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    match admit(&mut Connection::open(database)?, &order, ceiling, now)? {
+    match admit(
+        &mut Connection::open(database)?,
+        &order,
+        ceiling,
+        now,
+        reader_digest,
+    )? {
         Some(snapshot) => {
             println!("{}", serde_json::to_string_pretty(&snapshot)?);
             Ok(0)
