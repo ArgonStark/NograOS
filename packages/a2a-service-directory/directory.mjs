@@ -1,0 +1,99 @@
+import { randomUUID } from 'node:crypto';
+import { Message } from '@a2a-js/sdk';
+import { AgentEvent, DefaultRequestHandler, InMemoryTaskStore, JsonRpcTransportHandler, ServerCallContext, validateVersion } from '@a2a-js/sdk/server';
+import { A2A_ERROR_CODE as codes, JsonRpcContentTypeNotSupportedError, JsonRpcPushNotificationNotSupportedError,
+  JsonRpcRequestMalformedError, JsonRpcUnsupportedOperationError, toJsonRpcError } from '@a2a-js/sdk/errors';
+
+const command = 'list available services';
+
+export function agentCard(origin) {
+  return {
+    name: 'NograOS service directory',
+    description: 'Read the public service catalog, including availability and purchase flags.',
+    version: '1.0.0',
+    supportedInterfaces: [{ url: origin + '/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+    capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },
+    defaultInputModes: ['text/plain'],
+    defaultOutputModes: ['application/json'],
+    skills: [{
+      id: 'list-available-services', name: 'List available services',
+      description: 'Return the public NograOS catalog as a single JSON data part.',
+      tags: ['catalog', 'discovery'], examples: [command],
+    }],
+  };
+}
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function checkMessage(params) {
+  const { message, configuration } = params;
+  if (!isObject(message) || typeof message.messageId !== 'string' || !message.messageId.trim()
+      || !['ROLE_USER', 1].includes(message.role) || !Array.isArray(message.parts) || !message.parts.length) {
+    throw new JsonRpcRequestMalformedError({ message: 'Expected a user message with messageId and parts.' });
+  }
+  for (const key of ['taskId', 'contextId']) {
+    if (message[key] !== undefined && typeof message[key] !== 'string') {
+      throw new JsonRpcRequestMalformedError({ message: key + ' must be a string.' });
+    }
+  }
+  if (configuration !== undefined && !isObject(configuration)) throw new JsonRpcRequestMalformedError();
+  if (configuration?.taskPushNotificationConfig != null) throw new JsonRpcPushNotificationNotSupportedError();
+  const modes = configuration?.acceptedOutputModes;
+  if (modes !== undefined && (!Array.isArray(modes) || !modes.every(mode => typeof mode === 'string'))) {
+    throw new JsonRpcRequestMalformedError({ message: 'acceptedOutputModes must be a list of media types.' });
+  }
+  if (modes?.length && !modes.some(mode => ['application/json', 'application/*', '*/*'].includes(mode))) {
+    throw new JsonRpcContentTypeNotSupportedError({ message: 'The catalog uses application/json.' });
+  }
+  for (const part of message.parts) {
+    if (!isObject(part) || ['text', 'data', 'url', 'raw'].filter(key => key in part).length !== 1) {
+      throw new JsonRpcRequestMalformedError({ message: 'Each part must have exactly one content field.' });
+    }
+    if (!('text' in part) || (part.mediaType && part.mediaType !== 'text/plain')) {
+      throw new JsonRpcContentTypeNotSupportedError({ message: 'This skill takes a text/plain command.' });
+    }
+    if (typeof part.text !== 'string') throw new JsonRpcRequestMalformedError({ message: 'Expected a text string.' });
+  }
+  if (message.parts.length !== 1 || message.parts[0].text.trim().toLowerCase() !== command) {
+    throw new JsonRpcUnsupportedOperationError({ message: 'Supported command: ' + command });
+  }
+}
+
+export function rpcError(id, code, message) {
+  return { jsonrpc: '2.0', id, error: { code, message } };
+}
+
+export function directoryHandler(card, catalog) {
+  const executor = {
+    async execute(context, bus) {
+      const reply = Message.fromJSON({
+        messageId: randomUUID(), contextId: context.contextId, role: 'ROLE_AGENT',
+        parts: [{ mediaType: 'application/json', data: catalog }],
+      });
+      bus.publish(AgentEvent.message(reply));
+    },
+  };
+  const transport = new JsonRpcTransportHandler(new DefaultRequestHandler(card, new InMemoryTaskStore(), executor));
+
+  return async function dispatch(request, version) {
+    if (!isObject(request) || request.jsonrpc !== '2.0' || typeof request.method !== 'string'
+        || ('id' in request && !(request.id === null || typeof request.id === 'string' || Number.isSafeInteger(request.id)))) {
+      return rpcError(null, codes.INVALID_REQUEST, 'Invalid JSON-RPC request.');
+    }
+    const { id, method, params } = request;
+    try {
+      const context = new ServerCallContext({ requestedVersion: version?.replace(/^(\d+\.\d+)\.\d+$/, '$1') });
+      validateVersion(context.requestedVersion, card, 'JSONRPC');
+      if (params !== undefined && !isObject(params)) throw new JsonRpcRequestMalformedError();
+      if (params?.tenant) throw new JsonRpcRequestMalformedError({ message: 'This interface has no tenant.' });
+      if (method === 'SendMessage') checkMessage(params ?? {});
+      if (method === 'SendStreamingMessage' || method === 'SubscribeToTask') throw new JsonRpcUnsupportedOperationError();
+      const reply = await transport.handle({ ...request, params: params ?? {} }, context);
+      return id === undefined ? undefined : reply;
+    } catch (error) {
+      return id === undefined ? undefined : { jsonrpc: '2.0', id, error: toJsonRpcError(error) };
+    }
+  };
+}
