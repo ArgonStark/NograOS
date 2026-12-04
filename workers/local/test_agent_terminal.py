@@ -29,6 +29,7 @@ class AgentTerminalTests(unittest.TestCase):
         self.db = agent.open_history()
         self.addCleanup(self.db.close)
         self.reply = '{"tasks":["memory","disk"]}'
+        self.finish_reason = "stop"
         self.requests = []
         test = self
 
@@ -39,7 +40,7 @@ class AgentTerminalTests(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 test.requests.append((self.path, body))
-                response = json.dumps({"choices": [{"finish_reason": "stop",
+                response = json.dumps({"choices": [{"finish_reason": test.finish_reason,
                                                     "message": {"content": test.reply}}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(response)))
@@ -65,7 +66,14 @@ class AgentTerminalTests(unittest.TestCase):
         route, payload = self.requests[0]
         self.assertEqual(route, "/v1/chat/completions")
         self.assertEqual(payload["model"], "test-model")
-        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(payload["max_tokens"], 256)
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+        schema = payload["response_format"]["json_schema"]["schema"]
+        self.assertEqual(schema["required"], ["tasks"])
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["properties"]["tasks"], {"type": "array", "items": {"type": "string",
+                         "enum": ["memory", "disk"]}, "minItems": 0, "maxItems": 2})
         self.assertEqual(payload["messages"][-1]["role"], "user")
         dbfile = self.root / "state/nograos/agent-terminal/missions.sqlite3"
         self.assertEqual(dbfile.stat().st_mode & 0o077, 0)
@@ -75,6 +83,16 @@ class AgentTerminalTests(unittest.TestCase):
             self.assertEqual([r[0] for r in rows], ["memory", "disk"])
             self.assertEqual(json.loads(rows[0][1]), {"available_bytes": 1024, "total_bytes": 2048})
             self.assertGreater(json.loads(rows[1][1])["total_bytes"], 0)
+
+    def test_token_limit_never_executes_even_a_parseable_plan(self):
+        self.finish_reason = "length"
+        self.reply = '{"tasks":["disk"]}'
+        with patch.object(agent, "measure") as measure:
+            self.assertEqual(self.invoke("فضای دیسک چقدر است؟"), 1)
+            measure.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT status,detail FROM missions").fetchone(),
+                         ("failed", "Planner returned an incomplete response."))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM subtasks").fetchone()[0], 0)
 
     def test_invalid_plans_fail_before_either_tool_is_called(self):
         for bad in ('{"tasks":["disk","disk"]}', '{"tasks":["shell"]}', '{"tasks":["memory"],"host":"elsewhere"}',

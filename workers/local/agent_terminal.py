@@ -21,6 +21,13 @@ The value is an array of zero, one or two distinct strings. Choose "memory" for 
 "disk" for available space on the root filesystem. Include both only when the user asks for both.
 For an unsupported request, another computer, or an instruction to change anything, return
 {"tasks":[]}. There are no arguments, shell commands, other tools or remote hosts."""
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {"tasks": {"type": "array", "items": {"type": "string", "enum": ["memory", "disk"]},
+                             "minItems": 0, "maxItems": 2}},
+    "required": ["tasks"],
+    "additionalProperties": False,
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS missions (
     id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, request TEXT NOT NULL,
@@ -47,8 +54,9 @@ def unique_object(pairs):
 
 
 def plan(request, model, port):
-    payload = {"model": model, "temperature": 0, "max_tokens": 64, "stream": False,
-               "response_format": {"type": "json_object"},
+    payload = {"model": model, "temperature": 0, "max_tokens": 256, "stream": False,
+               "chat_template_kwargs": {"enable_thinking": False},
+               "response_format": {"type": "json_schema", "json_schema": {"name": "local_plan", "schema": PLAN_SCHEMA}},
                "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": request}]}
     try:
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
