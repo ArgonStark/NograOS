@@ -63,7 +63,7 @@ class RevenueCLI(unittest.TestCase):
         if not success:
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(proc.stdout, "")
-            return
+            return proc.stderr
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
 
@@ -146,6 +146,35 @@ class RevenueCLI(unittest.TestCase):
         self.assertIsNone(selected["net_profit_atomic"])
         self.assertEqual(rows[other["order_id"]]["costs"]["items"], [])
         self.run_report([manifest_row, dict(other, costs={"complete": False, "items": [item]})], success=False)
+
+    def test_legacy_and_verified_ids_for_one_debit_conflict_in_either_order(self):
+        sale, other = self.sale("sale-a"), self.sale("sale-b")
+        item = {"id": "buyer-payment:hedera:mainnet:0.0.94@101.000000123", "amount_atomic": "125",
+                "ref": "https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/"
+                       "0.0.94-101-000000123?nonce=0&scheduled=false"}
+        legacy = dict(item, id="vendor-invoice-17")
+        for first, second in [(legacy, item), (item, legacy)]:
+            for records in [
+                [dict(sale, costs={"complete": False, "items": [first, second]})],
+                [dict(sale, costs={"complete": False, "items": [first]}),
+                 dict(other, costs={"complete": False, "items": [second]})],
+            ]:
+                with self.subTest(first=first["id"], sales=len(records)):
+                    error = self.run_report(records, success=False)
+                    self.assertIn("Reconcile", error)
+
+    def test_manual_allocations_can_share_mirror_and_document_refs(self):
+        a, b = self.sale("manual-a"), self.sale("manual-b")
+        for ref in ["https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/"
+                    "0.0.94-101-000000123?nonce=0&scheduled=false", "ledger/shared-invoice"]:
+            def allocation(name, amount):
+                return {"id": name, "amount_atomic": amount, "ref": ref}
+
+            report = self.run_report([
+                dict(a, costs={"complete": False, "items": [allocation("part-a", "75"), allocation("part-b", "25")]}),
+                dict(b, costs={"complete": False, "items": [allocation("part-c", "25")]}),
+            ])
+            self.assertEqual([row["costs"]["recorded_atomic"] for row in report["orders"]], ["100", "25"])
 
     def test_complete_zero_expenses_do_not_establish_independence(self):
         zero = {"complete": True, "coverage_ref": "ledger/zero", "items": []}

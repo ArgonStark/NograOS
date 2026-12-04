@@ -59,6 +59,33 @@ def coverage(data, used_items, owner):
             "recorded_atomic": str(total) if items or data["complete"] else None}
 
 
+class BuyerPaymentAlias(ValueError):
+    """A verified principal overlaps an existing allocation."""
+
+
+def is_buyer_payment_item(item):
+    prefix = "buyer-payment:hedera:mainnet:"
+    tx = item["id"].removeprefix(prefix)
+    if tx == item["id"] or not TX.fullmatch(tx):
+        return False
+    payer, timestamp = tx.split("@")
+    mirror_id = payer + "-" + timestamp.replace(".", "-")
+    return item["ref"] == (f"https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/{mirror_id}"
+                           "?nonce=0&scheduled=false")
+
+
+def check_buyer_payment_aliases(records):
+    verified_refs, allocation_refs = set(), set()
+    for record in records.values():
+        for item in record["costs"]["items"] + record["refunds"]["items"]:
+            if is_buyer_payment_item(item):
+                verified_refs.add(item["ref"])
+            else:
+                allocation_refs.add(item["ref"])
+    if verified_refs & allocation_refs:
+        raise BuyerPaymentAlias("Reconcile the existing allocation with the buyer-payment item for the same Mirror transaction.")
+
+
 def load_evidence(path):
     if path is None:
         return {}
@@ -80,6 +107,7 @@ def load_evidence(path):
             record[kind] = coverage(row.get(kind), used_items, (*key, kind))
         if records.setdefault(key, record) != record:
             raise ValueError("conflicting evidence for an order and transaction")
+    check_buyer_payment_aliases(records)
     return records
 
 
@@ -198,5 +226,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         print(json.dumps(report(args.database, args.evidence), indent=2))
+    except BuyerPaymentAlias as exc:
+        sys.exit(str(exc))
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         sys.exit("Could not validate the local evidence file or read the existing revenue database.")
