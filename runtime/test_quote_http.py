@@ -14,6 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import context_channel
 import quote_http
 
 
@@ -40,12 +41,16 @@ class QuoteHTTPTests(unittest.TestCase):
         capture.__enter__()
         self.addCleanup(capture.__exit__, None, None, None)
         server = HTTPServer(("127.0.0.1", 0), quote_http.handler_for(self.db, self.binary, TOKEN))
+        self.server = server
         self.port = server.server_port
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
+
+    def enable_context_checks(self):
+        self.server.RequestHandlerClass = quote_http.handler_for(self.db, self.binary, TOKEN, request_context_check=True)
 
     def send(self, body, *, auth=TOKEN, path="/api/quotes", method="POST", media="application/json"):
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)) as conn:
@@ -68,6 +73,58 @@ class QuoteHTTPTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             saved, = db.execute("SELECT snapshot_json FROM admissions").fetchall()
             self.assertEqual(json.loads(saved[0]), first)
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
+                             [("admissions",)])
+
+    def test_context_queue_retry_preserves_rust_snapshot_and_active_lease(self):
+        self.enable_context_checks()
+        body = json.dumps(self.order)
+        order_id = self.order["order_id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript(context_channel.SCHEMA)
+            db.execute("CREATE TRIGGER blocked BEFORE INSERT ON context_checks "
+                       "BEGIN SELECT RAISE(ABORT, 'private fixture document'); END")
+            self.assertEqual(self.send(body), (503, {"error": "context_check_unavailable"}))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM context_checks").fetchone(), (0,))
+            snapshot = json.loads(db.execute("SELECT snapshot_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()[0])
+            self.assertEqual(snapshot["status"], "quoted")
+            db.execute("DROP TRIGGER blocked")
+            self.assertEqual(self.send(body), (200, snapshot))
+            self.assertEqual(context_channel.status(db, order_id), {"state": "pending"})
+            self.assertEqual(context_channel.claim(db, b"fixture-worker")["order_id"], order_id)
+            leased = db.execute("SELECT * FROM context_checks").fetchall()
+            self.assertEqual(len(leased), 1)
+            self.assertEqual(self.send(json.dumps(self.order, sort_keys=True)), (200, snapshot))
+            self.assertEqual(context_channel.status(db, order_id), {"state": "checking"})
+            self.assertEqual(db.execute("SELECT * FROM context_checks").fetchall(), leased)
+            self.assertIsNone(context_channel.claim(db, b"another-worker"))
+            tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            self.assertCountEqual(tables, [("admissions",), ("context_checks",)])
+
+    def test_invalid_conflicting_and_denied_orders_do_not_request_context_checks(self):
+        # A quote created before enabling the option can have no check yet.
+        self.assertEqual(self.send(json.dumps(self.order))[0], 200)
+        self.enable_context_checks()
+        self.assertEqual(self.send(b"{"), (400, {"error": "invalid_order"}))
+        self.assertEqual(self.send(json.dumps(dict(self.order, question="different"))),
+                         (409, {"error": "order_id_conflict"}))
+        for reason, changes in [("over_budget", {"max_amount_atomic": "1"}),
+                                ("deadline_too_short", {"delivery_window_secs": 1})]:
+            status, quote = self.send(json.dumps(dict(self.order, order_id=reason, **changes)))
+            self.assertEqual((status, quote["status"], quote["guard"]["reason"]), (200, "rejected", reason))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
+                             [("admissions",)])
+
+    def test_expired_quote_replay_returns_private_error_without_queueing(self):
+        body = json.dumps(self.order)
+        status, snapshot = self.send(body)
+        self.assertEqual(status, 200)
+        self.enable_context_checks()
+        with patch("time.time", return_value=snapshot["quote"]["deadline_unix_s"]):
+            self.assertEqual(self.send(body), (503, {"error": "context_check_unavailable"}))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM context_checks").fetchone(), (0,))
 
     def test_budget_and_deadline_denials_are_replayable_decisions(self):
         for reason, changes in [("over_budget", {"max_amount_atomic": "1"}),
