@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,14 +13,17 @@ import { Message, SendMessageRequest } from '@a2a-js/sdk';
 import { ClientFactory } from '@a2a-js/sdk/client';
 
 const cardPath = '/.well-known/agent-card.json';
-const catalog = JSON.parse(await readFile(new URL('../../contracts/services.json', import.meta.url), 'utf8'));
+const sourceCatalog = fileURLToPath(new URL('../../contracts/services.json', import.meta.url));
+const catalog = JSON.parse(await readFile(sourceCatalog, 'utf8'));
 const entry = fileURLToPath(new URL('./server.mjs', import.meta.url));
+const smoke = fileURLToPath(new URL('./smoke.mjs', import.meta.url));
+const run = promisify(execFile);
 const headers = { 'Content-Type': 'application/json', 'A2A-Version': '1.0' };
 const query = { messageId: 'query-1', contextId: 'catalog-demo', role: 'ROLE_USER', parts: [{ text: 'list available services' }] };
 let origin, stopMain;
 
-async function launchServer(onCleanup, ...args) {
-  const child = spawn(process.execPath, [entry, '--port', '0', ...args], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+async function launchServer(onCleanup, program, ...args) {
+  const child = spawn(process.execPath, [program, '--port', '0', ...args], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   onCleanup(async () => {
     if (child.exitCode === null && child.signalCode === null) {
       const closed = once(child, 'close');
@@ -36,9 +41,46 @@ async function launchServer(onCleanup, ...args) {
 }
 
 before(async () => {
-  origin = await launchServer(stop => { stopMain = stop; });
+  origin = await launchServer(stop => { stopMain = stop; }, entry);
 }, { timeout: 10000 });
 after(() => stopMain?.());
+
+async function stagedDirectory(t, stagedCatalog) {
+  const release = await mkdtemp(join(tmpdir(), 'a2a-catalog-stage-'));
+  let stopServer;
+  t.after(async () => {
+    try { await stopServer?.(); }
+    finally { await rm(release, { recursive: true, force: true }); }
+  });
+  const pkg = join(release, 'packages', 'a2a-service-directory');
+  const contracts = join(release, 'contracts');
+  await Promise.all([mkdir(pkg, { recursive: true }), mkdir(contracts)]);
+  const path = join(contracts, 'services.json');
+  const server = join(pkg, 'server.mjs');
+  await Promise.all([
+    copyFile(entry, server),
+    copyFile(new URL('./directory.mjs', import.meta.url), join(pkg, 'directory.mjs')),
+    symlink(fileURLToPath(new URL('./node_modules/', import.meta.url)), join(pkg, 'node_modules'), 'dir'),
+    writeFile(path, JSON.stringify(stagedCatalog)),
+  ]);
+  const stagedOrigin = await launchServer(stop => { stopServer = stop; }, server);
+  return { origin: stagedOrigin, path };
+}
+
+function inferenceOptIn() {
+  const staged = structuredClone(catalog);
+  const [extraction, , inference] = staged.services;
+  const { mode, method, url, authorization, bearer_encoding } = extraction.public_quote;
+  inference.public_quote_v2 = {
+    mode, method, url, authorization, bearer_encoding, order_version: 2,
+    sample_order: 'examples/text-inference-quote.json', instructions: 'order-v1.md#text-inference-quotes',
+  };
+  return staged;
+}
+
+function runSmoke(origin, ...expected) {
+  return run(process.execPath, [smoke, origin, ...expected], { windowsHide: true, timeout: 5000 });
+}
 
 function rpc(method, params, id = 1) {
   return { jsonrpc: '2.0', id, method, params };
@@ -67,9 +109,36 @@ test('an independent SDK client discovers the skill and receives the canonical s
 });
 
 test('the documented smoke client reports the catalog purchase flags', async () => {
-  const script = fileURLToPath(new URL('./smoke.mjs', import.meta.url));
-  const { stdout } = await promisify(execFile)(process.execPath, [script, origin], { windowsHide: true });
+  const { stdout } = await runSmoke(origin);
   assert.deepEqual(stdout.trim().split(/\r?\n/), catalog.services.map(s => s.id + ' purchase_enabled=' + s.purchase_enabled));
+});
+
+test('the source smoke accepts a matching explicit opt-in release and rejects stale expectations', { timeout: 10000 }, async t => {
+  const staged = await stagedDirectory(t, inferenceOptIn());
+  const { stdout } = await runSmoke(staged.origin, staged.path);
+  assert.deepEqual(stdout.trim().split(/\r?\n/), catalog.services.map(s => s.id + ' purchase_enabled=false'));
+  await assert.rejects(runSmoke(staged.origin), { code: 1, stderr: /differs from the checked-in catalog/ });
+  await assert.rejects(runSmoke(staged.origin, sourceCatalog), { code: 1, stderr: /differs from the staged Mission Control catalog/ });
+  await assert.rejects(runSmoke(origin, staged.path), { code: 1, stderr: /differs from the staged Mission Control catalog/ });
+});
+
+test('matching staged files still require safe catalog capabilities', { timeout: 15000 }, async t => {
+  const cases = [
+    ['purchase', inference => { inference.purchase_enabled = true; }, /must disable purchase/],
+    ['invocation', inference => { inference.public_invoke_enabled = true; }, /must disable public invocation/],
+    ['v2 signatures', inference => { inference.public_quote_v2.accepts_payment_signatures = true; }, /Invalid text-inference quote-only profile/],
+    ['v2 unsigned challenge', inference => { inference.public_quote_v2.unsigned_challenge = {}; }, /Invalid text-inference quote-only profile/],
+    ['unapproved v2 route', inference => { inference.public_quote_v2.url = 'https://other.invalid/api/quotes'; }, /Invalid text-inference quote-only profile/],
+    ['v2 purchase mode', inference => { inference.public_quote_v2.mode = 'purchase'; }, /Invalid text-inference quote-only profile/],
+  ];
+  for (const [label, change, reason] of cases) {
+    await t.test(label, async item => {
+      const fixture = inferenceOptIn();
+      change(fixture.services[2]);
+      const staged = await stagedDirectory(item, fixture);
+      await assert.rejects(runSmoke(staged.origin, staged.path), { code: 1, stdout: '', stderr: reason });
+    });
+  }
 });
 
 test('HTTP methods, paths and declared content types are restricted', async () => {
@@ -82,7 +151,7 @@ test('HTTP methods, paths and declared content types are restricted', async () =
 });
 
 test('a configured HTTPS origin changes the card URL on the loopback listener', { timeout: 10000 }, async t => {
-  const loopback = await launchServer(fn => t.after(fn), '--public-origin', 'https://directory.example');
+  const loopback = await launchServer(fn => t.after(fn), entry, '--public-origin', 'https://directory.example');
   const card = await (await fetch(loopback + cardPath)).json();
   assert.equal(card.supportedInterfaces[0].url, 'https://directory.example/a2a/v1');
 });
