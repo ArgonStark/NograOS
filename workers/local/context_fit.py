@@ -69,12 +69,16 @@ def check_order(path, order_id, model, port, intake_bin):
     return check_request(raw_bytes, order_id, model, port, intake_bin)
 
 
-def check_request(raw_bytes, order_id, model, port, intake_bin):
-    """Measure exact UTF-8 request bytes independently of admission state."""
+def check_input(raw_bytes, order_id):
     if not isinstance(order_id, str) or not ID.fullmatch(order_id):
         raise Unavailable("invalid_order_id")
     if not isinstance(raw_bytes, bytes) or len(raw_bytes) > MAX_BYTES:
         raise Unavailable("invalid_stored_request")
+
+
+def check_request(raw_bytes, order_id, model, port, intake_bin):
+    """Measure exact UTF-8 bytes. Workers should call check_request_bounded."""
+    check_input(raw_bytes, order_id)
     try:
         validation = subprocess.run([intake_bin, "--validate-stdin"], input=raw_bytes, timeout=3,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={})
@@ -149,6 +153,42 @@ def measure(order, request_hash, model, port):
             "profile_sha256": profile_hash, "check_sha256": sha256(json_bytes([request_hash, profile_hash, prompt_hashes, results]))}
 
 
+def _report(check, *args):
+    try:
+        return check(*args)
+    except Unavailable as exc:
+        return {"decision": "unknown", "reason": str(exc)}
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
+            RecursionError, OverflowError, http.client.HTTPException):
+        return {"decision": "unknown", "reason": "unavailable_or_malformed"}
+
+
+def _worker_main():
+    order_id, model, port, intake_bin = sys.argv[1:]
+    raw_bytes = sys.stdin.buffer.read(MAX_BYTES + 1)
+    print(json.dumps(_report(check_request, raw_bytes, order_id, model, int(port), intake_bin)))
+
+
+def check_request_bounded(raw_bytes, order_id, model, port, intake_bin):
+    """Worker entry point, including from a thread. Returns a CLI-shaped report."""
+    try:
+        check_input(raw_bytes, order_id)
+        # communicate() bounds writing the request as well as waiting for the result.
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", "from context_fit import _worker_main; _worker_main()",
+             order_id, model, str(port), Path(intake_bin).resolve()],
+            input=raw_bytes, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=CHECK_SECONDS, check=True, env={}, cwd=Path(__file__).resolve().parent,
+        )
+        return json.loads(completed.stdout)
+    except subprocess.TimeoutExpired:
+        return {"decision": "unknown", "reason": "check_timeout"}
+    except Unavailable as exc:
+        return {"decision": "unknown", "reason": str(exc)}
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return {"decision": "unknown", "reason": "unavailable_or_malformed"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
@@ -164,12 +204,7 @@ def main():
     old_handler = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, CHECK_SECONDS)
     try:
-        report = check_order(args.database, args.order_id, args.model, args.port, args.intake_bin.resolve())
-    except Unavailable as exc:
-        report = {"decision": "unknown", "reason": str(exc)}
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError,
-            RecursionError, OverflowError, http.client.HTTPException):
-        report = {"decision": "unknown", "reason": "unavailable_or_malformed"}
+        report = _report(check_order, args.database, args.order_id, args.model, args.port, args.intake_bin.resolve())
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old_handler)

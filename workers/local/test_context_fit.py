@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -247,3 +248,32 @@ class ContextFitTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(context_fit.main(), 2)
         self.assertEqual(json.loads(output.getvalue())["decision"], "unknown")
+
+    @unittest.skipUnless(INTAKE.is_file(), "build nogra-intake for the bounded worker check")
+    def test_worker_deadline_interrupts_blocked_model_from_a_thread(self):
+        self.validator.stop()
+        reached = threading.Event()
+        release = threading.Event()
+
+        class StalledModel(BaseHTTPRequestHandler):
+            def do_GET(self):
+                reached.set()
+                release.wait(5)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), StalledModel) as server, ThreadPoolExecutor(1) as pool:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                args = (self.raw.encode(), self.order["order_id"], MODEL, server.server_port, INTAKE)
+                with patch.object(context_fit, "CHECK_SECONDS", 1.5):
+                    report = pool.submit(context_fit.check_request_bounded, *args).result(timeout=3)
+                self.assertTrue(reached.is_set())
+                self.assertEqual(report, {"decision": "unknown", "reason": "check_timeout"})
+                reached.clear()
+                report = pool.submit(context_fit.check_request_bounded, b"{}", *args[1:]).result(timeout=3)
+                self.assertEqual(report, {"decision": "unknown", "reason": "invalid_stored_request"})
+                self.assertFalse(reached.is_set())
+            finally:
+                release.set()
+                server.shutdown()
+                thread.join()
