@@ -26,6 +26,12 @@ npm run build      # type-checks, then writes dist/
 
 Open **Market** in the header or visit `/?view=market`. The page reads `/contracts/services.json`, shows local requirements and public availability for each service, and links to the samples and contracts. Copy a command to run it from the repository root. The extraction example requires an admitted order and the matching local model alias. A launcher link with a valid `?order=` still opens Mission Control directly.
 
+## Public wallet
+
+Open **Wallet** from Market or visit `/?view=wallet`. The default build shows an unconfigured wallet. To publish an account, the deployment owner must first confirm their numeric Hedera mainnet account ID. Set `VITE_WALLET_ACCOUNT_ID` to that public ID and `VITE_WALLET_NETWORK` to `hedera:mainnet` in the build environment, then run `npm run build`. Vite embeds these public settings in the static site. Omit both to build the unconfigured view.
+
+The page reads the configured account with a credential-free GET to the official mainnet Mirror Node and links to the same account on HashScan. It displays the exact native balance, the time the browser observed it, and the Mirror balance timestamp when available. Refresh repeats the read. An absent account, a Mirror outage and a wrong deployment network have separate messages. A numeric account ID alone cannot establish its network or ownership. [Hedera account endpoint](https://docs.hedera.com/api-reference/accounts/get-account-by-alias-id-or-evm-address)
+
 ## Public agent identity
 
 From Market, open **Agent identity** or visit `/?view=identity`. This page reads the registration, owner and expiry of `nograos.eth` from the Ethereum mainnet ETHRegistry. It checks the ENSIP-26 context and A2A, MCP and web endpoint records through the Universal Resolver. Each read checks chain ID 1 and verifies the block hash again after all contract calls. **Refresh** starts a new read. RPC failures show an unavailable or unknown state. A previous successful read keeps its original block and timestamp.

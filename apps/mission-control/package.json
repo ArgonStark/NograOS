@@ -12,6 +12,7 @@
     "smoke:runtime": "node scripts/smoke-runtime.mjs"
   },
   "dependencies": {
+    "jsonc-parser": "3.3.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "viem": "2.58.8"
