@@ -1,0 +1,15 @@
+/* NograOS colour tokens. Generated from palette.json by hand; keep them in step. */
+:root {
+  color-scheme: dark;
+  --nogra-midnight: #080c20;
+  --nogra-surface: #151b35;
+  --nogra-border: #303b60;
+  --nogra-text: #f1f5f9;
+  --nogra-text-muted: #94a3b8;
+  --nogra-blue: #3b82f6;
+  --nogra-indigo: #6366f1;
+  --nogra-indigo-text: #818cf8; /* indigo for text on dark surfaces (AA) */
+  --nogra-success: #22c55e;
+  --nogra-attention: #f59e0b;
+  --nogra-denied: #ef4444;
+}

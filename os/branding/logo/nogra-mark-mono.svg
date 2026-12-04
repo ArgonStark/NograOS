@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-label="NograOS">
+<mask id="mk" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="400">
+<rect width="400" height="400" fill="#fff"/>
+<path d="M60,91 L134,100 L134,198" stroke="#000" stroke-width="7" fill="none" stroke-linejoin="round"/>
+<path d="M194,260 L270,304 L286,362" stroke="#000" stroke-width="7" fill="none" stroke-linejoin="round"/>
+</mask>
+<g fill="#000000" stroke="none">
+<g mask="url(#mk)"><path d="M40,118 C40,104 48,96 60,91 L134,60 L134,262 L112,300 L52,336 C44,341 40,335 40,328 Z"/><path d="M62,91 L118,62 C132,54 146,56 158,66 L358,226 C364,231 366,236 366,243 L366,300 C366,338 336,368 296,368 L280,368 C274,368 270,363 270,358 L134,196 L134,100 Z"/></g>
+</g>
+<g stroke="#000000" stroke-width="9.0" fill="none">
+<path d="M310,60 V200"/><circle cx="310" cy="40" r="19.0"/>
+<path d="M104,296 V344"/><circle cx="104" cy="368" r="19.0"/>
+</g>
+</svg>
