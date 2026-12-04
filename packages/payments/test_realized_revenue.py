@@ -50,11 +50,16 @@ class RevenueCLI(unittest.TestCase):
         self.db.execute("INSERT INTO payment_orders VALUES (?,?)", (name, json.dumps(dict(x402Version=2, accepts=[term]))))
         return key
 
-    def run_report(self, records=None, success=True):
+    def run_report(self, records=None, success=True, *, market_summary=False, market=None):
         self.db.commit()
         args = [sys.executable, "-B", str(CLI), str(self.database)]
+        if market_summary:
+            args.append("--market-summary")
         if records is not None:
-            self.manifest.write_text(json.dumps({"version": 1, "sales": records}))
+            manifest = {"version": 1, "sales": records}
+            if market is not None:
+                manifest["market"] = market
+            self.manifest.write_text(json.dumps(manifest))
             args.extend(["--evidence", str(self.manifest)])
         before = hashlib.sha256(self.database.read_bytes()).digest()
         proc = subprocess.run(args, capture_output=True, text=True)
@@ -146,6 +151,63 @@ class RevenueCLI(unittest.TestCase):
         self.assertIsNone(selected["net_profit_atomic"])
         self.assertEqual(rows[other["order_id"]]["costs"]["items"], [])
         self.run_report([manifest_row, dict(other, costs={"complete": False, "items": [item]})], success=False)
+
+        def covered(*items):
+            return {"complete": True, "coverage_ref": "ledger/review", "items": list(items)}
+
+        power = {"id": "power", "amount_atomic": "11", "ref": "meter/entry-1"}
+        common = {"id": "hosting", "amount_atomic": "5", "ref": "invoice/entry-2"}
+        refund = {"id": "refund", "amount_atomic": "3", "ref": "refund/entry-3"}
+        external = dict(sale, classification="independent", classification_ref="buyer/review",
+                        costs=covered(item, replay["cost_item"], power), refunds=covered(refund))
+        internal = dict(other, classification="internal", classification_ref="operator/review")
+        proof = {"review": review, "mirror_json": json.dumps({"transactions": [record]}),
+                 "input_ref": "received/input", "supplier_ref": "supplier/review"}
+        market = {"buyer_account": review["buyerAccount"], "purchase_proofs": [proof, proof],
+                  "operating_cost_ids": ["power", "hosting"],
+                  "unallocated_costs": covered(common, common)}
+        records = [external, internal, external]
+        def summary(ledger):
+            return self.run_report(records, market_summary=True, market=ledger)
+
+        result = summary(market)
+        self.assertEqual(result["status"], "known")
+        self.assertEqual(result["settled_independent_gross_atomic"], PRICE)
+        self.assertEqual(result["other_incoming_transfers"]["internal"], {"count": 1, "amount_atomic": PRICE})
+        self.assertEqual(result["verified_input_purchases_atomic"], debit)
+        self.assertEqual(result["recorded_operating_costs_atomic"], "16")
+        self.assertEqual(result["refunds_atomic"], "3")
+        self.assertEqual(result["operating_profit_atomic"], "-21")  # the separate facilitator's fee is 7
+        self.assertEqual(result, summary(market))
+        unknown_cost = summary(dict(market, operating_cost_ids=["power"]))
+        self.assertIn("unclassified_cost", unknown_cost["unknown_reasons"])
+        self.assertIsNone(unknown_cost["operating_profit_atomic"])
+        for ledger in [dict(market, purchase_proofs=[]), dict(market, buyer_account="0.0.97"),
+                       dict(market, purchase_proofs=[dict(proof, input_ref=None)]),
+                       dict(market, purchase_proofs=[dict(proof, mirror_json="{}")])]:
+            partial = summary(ledger)
+            self.assertEqual(partial["status"], "unknown")
+            self.assertIsNone(partial["verified_input_purchases_atomic"])
+            self.assertIsNone(partial["operating_profit_atomic"])
+        self.run_report(records, success=False, market_summary=True,
+                        market=dict(market, unallocated_costs=covered(dict(item, id="fee-alias"))))
+
+    def test_market_requires_coverage_and_real_independent_receipts(self):
+        empty = self.run_report(market_summary=True)
+        self.assertEqual(empty["status"], "unknown")
+        for field in ("operating_profit_atomic", "settled_independent_gross_atomic",
+                      "recorded_operating_costs_atomic", "verified_input_purchases_atomic"):
+            self.assertIsNone(empty[field])
+        covered = {"complete": True, "coverage_ref": "ledger/closed", "items": []}
+        records = [dict(self.sale("internal"), classification="internal", classification_ref="self/review")]
+        self.assertIsNone(self.run_report(records, market_summary=True, market={"unallocated_costs": covered})
+                          ["operating_profit_atomic"])
+        records.append(dict(self.sale("sale"), classification="independent", classification_ref="buyer/review",
+                            costs=covered, refunds=covered))
+        self.assertIn("missing_cost_coverage", self.run_report(records, market_summary=True)["unknown_reasons"])
+        full = self.run_report(records, market_summary=True, market={"unallocated_costs": covered})
+        self.assertEqual(full["operating_profit_atomic"], PRICE)
+        self.assertEqual(full["verified_input_purchases_atomic"], "0")
 
     def test_legacy_and_verified_ids_for_one_debit_conflict_in_either_order(self):
         sale, other = self.sale("sale-a"), self.sale("sale-b")

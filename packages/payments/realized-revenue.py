@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 
 
@@ -74,25 +75,21 @@ def is_buyer_payment_item(item):
                            "?nonce=0&scheduled=false")
 
 
-def check_buyer_payment_aliases(records):
+def check_buyer_payment_aliases(items):
     verified_refs, allocation_refs = set(), set()
-    for record in records.values():
-        for item in record["costs"]["items"] + record["refunds"]["items"]:
-            if is_buyer_payment_item(item):
-                verified_refs.add(item["ref"])
-            else:
-                allocation_refs.add(item["ref"])
+    for item in items:
+        if is_buyer_payment_item(item):
+            verified_refs.add(item["ref"])
+        else:
+            allocation_refs.add(item["ref"])
     if verified_refs & allocation_refs:
         raise BuyerPaymentAlias("Reconcile the existing allocation with the buyer-payment item for the same Mirror transaction.")
 
 
-def load_evidence(path):
-    if path is None:
-        return {}
-    manifest = decode(path.read_text(encoding="utf-8"))
+def load_evidence(manifest, used_items):
     if type(manifest["version"]) is not int or manifest["version"] != 1 or not isinstance(manifest["sales"], list):
         raise ValueError("expected a version 1 sales manifest")
-    records, used_items = {}, {}
+    records = {}
     for row in manifest["sales"]:
         key = (row["order_id"], row["transaction_id"])
         if not ORDER.fullmatch(key[0]) or not TX.fullmatch(key[1]):
@@ -107,7 +104,6 @@ def load_evidence(path):
             record[kind] = coverage(row.get(kind), used_items, (*key, kind))
         if records.setdefault(key, record) != record:
             raise ValueError("conflicting evidence for an order and transaction")
-    check_buyer_payment_aliases(records)
     return records
 
 
@@ -155,8 +151,106 @@ def matched_receipt(row):
         return None
 
 
-def report(database, evidence_path):
-    evidence = load_evidence(evidence_path)
+def archived_purchases(market):
+    """Replay the buyer verifier against saved Mirror bytes and the operator's draft."""
+    proofs = market.get("purchase_proofs", [])
+    if not isinstance(proofs, list):
+        raise ValueError("invalid purchase archive")
+    by_tx = {}
+    for proof in proofs:
+        tx = proof["review"]["transactionId"]
+        if not TX.fullmatch(tx) or by_tx.setdefault(tx, proof) != proof:
+            raise ValueError("conflicting purchase archive")
+    verified = {}
+    reviewable = []
+    for proof in by_tx.values():
+        if (not proof.get("supplier_ref") or not proof.get("input_ref") or
+                not isinstance(proof.get("mirror_json"), str) or
+                not market.get("buyer_account") or proof["review"].get("buyerAccount") != market["buyer_account"]):
+            continue
+        reference(proof["supplier_ref"])
+        reference(proof["input_ref"])
+        reviewable.append(proof)
+    if reviewable:
+        proc = subprocess.run(["node", str(Path(__file__).with_name("verify-archived-purchases.ts").resolve())],
+                              input=json.dumps(reviewable), capture_output=True, text=True, check=True, timeout=30)
+        for item in decode(proc.stdout):
+            if item is not None:
+                verified[item["id"]] = item
+    return by_tx, verified
+
+
+def summarize_market(orders, totals, shared, market, invalid, unused):
+    group = totals["independent"]
+    reasons = []
+    if not group["sales"]:
+        reasons.append("no_independent_sales")
+    if totals["unknown"]["matched_orders"] or invalid or unused:
+        reasons.append("unresolved_sales_evidence")
+    if group["refunds_incomplete_orders"]:
+        reasons.append("missing_refund_coverage")
+    covered = shared["complete"] and not group["costs_incomplete_orders"]
+    if not covered:
+        reasons.append("missing_cost_coverage")
+
+    archives, verified = archived_purchases(market)
+    incoming = {order["transaction_id"] for order in orders}
+    independent = [order for order in orders if order["classification"] == "independent"]
+    costs = [item for order in independent for item in order["costs"]["items"]]
+    if any(item["id"].startswith("buyer-payment:") for order in independent for item in order["refunds"]["items"]):
+        reasons.append("buyer_payment_in_refunds")
+    operating_ids = market.get("operating_cost_ids", [])
+    if not isinstance(operating_ids, list):
+        raise ValueError("invalid operating cost IDs")
+    remaining_operating = {reference(item_id) for item_id in operating_ids}
+    principal, operating, seen = [], [], set()
+    for item in costs + shared["items"]:
+        if is_buyer_payment_item(item):
+            tx = item["id"].rsplit(":", 1)[1]
+            if tx in incoming or verified.get(item["id"]) != item:
+                reasons.append("unverified_purchase")
+            else:
+                principal.append(int(item["amount_atomic"]))
+                seen.add(tx)
+        elif (item["id"] not in remaining_operating or item["id"].startswith("buyer-payment:") or
+              item["ref"].startswith("https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/")):
+            reasons.append("unclassified_cost")
+        else:
+            operating.append(int(item["amount_atomic"]))
+            remaining_operating.remove(item["id"])
+    if remaining_operating:
+        reasons.append("unmatched_operating_cost_id")
+    if archives.keys() - seen:
+        reasons.append("unreconciled_purchase_archive")
+
+    purchase_unknown = any(reason in reasons for reason in (
+        "unverified_purchase", "unclassified_cost", "unreconciled_purchase_archive", "buyer_payment_in_refunds"))
+    operating_known = covered and not remaining_operating and "unclassified_cost" not in reasons
+    gross = group["realized_gross_atomic"]
+    refunds = group["refunds_atomic"] if group["sales"] else None
+    profit = None if reasons else str(int(gross) - int(refunds) - sum(principal) - sum(operating))
+    return {"network": "hedera:mainnet", "asset": "0.0.0", "unit": "tinybar",
+            "independent_sales": group["sales"], "settled_independent_gross_atomic": gross,
+            "refunds_atomic": refunds,
+            "verified_input_purchases_atomic": str(sum(principal)) if covered and not purchase_unknown else None,
+            "recorded_operating_costs_atomic": str(sum(operating)) if operating_known else None,
+            "operating_profit_atomic": profit, "status": "known" if profit is not None else "unknown",
+            "unknown_reasons": sorted(set(reasons)),
+            "other_incoming_transfers": {scope: {"count": totals[scope]["matched_orders"],
+                                                  "amount_atomic": totals[scope]["gross_atomic"]}
+                                         for scope in SCOPES if scope != "independent"}}
+
+
+def report(database, evidence_path, *, market_summary=False):
+    manifest = decode(evidence_path.read_text(encoding="utf-8")) if evidence_path else {"version": 1, "sales": []}
+    used_items = {}
+    evidence = load_evidence(manifest, used_items)
+    market = manifest.get("market", {}) if market_summary else {}
+    if not isinstance(market, dict):
+        raise ValueError("expected market ledger")
+    shared = coverage(market.get("unallocated_costs"), used_items, ("market",))
+    all_items = [item for record in evidence.values() for kind in ("costs", "refunds") for item in record[kind]["items"]]
+    check_buyer_payment_aliases(all_items + shared["items"])
     sales, invalid = [], 0
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
@@ -214,6 +308,8 @@ def report(database, evidence_path):
         for field in ("realized_gross_atomic", "net_revenue_atomic", "net_profit_atomic"):
             values = [s[field] for s in group]
             totals[scope][field] = str(sum(map(int, values))) if values and None not in values else None
+    if market_summary:
+        return summarize_market(output, totals, shared, market, invalid, len(evidence))
     return {"network": "hedera:mainnet", "asset": "0.0.0", "unit": "tinybar",
             "evidence_file": str(evidence_path) if evidence_path else None, "orders": output,
             "totals_by_classification": totals, "invalid_joined_rows": invalid, "unused_evidence_records": len(evidence)}
@@ -223,10 +319,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--market-summary", action="store_true", help="summarize the local market operating ledger")
     args = parser.parse_args()
     try:
-        print(json.dumps(report(args.database, args.evidence), indent=2))
+        print(json.dumps(report(args.database, args.evidence, market_summary=args.market_summary), indent=2))
     except BuyerPaymentAlias as exc:
         sys.exit(str(exc))
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         sys.exit("Could not validate the local evidence file or read the existing revenue database.")
