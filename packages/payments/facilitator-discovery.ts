@@ -1,0 +1,67 @@
+import { isCanonicalAccountId } from './account-key.ts';
+import { fields, readJsonFields } from './json-response.ts';
+
+const endpoint = 'https://api.blocky402.com/supported';
+const network = 'hedera:mainnet';
+
+async function inspect(response: Response, expected: string) {
+  if (response.redirected || (response.url && response.url !== endpoint)) return { status: 'invalid_response' };
+  if (response.status !== 200) return { status: 'http_error', http_status: response.status };
+
+  const root = await readJsonFields(response, 64 * 1024);
+  const kinds = root?.get('kinds');
+  if (kinds?.type !== 'array') return { status: 'invalid_response' };
+
+  let advertised: string | undefined;
+  for (const entry of kinds.children ?? []) {
+    const kind = fields(entry);
+    if (kind?.get('x402Version')?.type !== 'number' || kind.get('scheme')?.type !== 'string' ||
+        kind.get('network')?.type !== 'string') return { status: 'invalid_response' };
+    if (kind.get('x402Version')!.value !== 2 || kind.get('scheme')!.value !== 'exact' ||
+        kind.get('network')!.value !== network) continue;
+    if (advertised !== undefined) return { status: 'ambiguous_kind' };
+    const payer = fields(kind.get('extra'))?.get('feePayer')?.value;
+    if (!isCanonicalAccountId(payer)) return { status: 'invalid_response' };
+    advertised = payer;
+  }
+  if (!advertised) return { status: 'kind_missing' };
+
+  const signers = fields(root?.get('signers'));
+  const hedera = signers?.get('hedera:*');
+  if (!signers || signers.has(network) || signers.has('*') || hedera?.type !== 'array' ||
+      hedera.children?.length !== 1 || hedera.children[0].value !== advertised) {
+    return { status: 'ambiguous_signers', advertised_fee_payer: advertised };
+  }
+  return {
+    status: advertised === expected ? 'matched' : 'fee_payer_changed',
+    expected_fee_payer: expected, advertised_fee_payer: advertised,
+  };
+}
+
+export async function facilitatorPreflight(
+  expected: string, read: (request: Request) => Promise<Response> = fetch, timeoutMs = 5000,
+) {
+  if (!isCanonicalAccountId(expected)) return { status: 'invalid_expected_fee_payer' };
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw new RangeError('Invalid timeout');
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<{ status: string }>(resolve => {
+    timer = setTimeout(() => {
+      resolve({ status: 'timeout' });
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    const request = new Request(endpoint, {
+      method: 'GET', headers: { accept: 'application/json' }, redirect: 'error',
+      credentials: 'omit', cache: 'no-store', signal: controller.signal,
+    });
+    const check = read(request).then(response => inspect(response, expected));
+    return await Promise.race([check, timeout]);
+  } catch {
+    return { status: 'read_error' };
+  } finally {
+    clearTimeout(timer!);
+    controller.abort();
+  }
+}
