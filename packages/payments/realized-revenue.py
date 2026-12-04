@@ -4,10 +4,12 @@ from collections import Counter
 from contextlib import closing
 import json
 from pathlib import Path
+import posixpath
 import re
 import sqlite3
 import subprocess
 import sys
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 
 SCOPES = ("independent", "fixture", "internal", "test", "unknown")
@@ -15,6 +17,9 @@ ORDER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TX = re.compile(r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.[1-9][0-9]*)@[1-9][0-9]*\.[0-9]{9}")
 UINT = re.compile(r"(?:0|[1-9][0-9]{0,18})")
 MAX_ATOMIC = 2**63 - 1
+MIRROR_HOST = "mainnet-public.mirrornode.hedera.com"
+TRANSACTION_PATH = "/api/v1/transactions/"
+MIRROR_DETAIL = f"https://{MIRROR_HOST}{TRANSACTION_PATH}"
 
 
 def unique_fields(pairs):
@@ -42,6 +47,46 @@ def reference(value):
     return value
 
 
+class EvidenceConflict(ValueError):
+    """Local accounting records require reconciliation."""
+
+
+def allocation_reference(value):
+    """Canonicalize official Mirror detail references, leaving other evidence labels opaque."""
+    ref = reference(value)
+    if MIRROR_HOST not in ref.lower():
+        return ref
+    try:
+        url = urlsplit(ref)
+    except ValueError:
+        # An unrelated label may contain a Mirror URL as text.
+        if not ref.lower().startswith(MIRROR_DETAIL):
+            return ref
+        raise EvidenceConflict("Invalid Mirror transaction reference.") from None
+    if (url.hostname or "").rstrip(".") != MIRROR_HOST:
+        return ref
+    decoded_path = unquote(url.path)
+    if not (decoded_path.startswith(TRANSACTION_PATH) or posixpath.normpath(decoded_path).startswith(TRANSACTION_PATH)):
+        return ref
+    invalid = "Invalid Mirror transaction reference. Supply one transaction ID, one nonce and one scheduled flag."
+    if (url.scheme != "https" or url.netloc.lower() not in (MIRROR_HOST, MIRROR_HOST + ":443")
+            or "#" in ref or any(c.isspace() for c in ref) or not url.path.startswith(TRANSACTION_PATH)):
+        raise EvidenceConflict(invalid)
+    mirror_id = url.path.removeprefix(TRANSACTION_PATH)
+    parts = mirror_id.split("-")
+    if len(parts) != 3 or not TX.fullmatch(f"{parts[0]}@{parts[1]}.{parts[2]}"):
+        raise EvidenceConflict(invalid)
+    try:
+        pairs = parse_qsl(url.query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
+    except ValueError:
+        raise EvidenceConflict(invalid) from None
+    selectors = dict(pairs)
+    if (set(selectors) != {"nonce", "scheduled"} or not re.fullmatch(r"0|[1-9][0-9]*", selectors["nonce"])
+            or selectors["scheduled"] not in ("true", "false")):
+        raise EvidenceConflict(invalid)
+    return f"{MIRROR_DETAIL}{mirror_id}?nonce={selectors['nonce']}&scheduled={selectors['scheduled']}"
+
+
 def coverage(data, used_items, owner):
     if data is None:
         return {"complete": False, "coverage_ref": None, "items": [], "recorded_atomic": None}
@@ -52,16 +97,12 @@ def coverage(data, used_items, owner):
     for item in data["items"]:
         item_id = reference(item["id"])
         amount = atomic(item["amount_atomic"])
-        entry = {"id": item_id, "amount_atomic": str(amount), "ref": reference(item["ref"])}
+        entry = {"id": item_id, "amount_atomic": str(amount), "ref": allocation_reference(item["ref"])}
         if used_items.setdefault(item_id, owner) != owner or items.setdefault(item_id, entry) != entry:
             raise ValueError("conflicting expense item ID")
     total = sum(int(item["amount_atomic"]) for item in items.values())
     return {"complete": data["complete"], "coverage_ref": ref, "items": list(items.values()),
             "recorded_atomic": str(total) if items or data["complete"] else None}
-
-
-class EvidenceConflict(ValueError):
-    """Local accounting records require reconciliation."""
 
 
 def is_buyer_payment_item(item):
@@ -71,8 +112,7 @@ def is_buyer_payment_item(item):
         return False
     payer, timestamp = tx.split("@")
     mirror_id = payer + "-" + timestamp.replace(".", "-")
-    return item["ref"] == (f"https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/{mirror_id}"
-                           "?nonce=0&scheduled=false")
+    return item["ref"] == f"{MIRROR_DETAIL}{mirror_id}?nonce=0&scheduled=false"
 
 
 def check_buyer_payment_aliases(items):
@@ -237,7 +277,7 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
                 principal.append(int(item["amount_atomic"]))
                 seen.add(tx)
         elif (item["id"] not in remaining_operating or item["id"].startswith("buyer-payment:") or
-              item["ref"].startswith("https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/")):
+              item["ref"].startswith(MIRROR_DETAIL)):
             reasons.append("unclassified_cost")
         else:
             operating.append(int(item["amount_atomic"]))

@@ -263,6 +263,29 @@ class RevenueCLI(unittest.TestCase):
                 self.assertIn("conflicting_internal_transfer", mismatch["unknown_reasons"])
                 self.assertIsNone(mismatch["operating_profit_atomic"])
 
+    def test_refund_matches_mirror_transaction_and_selectors_independent_of_query_order(self):
+        sale, market, _, item = self.internal_market_fixture()
+        endpoint = item["ref"].split("?")[0]
+        refund = dict(item, id="refund-01")
+        sale["refunds"]["items"] = [refund]
+        refund["ref"] = endpoint + "?scheduled=false&nonce=0"
+        result = self.run_report([sale], market_summary=True, market=market)
+        self.assertIn("internal_transfer_in_refunds", result["unknown_reasons"])
+        self.assertIsNone(result["operating_profit_atomic"])
+        for selectors in ("scheduled=false&nonce=1", "scheduled=true&nonce=0"):
+            refund["ref"] = endpoint + "?" + selectors
+            self.assertEqual(self.run_report([sale], market_summary=True, market=market)["operating_profit_atomic"], "-2")
+
+    def test_ambiguous_mirror_refund_selectors_fail_closed(self):
+        sale, market, _, item = self.internal_market_fixture()
+        endpoint = item["ref"].split("?")[0]
+        for query in ("nonce=0&scheduled=false&nonce=0", "scheduled=true&nonce=0&scheduled=false",
+                      "nonce=0&nonce=1", "scheduled=false", "nonce=0&scheduled=", "nonce=0&scheduled=false&extra=1"):
+            with self.subTest(query=query):
+                sale["refunds"]["items"] = [dict(item, id="refund-01", ref=endpoint + "?" + query)]
+                error = self.run_report([sale], market_summary=True, market=market, success=False)
+                self.assertIn("Mirror transaction reference", error)
+
     def test_internal_recipient_with_supplier_independence_evidence_is_rejected(self):
         sale, market, _, _ = self.internal_market_fixture()
         market["purchase_proofs"][0].update(supplier_ref="supplier/independent", input_ref="input/received")
@@ -291,7 +314,8 @@ class RevenueCLI(unittest.TestCase):
         item = {"id": "buyer-payment:hedera:mainnet:0.0.94@101.000000123", "amount_atomic": "125",
                 "ref": "https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/"
                        "0.0.94-101-000000123?nonce=0&scheduled=false"}
-        legacy = dict(item, id="vendor-invoice-17")
+        legacy = dict(item, id="vendor-invoice-17",
+                      ref=item["ref"].replace("nonce=0&scheduled=false", "scheduled=false&nonce=0"))
         for first, second in [(legacy, item), (item, legacy)]:
             for records in [
                 [dict(sale, costs={"complete": False, "items": [first, second]})],
@@ -305,7 +329,8 @@ class RevenueCLI(unittest.TestCase):
     def test_manual_allocations_can_share_mirror_and_document_refs(self):
         a, b = self.sale("manual-a"), self.sale("manual-b")
         for ref in ["https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/"
-                    "0.0.94-101-000000123?nonce=0&scheduled=false", "ledger/shared-invoice"]:
+                    "0.0.94-101-000000123?nonce=0&scheduled=false", "ledger/shared-invoice",
+                    "https://receipts.invalid/invoice?part=1&part=2"]:
             def allocation(name, amount):
                 return {"id": name, "amount_atomic": amount, "ref": ref}
 
@@ -314,6 +339,7 @@ class RevenueCLI(unittest.TestCase):
                 dict(b, costs={"complete": False, "items": [allocation("part-c", "25")]}),
             ])
             self.assertEqual([row["costs"]["recorded_atomic"] for row in report["orders"]], ["100", "25"])
+            self.assertEqual(report["orders"][0]["costs"]["items"][0]["ref"], ref)
 
     def test_complete_zero_expenses_do_not_establish_independence(self):
         zero = {"complete": True, "coverage_ref": "ledger/zero", "items": []}
