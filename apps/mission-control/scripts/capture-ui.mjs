@@ -25,7 +25,7 @@ const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "previe
 const up = async () => { for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/`)).ok) return; } catch {} await new Promise((r) => setTimeout(r, 200)); } throw new Error("preview did not start"); };
 try {
   await up();
-  const views = [["mission-control", "?"], ["market", "?view=market"]];
+  const views = [["mission-control", "?view=mission"], ["market", "?view=market"]];
   for (const [w, h] of [[1366, 768], [1920, 1080]]) {
     for (const scheme of ["light", "dark"]) {
       for (const [name, query] of views) {

@@ -114,6 +114,8 @@ def main():
         assert requested == {"state": "pending"}
         before = db.read_bytes()
 
+        # A stray file placed next to the installed logo must stay outside the runtime's static routes.
+        (root / "usr/share/nogra/mission-control/brand/unlisted.svg").write_text("<svg/>")
         with subprocess.Popen([
             sys.executable, lib / "serve.py", db, "--web-root", root / "usr/share/nogra/mission-control",
             "--port", "0",
@@ -123,6 +125,17 @@ def main():
                 assert line.startswith("Mission snapshots at http://127.0.0.1:"), line
                 origin = line.split()[-1]
                 runpy.run_path(str(lib / "mission-control-ready.py"))["check"](origin)
+                try:
+                    urlopen(f"{origin}/brand/unlisted.svg", timeout=5).close()
+                except HTTPError as error:
+                    assert error.code == 404
+                else:
+                    raise AssertionError("an unlisted brand file was served")
+                for name, mime in (("brand/nogra-mark.svg", "image/svg+xml"), ("favicon.svg", "image/svg+xml"),
+                                   ("favicon-32.png", "image/png")):
+                    with urlopen(f"{origin}/{name}", timeout=5) as reply:
+                        assert reply.headers.get_content_type() == mime
+                        assert reply.read() == (src / "apps/mission-control/public" / name).read_bytes()
                 with urlopen(origin + "/api/orders/sample-001/snapshot", timeout=5) as reply:
                     actual = json.load(reply)
                     assert actual.pop("model_context") == {"state": "pending"}
