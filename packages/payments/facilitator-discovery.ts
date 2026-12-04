@@ -1,10 +1,11 @@
 import { isCanonicalAccountId } from './account-key.ts';
 import { fields, readJsonFields } from './json-response.ts';
 
-const endpoint = 'https://api.blocky402.com/supported';
+export const amntFeePayer = '0.0.10774954';
+export const amntOrigin = 'https://facilitator.amnt.io';
 const network = 'hedera:mainnet';
 
-async function inspect(response: Response, expected: string) {
+async function inspect(response: Response, expected: string, endpoint: string) {
   if (response.redirected || (response.url && response.url !== endpoint)) return { status: 'invalid_response' };
   if (response.status !== 200) return { status: 'http_error', http_status: response.status };
 
@@ -41,6 +42,14 @@ async function inspect(response: Response, expected: string) {
 export async function facilitatorPreflight(
   expected: string, read: (request: Request) => Promise<Response> = fetch, timeoutMs = 5000,
 ) {
+  return discover('https://api.blocky402.com/supported', expected, read, timeoutMs);
+}
+
+export function amntPreflight(read: (request: Request) => Promise<Response> = fetch, timeoutMs = 5000) {
+  return discover(amntOrigin + '/supported', amntFeePayer, read, timeoutMs);
+}
+
+async function discover(endpoint: string, expected: string, read: (request: Request) => Promise<Response>, timeoutMs: number) {
   if (!isCanonicalAccountId(expected)) return { status: 'invalid_expected_fee_payer' };
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw new RangeError('Invalid timeout');
   const controller = new AbortController();
@@ -56,7 +65,7 @@ export async function facilitatorPreflight(
       method: 'GET', headers: { accept: 'application/json' }, redirect: 'error',
       credentials: 'omit', cache: 'no-store', signal: controller.signal,
     });
-    const check = read(request).then(response => inspect(response, expected));
+    const check = read(request).then(response => inspect(response, expected, endpoint));
     return await Promise.race([check, timeout]);
   } catch {
     return { status: 'read_error' };

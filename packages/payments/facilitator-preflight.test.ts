@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { facilitatorPreflight } from './facilitator-discovery.ts';
+import { amntFeePayer, amntPreflight, facilitatorPreflight } from './facilitator-discovery.ts';
 
 // Body of the 200 response observed on 2026-12-03 at 18:23:14 UTC.
 const captured = '{"kinds":[{"x402Version":2,"scheme":"exact","network":"hedera:mainnet","extra":{"feePayer":"0.0.10571514"}}],"extensions":["bazaar"],"signers":{"hedera:*":["0.0.10571514"]}}';
@@ -105,5 +105,22 @@ test('public CLI exits 0 only after a match, 1 on mismatch or read error, and 2 
       assert.match(child.stderr, /Usage:/);
       assert.equal(child.stdout, '');
     }
+  }
+});
+
+test('AMNT discovery stays on its public endpoint and fails closed if the signer rotates', async () => {
+  const calls: Request[] = [];
+  for (const [advertised, expected] of [[amntFeePayer, 'matched'], [payer, 'fee_payer_changed']]) {
+    const result = await amntPreflight(async request => {
+      calls.push(request);
+      return Response.json(JSON.parse(captured.replaceAll(payer, advertised)));
+    });
+    assert.equal(result.status, expected);
+  }
+  for (const req of calls) {
+    assert.equal(req.method, 'GET');
+    assert.equal(req.url, 'https://facilitator.amnt.io/supported');
+    assert.equal(req.credentials, 'omit');
+    assert.deepEqual([...req.headers.keys()], ['accept']);
   }
 });

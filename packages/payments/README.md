@@ -144,6 +144,23 @@ The two fixed HTTPS endpoints are `https://api.blocky402.com/verify` and `https:
 
 Requests reject redirects. Each POST has a five-second default deadline covering headers and body and a 64 KiB response limit. Use a single-attempt fetch implementation. An uncertain settlement returns HTTP 202 with the stored transaction ID. Route that order to `reconcilePayment` with the same database. Retries reuse the durable attempt after restart.
 
+## Opt in to the AMNT mainnet facilitator
+
+AMNT advertises x402 v2 `exact` on `hedera:mainnet` with fee payer `0.0.10774954`. Its public page documents access without an API key and describes USDC payments. Its published implementation uses the Hedera exact facilitator and permits operators to configure a minimum atomic amount and a recipient allowlist. Hosted acceptance of a particular HBAR quote, recipient and memo remains unverified. [AMNT service](https://amnt.io/facilitators/hedera-x402-facilitator) · [Public discovery](https://facilitator.amnt.io/supported) · [Provider implementation](https://github.com/BelgacemElbar/amnt-x402-facilitator/blob/80d0f7852cae33136cbf778744e53ea37d8364ed/src/app.ts)
+
+From the repository root, `node packages/payments/facilitator-preflight.ts --amnt` checks the pinned fee payer and its matching signer with one unauthenticated GET. A changed pin requires operator review. To explicitly select this transport for new orders on a configured loopback checkout, pass `--hosted-amnt` as the listener's sole provider flag and set `NOGRA_CHECKOUT_FEE_PAYER=0.0.10774954`. The origin, merchant, worker profile, capacity and database requirements in the reserved checkout procedure also apply. The adapter sends only JSON headers to the fixed AMNT origin. [Reserved checkout procedure](../../contracts/order-v1.md#reserve-the-local-worker-before-payment)
+
+The transport verifies the original buyer signature, signed memo and exact HBAR transfer. AMNT's verify response must name the same buyer. Confirmation requires literal success, the same buyer, mainnet and the original transaction ID. An uncertain submission stays pending. Use the same SQLite database through a provider change. Exact signed replays read the existing attempt, and a different signed transaction for that attempted order is refused. Reconciliation uses its original transaction ID.
+
+To reproduce the offline interoperability check, install the version used by AMNT into a separate temporary npm prefix. The fixture runs the provider's actual signature and HBAR preflight code against a synthetic Mirror response, and replaces consensus submission with an in-memory counter. [AMNT dependency lock](https://github.com/BelgacemElbar/amnt-x402-facilitator/blob/80d0f7852cae33136cbf778744e53ea37d8364ed/package-lock.json)
+
+```sh
+npm ci --prefix packages/payments
+amnt_test_prefix=$(mktemp -d)
+npm install --prefix "$amnt_test_prefix" --ignore-scripts --no-audit --no-fund @x402/hedera@2.25.0
+node packages/payments/fixtures/amnt-sdk-interop.mjs "$amnt_test_prefix"
+```
+
 ## Audit settlements without a paid delivery link
 
 From the repository root, run the following command against the shared intake, payments and dispatch database. The audit requires Node.js 24+ and uses only built-in modules.

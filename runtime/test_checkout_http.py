@@ -121,6 +121,17 @@ class CheckoutHttpTests(CapacityFixture):
         with self.listening(hosted=True, BLOCKY402_API_KEY=fake) as port:
             self.assertEqual(self.send(port, '/api/orders/missing/payment')[0], 404)
 
+    def test_amnt_startup_requires_its_pin_and_no_provider_credentials(self):
+        self.cli[-1] = '--hosted-amnt'
+        wrong = subprocess.run(self.cli, cwd=ROOT, env=self.env, capture_output=True, timeout=5)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertFalse(wrong.stdout)
+        self.offer()
+        with self.listening(hosted=True, NOGRA_CHECKOUT_FEE_PAYER='0.0.10774954') as port:
+            status, _, body = self.send(port, '/api/orders/a/payment')
+            self.assertEqual(status, 402)
+            self.assertEqual(json.loads(body)['accepts'][0]['extra']['feePayer'], '0.0.10774954')
+
     def test_ambiguous_headers_body_or_route_cannot_reserve(self):
         self.offer()
         with self.listening() as port:
