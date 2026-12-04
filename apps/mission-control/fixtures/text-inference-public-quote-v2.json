@@ -1,0 +1,10 @@
+{
+  "mode": "quote-only",
+  "order_version": 2,
+  "method": "POST",
+  "url": "https://nograos.com/api/quotes",
+  "authorization": "per-order-bearer",
+  "bearer_encoding": "32 random bytes as 64 lowercase hex characters",
+  "sample_order": "examples/text-inference-quote.json",
+  "instructions": "order-v1.md#text-inference-quotes"
+}

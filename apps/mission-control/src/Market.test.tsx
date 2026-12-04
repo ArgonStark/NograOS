@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import catalog from "../../../contracts/services.json";
+import inferenceQuote from "../fixtures/text-inference-public-quote-v2.json";
 import { MissionControlRouter } from "./MissionControlRouter";
 import { contractPath, readServices } from "./marketCatalog";
 
@@ -11,6 +12,15 @@ function open(search: string) {
 
 function reply(value: unknown) {
   return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
+}
+
+function inferenceCatalog(overrides: Record<string, unknown> = {}) {
+  return {
+    ...catalog,
+    services: catalog.services.map(service => service.id === "text-inference"
+      ? { ...service, public_quote_v2: inferenceQuote, ...overrides }
+      : service),
+  };
 }
 
 afterEach(() => {
@@ -42,8 +52,9 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   expect(csv.queryAllByRole("link")).toHaveLength(0);
   expect(csv.getByText("contracts/examples/observations.csv")).toBeVisible();
   expect(csv.queryByRole("region", { name: "Public price quote" })).toBeNull();
-  expect(inference.getByRole("link", { name: "Sample input" })).toHaveAttribute("href", "/contracts/examples/text-inference.json");
+  expect(inference.getByRole("link", { name: "Local sample input" })).toHaveAttribute("href", "/contracts/examples/text-inference.json");
   expect(inference.queryByRole("region", { name: "Public price quote" })).toBeNull();
+  expect(inference.queryByRole("region", { name: "Pricing quote" })).toBeNull();
   expect(inference.getByText(/invoke text-inference < contracts/)).toBeVisible();
   const publicQuote = within(evidence.getByRole("region", { name: "Public price quote" }));
   fireEvent.click(publicQuote.getByText("How to request a quote"));
@@ -61,6 +72,59 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   fireEvent.click(csv.getByRole("button", { name: "Copy command" }));
   expect(writeText).toHaveBeenCalledWith("python3 -m workers.local.services invoke csv-to-records contracts/examples/observations.csv");
   expect(await csv.findByText("Copied.")).toBeVisible();
+});
+
+it("advertises the documented v2 quote alongside the local inference runtime and sample", async () => {
+  const fetcher = vi.fn().mockResolvedValue(reply(inferenceCatalog()));
+  vi.stubGlobal("fetch", fetcher);
+  open("?view=market");
+
+  const region = await screen.findByRole("region", { name: "Pricing quote" });
+  const inference = within(region.closest("article")!);
+  expect(inference.getByRole("heading", { name: "Text inference" })).toBeVisible();
+  expect(inference.getByText("Local")).toBeVisible();
+  expect(inference.getAllByText("Disabled")).toHaveLength(2);
+  expect(inference.getByRole("link", { name: "Local sample input" })).toHaveAttribute("href", "/contracts/examples/text-inference.json");
+  expect(within(region).getByRole("link", { name: "Sample v2 quote request (JSON)" }))
+    .toHaveAttribute("href", "/contracts/examples/text-inference-quote.json");
+  expect(within(region).getByRole("link", { name: "Quote guide in the order contract (Markdown)" }))
+    .toHaveAttribute("href", "/contracts/order-v1.md");
+  expect(screen.getByRole("region", { name: "Public price quote" })).toBeVisible();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/contracts/services.json"]);
+});
+
+it.each([
+  { name: "malformed descriptor", patch: { public_quote_v2: null } },
+  { name: "external quote endpoint", patch: { public_quote_v2: { ...inferenceQuote, url: "https://example.invalid/api/quotes" } } },
+  { name: "wrong route on the official origin", patch: { public_quote_v2: { ...inferenceQuote, url: "https://nograos.com/api/orders" } } },
+  { name: "wrong order version", patch: { public_quote_v2: { ...inferenceQuote, order_version: 1 } } },
+  { name: "wrong v2 sample", patch: { public_quote_v2: { ...inferenceQuote, sample_order: "examples/text-inference.json" } } },
+  { name: "wrong guide", patch: { public_quote_v2: { ...inferenceQuote, instructions: "order-v1.md#public-price-quote" } } },
+  { name: "checkout semantics", patch: { public_quote_v2: { ...inferenceQuote, unsigned_challenge: true } } },
+  { name: "enabled purchase", patch: { purchase_enabled: true } },
+  { name: "enabled public invocation", patch: { public_invoke_enabled: true } },
+])("hides inference pricing with $name", async ({ patch }) => {
+  const fetcher = vi.fn().mockResolvedValue(reply(inferenceCatalog(patch)));
+  vi.stubGlobal("fetch", fetcher);
+  open("?view=market");
+
+  const heading = await screen.findByRole("heading", { name: "Text inference" });
+  const inference = within(heading.closest("article")!);
+  expect(inference.getByRole("link", { name: "Local sample input" })).toBeVisible();
+  expect(inference.queryByRole("region", { name: "Pricing quote" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Public price quote" })).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("ignores a valid inference quote descriptor placed on another service", async () => {
+  const misplaced = catalog.services.map(service => service.id === "csv-to-records"
+    ? { ...service, public_quote_v2: inferenceQuote }
+    : service);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply({ ...catalog, services: misplaced })));
+  open("?view=market");
+
+  expect(await screen.findByRole("heading", { name: "CSV to records" })).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Pricing quote" })).toBeNull();
 });
 
 it("keeps the command readable if clipboard access fails", async () => {
