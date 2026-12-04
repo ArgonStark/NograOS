@@ -51,6 +51,10 @@ def main():
         assert expected["order_id"] == "sample-001" and expected["status"] == "quoted"
         lib = root / "usr/local/lib/nogra"
 
+        for name in ("workspace_unittest.py", "workspace_test_driver.py"):
+            assert filecmp.cmp(lib / name, src / "workers/local" / name, shallow=False)
+            assert not (web / name).exists()
+
         launcher.read(root / "usr/share/applications/nogra-new-mission.desktop")
         command = shlex.split(launcher["Desktop Entry"]["Exec"])
         assert command == ["/usr/bin/python3", "-B", "/usr/local/lib/nogra/desktop_quote.py"]

@@ -7,6 +7,7 @@ network-manager
 firefox-esr
 xdg-utils
 python3
+bubblewrap
 python3-gi
 gir1.2-gtk-3.0
 libgl1-mesa-dri

@@ -1,3 +1,5 @@
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -44,9 +46,35 @@ class SupervisorTests(unittest.TestCase):
     def test_tool_discovery_does_not_read_mission_history(self):
         with patch.object(supervisor.terminal, "open_history", side_effect=AssertionError):
             tools = {item["id"]: item for item in self.send("tools.list")}
-        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect"})
+        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect", "workspace.test"})
         self.assertEqual(tools["summary"]["input"], "attached-document")
         self.assertEqual(tools["workspace.inspect"]["effect"], "read")
+
+        test_tool = tools["workspace.test"]
+        self.assertEqual((test_tool["scope"], test_tool["effect"]), ("owner", "execute"))
+
+    def test_workspace_test_requires_an_explicit_typed_path(self):
+        requests = [{}, {"path": None}, {"path": 3}, {"path": []}, {"path": "relative"}, {"path": "/tmp/x\0"},
+                    {"path": "/tmp/project", "command": "custom"}]
+        with patch.object(supervisor.workspace_unittest, "run") as run:
+            for params in requests:
+                with self.subTest(params=params), self.assertRaises(ValueError):
+                    self.send("workspace.test", **params)
+            run.assert_not_called()
+
+    def test_workspace_test_preserves_runner_exit_and_unavailable_response(self):
+        with patch.object(supervisor.workspace_unittest, "BWRAP", Path("/missing/bwrap")), \
+                patch.object(mission_rpc, "call", side_effect=self.send), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(mission_rpc.cli(["workspace-test", "/tmp/no-backend"]), 2)
+            self.assertEqual(json.loads(out.getvalue()), {"outcome": "unavailable", "exit": 2, "output": ""})
+
+    def test_model_cannot_delegate_workspace_execution(self):
+        with patch.object(supervisor.workspace_unittest, "run") as run:
+            mission = self.send("create", goal="test a project", document="test_project.py")
+            with patch.object(supervisor, "structured_reply", return_value={"tasks": ["workspace.test"]}):
+                state = self.send("resume", mission_id=mission["mission_id"])
+            self.assertEqual(state["status"], "failed")
+            run.assert_not_called()
 
     def test_role_graph_and_recall_after_reopening(self):
         m = self.send("create", goal="disk report and summary", document="Workers reported ready.")

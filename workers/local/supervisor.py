@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 import agent_terminal as terminal
+import workspace_unittest
 from extract import model_slot
 from workspace_info import inspect_workspace
 
@@ -212,7 +213,7 @@ def dispatch(request):
     method = request.get("method")
     fields = {"create": {"goal","document","lifetime"}, "list": set(), "recall":{"query"},
               "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
-              "tools.list": set(), "workspace.inspect": {"path"}}
+              "tools.list": set(), "workspace.inspect": {"path"}, "workspace.test": {"path"}}
     if not isinstance(method,str) or method not in fields or set(request) - fields[method] - {"method","version"}:
         raise ValueError("Unknown method or argument.")
     if method == "tools.list":
@@ -223,10 +224,18 @@ def dispatch(request):
         ] + [
             {"id": "workspace.inspect", "role": "owner", "effect": "read",
              "description": "Identify available project tools from top-level workspace markers.",
-             "input": "absolute-workspace-path"}
+             "input": "absolute-workspace-path"},
+            {"id": "workspace.test", "role": "owner", "scope": "owner", "effect": "execute",
+             "description": "Run test_project.py in a temporary Python project using the local sandbox.",
+             "input": "absolute-temporary-project-path"}
         ]
     if method == "workspace.inspect":
         return inspect_workspace(request.get("path"))
+    if method == "workspace.test":
+        path = request.get("path")
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+            raise ValueError("Choose an absolute temporary project directory.")
+        return workspace_unittest.run(path)
     with closing(terminal.open_history()) as db:
         db.executescript(SCHEMA)
         if method == "create":

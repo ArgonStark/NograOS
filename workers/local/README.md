@@ -161,9 +161,9 @@ On x86-64 Debian with Bubblewrap, unprivileged user namespaces and libseccomp, r
 ```sh
 project=$(mktemp -d /tmp/nogra-project.XXXXXXXX)
 cp workers/local/examples/isolated-python/*.py "$project/"
-python3 workers/local/workspace_unittest.py "$project"
+nogra-shell workspace-test "$project"
 ```
 
 The runner accepts one operator-owned directory directly under `/tmp`. It snapshots visible top-level regular `.py` files and runs the fixed unittest target `test_project.py`. The sample profile permits 128 directory entries and 1 MiB of Python source. Keep private data outside the supplied Python sources. The isolated process receives a read-only project, selected system Python runtime files, and an 8 MiB writable temporary filesystem. A syscall allowlist prevents network connections and new processes. The time limit is five seconds and combined output is capped at 16 KiB.
 
-The CLI and Python function `run(project)` return `{outcome, exit, output}`. Exit codes are 0 for passed tests, 1 for failed tests, 2 for an unavailable sandbox, 3 for timeout, 4 for excess output, 5 for invalid or empty projects, and 6 for abnormal execution. An unavailable backend ends the request. The runner is independent of the Supervisor, and test output is untrusted project text.
+The CLI and Python function `run(project)` return `{outcome, exit, output}`. Exit codes are 0 for passed tests, 1 for failed tests, 2 for an unavailable sandbox, 3 for timeout, 4 for excess output, 5 for invalid or empty projects, and 6 for abnormal execution. An unavailable backend ends the request. The installed `nogra-shell workspace-test DIR` command sends `{"version":1,"method":"workspace.test","path":"/tmp/your-project"}` to the owner's mode-0600 Unix socket. It prints the runner result and returns its exit code. The tool list identifies this explicit owner action with `scope: "owner"` and `effect: "execute"`. The mission planner has its own read-only tool list. For a standalone invocation from the source checkout, use `python3 workers/local/workspace_unittest.py "$project"`. Treat test output as untrusted project text.
