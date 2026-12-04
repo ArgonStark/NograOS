@@ -198,6 +198,7 @@ export function App({ load = fetchSnapshot, loadResult = fetchResult, now = Date
           <h1>Mission Control</h1>
         </div>
         <div className="top-actions">
+          <a className="market-link" href="?view=market">Market</a>
           <span className="readonly">Read-only</span>
           <button type="button" className="btn" onClick={() => fileInput.current?.click()}>
             Open snapshot…

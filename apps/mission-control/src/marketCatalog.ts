@@ -1,0 +1,46 @@
+export const CATALOG = "/contracts/services.json";
+
+export interface Service {
+  id: string;
+  description: string;
+  status: string;
+  local_requirements: string[];
+  purchase_enabled: boolean;
+  public_invoke_enabled: boolean;
+  sample_input: string;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Links published by this catalog are relative paths under /contracts/.
+export function contractPath(ref: unknown): string | undefined {
+  if (typeof ref !== "string" || !/^[\w-]+(?:\/[\w-]+)*\.[\w]+(?:#[\w/-]+)?$/.test(ref)) return;
+  return "/contracts/" + ref;
+}
+
+function isService(value: unknown): value is Service {
+  return object(value) && typeof value.id === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.id)
+    && typeof value.description === "string" && typeof value.status === "string"
+    && typeof value.purchase_enabled === "boolean" && typeof value.public_invoke_enabled === "boolean"
+    && Array.isArray(value.local_requirements) && value.local_requirements.every(item => typeof item === "string")
+    && typeof value.sample_input === "string" && Boolean(contractPath(value.sample_input))
+    && object(value.input) && object(value.output);
+}
+
+export function readServices(value: unknown): Service[] {
+  if (!object(value) || value.version !== 1 || !Array.isArray(value.services)
+      || !value.services.every(isService) || new Set(value.services.map(s => s.id)).size !== value.services.length) {
+    throw new Error("Invalid service catalog");
+  }
+  return value.services;
+}
+
+export function cliExample(service: Service): string | undefined {
+  const invoke = "python3 -m workers.local.services invoke " + service.id;
+  if (service.id === "csv-to-records") return invoke + " contracts/" + service.sample_input;
+  if (service.id === "evidence-extraction") return invoke + " ./orders.sqlite3 sample-001 --model MODEL_ALIAS";
+}

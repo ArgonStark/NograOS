@@ -1,0 +1,20 @@
+.market-link, .market-links a, .market-contract a {
+  color: var(--ember);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+.market-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 20px; }
+.market-card { gap: 16px; }
+.market-card h2 { font-size: 24px; }
+.market-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }
+.market-facts dt { color: var(--muted); }
+.market-facts dd, .market-card p { overflow-wrap: anywhere; }
+.market-facts dd span { display: block; }
+.market-links { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.market-contract summary { cursor: pointer; font-weight: 600; }
+.market-contract pre, .market-example code {
+  display: block; margin: 8px 0; background: var(--paper); border-radius: 8px; padding: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; font-family: var(--mono);
+}
+.market-example { padding-top: 16px; border-top: 1px solid var(--line); }
+.top-actions { flex-wrap: wrap; }

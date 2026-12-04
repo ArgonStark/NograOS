@@ -22,6 +22,10 @@ npm test           # runs once and exits
 npm run build      # type-checks, then writes dist/
 ```
 
+## Market
+
+Open **Market** in the header or visit `/?view=market`. The page reads `/contracts/services.json`, shows local requirements and public availability for each service, and links to the samples and contracts. Copy a command to run it from the repository root. The extraction example requires an admitted order and the matching local model alias. A launcher link with a valid `?order=` still opens Mission Control directly.
+
 ## What it reads
 
 The input is the JSON that `nogra-intake` prints (see
