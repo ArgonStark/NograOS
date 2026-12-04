@@ -1,0 +1,97 @@
+{
+  "schema": "nograos.ens-explorer-proof/v1",
+  "name": "nograos.eth",
+  "status": "incomplete",
+  "onchain": {
+    "chain": {
+      "network": "ethereum-mainnet",
+      "chain_id": 1
+    },
+    "block": {
+      "number": "26559157",
+      "hash": "0xc9cbfb5a4307e094461b1b8a240dc1c36ee8ed187cd968aa3405f39aa5cea274",
+      "timestamp_unix_s": 1796415791,
+      "timestamp_utc": "2026-12-04T20:23:11.000Z",
+      "still_canonical": true
+    },
+    "resolver": {
+      "address": "0x0be51AaFB425AA1747cDDe84aa3ad01E0b493277",
+      "state": "present",
+      "universal_resolver": "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe",
+      "universal_resolver_version": "v2",
+      "implementation": "0x06Fdd07F007ADaC667177b46aB2EB9A75132Cfd5",
+      "managed_proxy": "0xcFFd2Ae680CD110D28739a70922636B5937b022B"
+    },
+    "address": {
+      "state": "present",
+      "value": "0xdC848f8Ce25BFAdD7105DD902BcB162f656Cf044"
+    },
+    "agent_context": {
+      "state": "absent",
+      "value": null
+    },
+    "endpoints": {
+      "a2a": {
+        "state": "absent",
+        "value": null
+      },
+      "mcp": {
+        "state": "absent",
+        "value": null
+      },
+      "web": {
+        "state": "absent",
+        "value": null
+      }
+    },
+    "ensip25": {
+      "state": "missing",
+      "registry": null,
+      "record_key": null,
+      "agent_id": null,
+      "reason": "no independent registry and agent ID supplied"
+    }
+  },
+  "offchain": {
+    "agent_card": {
+      "url": "https://nograos.com/.well-known/agent-card.json",
+      "fetched_at": "2026-12-04T20:23:22.102Z",
+      "fetched_at_unix_s": 1796415802,
+      "http_status": 200,
+      "content_type": "application/json",
+      "bytes": 838,
+      "sha256": "9112a0f180b7122010fe9c2499ddd01b812c40a7be44c77d0eed7e5824b5b3c7",
+      "state": "present",
+      "summary": {
+        "name": "NograOS service directory",
+        "version": "1.1.0",
+        "interfaces": [
+          "https://nograos.com/a2a/v1"
+        ],
+        "skills": [
+          "list-available-services"
+        ]
+      }
+    },
+    "endpoint_card_match": {
+      "state": "no_record"
+    }
+  },
+  "missing_fields": [
+    "agent-context",
+    "agent-endpoint[a2a]",
+    "agent-endpoint[mcp]",
+    "agent-endpoint[web]",
+    "endpoint_card_match",
+    "ensip-25"
+  ],
+  "replay": {
+    "block_number": "26559157",
+    "note": "Re-reading the same block must give the same onchain section; offchain is one dated HTTP observation."
+  },
+  "budget": {
+    "spent_tinybar": "0",
+    "writes": false
+  },
+  "input": "live"
+}
