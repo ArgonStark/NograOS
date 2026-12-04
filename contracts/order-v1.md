@@ -43,6 +43,8 @@ With Python 3.9 or later, start `python3 runtime/serve.py ./orders.sqlite3` on t
 
 To open Mission Control on the same origin, build the interface in `apps/mission-control`, then pass `--web-root apps/mission-control/dist` to the server and open its printed URL. The service listens on loopback and reads the database in read-only mode.
 
+Orders with a worker context check include an optional `model_context` object. While waiting, its `state` is `pending` or `checking`. A fresh measurement reports `fits` or `too_large`, the prompt token counts in document order, the context and output limits, and `valid_until_unix_s`. After expiry a new snapshot reports `unavailable`. Mission Control displays these measurements alongside the quote. A worker slot reservation and payment each have their own lifecycle.
+
 ## Local delivery queue
 
 On a Linux worker with a local model server, explicitly enqueue an approved order for an unpaid demo. Use the same on-disk database for the intake, dispatcher and snapshot server. Run one job per invocation:

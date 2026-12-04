@@ -1,4 +1,4 @@
-import type { Guard, LocalToolEvent, Quote, Receipt, Snapshot, Step } from "./types";
+import type { Guard, LocalToolEvent, ModelContext, Quote, Receipt, Snapshot, Step } from "./types";
 
 export type ParseResult =
   | { ok: true; snapshot: Snapshot }
@@ -39,6 +39,35 @@ function guard(c: Collector, v: unknown): Guard {
     return { decision: "", reason: "" };
   }
   return { decision: c.str(v, "decision", "guard."), reason: c.str(v, "reason", "guard.") };
+}
+
+function modelContext(c: Collector, value: unknown): ModelContext | undefined {
+  if (!isObj(value)) {
+    c.fail("model_context", "must be an object");
+    return;
+  }
+  const { state, context_tokens, reserved_output_tokens, prompt_tokens } = value;
+  if (state === "pending" || state === "checking" || state === "unavailable") {
+    if (Object.keys(value).length !== 1) c.fail("model_context", "unexpected fields for this state");
+    return { state };
+  }
+  if (state !== "fits" && state !== "too_large") {
+    c.fail("model_context.state", "unknown measurement state");
+    return;
+  }
+  if (Object.keys(value).length !== 5 || context_tokens !== 4096 || reserved_output_tokens !== 256) {
+    c.fail("model_context", "invalid fields or unsupported model limits");
+    return;
+  }
+  if (!Array.isArray(prompt_tokens) || prompt_tokens.length < 1 || prompt_tokens.length > 16 ||
+      !prompt_tokens.every(n => Number.isSafeInteger(n) && n > 0 && n <= 262144)) {
+    c.fail("model_context.prompt_tokens", "expected token counts for one to sixteen documents");
+    return;
+  }
+  const fits = prompt_tokens.every(n => n + reserved_output_tokens <= context_tokens);
+  if ((state === "fits") !== fits) c.fail("model_context.state", "does not match the document measurements");
+  return { state, context_tokens, reserved_output_tokens, prompt_tokens,
+    valid_until_unix_s: c.seconds(value, "valid_until_unix_s", "model_context.") };
 }
 
 function localToolEvents(c: Collector, value: unknown): LocalToolEvent[] {
@@ -144,6 +173,7 @@ export function validateSnapshot(input: unknown): ParseResult {
     quote: quote(c, input.quote),
   };
   if (input.local_tool_events !== undefined) snapshot.local_tool_events = localToolEvents(c, input.local_tool_events);
+  if (input.model_context !== undefined) snapshot.model_context = modelContext(c, input.model_context);
   return c.errors.length === 0 ? { ok: true, snapshot } : { ok: false, errors: c.errors };
 }
 
