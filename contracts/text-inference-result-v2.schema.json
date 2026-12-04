@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NograOS text inference result, version 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "service_id", "order_id", "model", "output_text", "usage"],
+  "properties": {
+    "version": { "const": 2 },
+    "service_id": { "const": "text-inference" },
+    "order_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "model": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "output_text": { "type": "string" },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prompt_tokens", "completion_tokens", "total_tokens"],
+      "properties": {
+        "prompt_tokens": { "type": "integer", "minimum": 1 },
+        "completion_tokens": { "type": "integer", "minimum": 0, "maximum": 256 },
+        "total_tokens": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

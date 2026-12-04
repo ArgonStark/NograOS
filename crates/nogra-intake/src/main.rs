@@ -29,6 +29,28 @@ struct Order {
     documents: Vec<Document>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TextInferenceOrder {
+    version: u8,
+    service_id: String,
+    order_id: String,
+    network: String,
+    asset: String,
+    max_amount_atomic: String,
+    delivery_window_secs: u32,
+    model: String,
+    prompt: String,
+    max_output_tokens: u16,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AdmissionRequest {
+    Extraction(Order),
+    TextInference(TextInferenceOrder),
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -41,19 +63,39 @@ fn positive_tinybar(raw: &str) -> Option<u64> {
     (value > 0 && value.to_string() == raw).then_some(value as u64)
 }
 
+fn validate_terms(
+    order_id: &str,
+    network: &str,
+    asset: &str,
+    max_amount_atomic: &str,
+    delivery_window_secs: u32,
+) -> Result<u64> {
+    if !valid_id(order_id) {
+        return Err("invalid order_id".into());
+    }
+    if network != "hedera:mainnet" || asset != "0.0.0" {
+        return Err("expected native HBAR on hedera:mainnet".into());
+    }
+    let ceiling = positive_tinybar(max_amount_atomic)
+        .ok_or("max_amount_atomic must be a positive canonical integer")?;
+    if !(1..=86_400).contains(&delivery_window_secs) {
+        return Err("delivery_window_secs must be between 1 and 86400".into());
+    }
+    Ok(ceiling)
+}
+
 impl Order {
     fn validate(&self) -> Result<u64> {
-        if self.version != 1 || !valid_id(&self.order_id) {
-            return Err("unsupported version or invalid order_id".into());
+        if self.version != 1 {
+            return Err("unsupported extraction version".into());
         }
-        if self.network != "hedera:mainnet" || self.asset != "0.0.0" {
-            return Err("expected native HBAR on hedera:mainnet".into());
-        }
-        let ceiling = positive_tinybar(&self.max_amount_atomic)
-            .ok_or("max_amount_atomic must be a positive canonical integer")?;
-        if !(1..=86_400).contains(&self.delivery_window_secs) {
-            return Err("delivery_window_secs must be between 1 and 86400".into());
-        }
+        let ceiling = validate_terms(
+            &self.order_id,
+            &self.network,
+            &self.asset,
+            &self.max_amount_atomic,
+            self.delivery_window_secs,
+        )?;
         if self.question.trim().is_empty() || self.question.len() > 512 {
             return Err("question must contain text and fit in 512 bytes".into());
         }
@@ -77,44 +119,96 @@ impl Order {
         Ok(ceiling)
     }
 
-    fn snapshot(&self, ceiling: u64, now: u64, min_order_tinybar: u64) -> Value {
+    fn estimated_seconds(&self) -> u64 {
         // The one-slot worker makes a separate model request for each document.
         let input_bytes: usize = self
             .documents
             .iter()
             .map(|document| self.question.len() + document.text.len())
             .sum();
-        let seconds = 2 * self.documents.len() as u64 + input_bytes.div_ceil(512) as u64;
+        2 * self.documents.len() as u64 + input_bytes.div_ceil(512) as u64
+    }
+}
+
+impl TextInferenceOrder {
+    fn validate(&self) -> Result<u64> {
+        if self.version != 2 || self.service_id != "text-inference" {
+            return Err("expected text-inference version 2".into());
+        }
+        let ceiling = validate_terms(
+            &self.order_id,
+            &self.network,
+            &self.asset,
+            &self.max_amount_atomic,
+            self.delivery_window_secs,
+        )?;
+        if !valid_id(&self.model) || self.prompt.trim().is_empty() || self.prompt.len() > 8192 {
+            return Err("invalid model alias or prompt".into());
+        }
+        if !(1..=256).contains(&self.max_output_tokens) {
+            return Err("max_output_tokens must be between 1 and 256".into());
+        }
+        Ok(ceiling)
+    }
+
+    fn estimated_seconds(&self) -> u64 {
+        // Provisional local estimate. Actual token usage comes from the inference worker.
+        2 + self.prompt.len().div_ceil(512) as u64 + u64::from(self.max_output_tokens).div_ceil(32)
+    }
+}
+
+impl AdmissionRequest {
+    fn order_id(&self) -> &str {
+        match self {
+            Self::Extraction(order) => &order.order_id,
+            Self::TextInference(order) => &order.order_id,
+        }
+    }
+
+    fn snapshot(&self, ceiling: u64, now: u64, min_order_tinybar: u64) -> Value {
+        let (window, seconds) = match self {
+            Self::Extraction(order) => (order.delivery_window_secs, order.estimated_seconds()),
+            Self::TextInference(order) => (order.delivery_window_secs, order.estimated_seconds()),
+        };
+        let order_id = self.order_id();
         let cost = seconds * 1000 + 500;
         let quote = (cost + cost.div_ceil(5)).max(min_order_tinybar);
         let (status, decision, reason) = if quote > ceiling {
             ("rejected", "denied", "over_budget")
-        } else if seconds > u64::from(self.delivery_window_secs) {
+        } else if seconds > u64::from(window) {
             ("rejected", "denied", "deadline_too_short")
         } else {
             ("quoted", "approved", "within_budget_and_deadline")
         };
-        json!({
-            "order_id": self.order_id, "mission_id": format!("mission-{}", self.order_id),
+        let mut snapshot = json!({
+            "order_id": order_id, "mission_id": format!("mission-{order_id}"),
             "status": status, "guard": {"decision": decision, "reason": reason},
             "steps": [{"status": status, "at_unix_s": now}],
             "worker": null, "receipt": null,
-            "quote": {"network": self.network, "asset": self.asset, "amount_atomic": quote.to_string(),
+            "quote": {"network": "hedera:mainnet", "asset": "0.0.0", "amount_atomic": quote.to_string(),
                       "estimated_cost_atomic": cost.to_string(), "estimated_seconds": seconds,
-                      "deadline_unix_s": now + u64::from(self.delivery_window_secs)}
-        })
+                      "deadline_unix_s": now + u64::from(window)}
+        });
+        if let Self::TextInference(order) = self {
+            snapshot["version"] = json!(order.version);
+            snapshot["service_id"] = json!(order.service_id);
+            snapshot["model"] = json!(order.model);
+            snapshot["max_output_tokens"] = json!(order.max_output_tokens);
+        }
+        snapshot
     }
 }
 
 fn admit(
     db: &mut Connection,
-    order: &Order,
+    order: &AdmissionRequest,
     ceiling: u64,
     now: u64,
     reader_digest: Option<&str>,
     min_order_tinybar: u64,
 ) -> Result<Option<Value>> {
     let request = serde_json::to_string(order)?;
+    let order_id = order.order_id();
     db.busy_timeout(Duration::from_secs(5))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -138,7 +232,7 @@ fn admit(
     let existing: Option<(String, String)> = tx
         .query_row(
             "SELECT request_json, snapshot_json FROM admissions WHERE order_id = ?1",
-            [&order.order_id],
+            [order_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -153,7 +247,7 @@ fn admit(
         let stored: Option<String> = if readers_exist {
             tx.query_row(
                 "SELECT token_digest FROM result_readers WHERE order_id=?1",
-                [&order.order_id],
+                [order_id],
                 |row| row.get(0),
             )
             .optional()?
@@ -176,7 +270,7 @@ fn admit(
         if deliveries_exist {
             let used: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM deliveries WHERE order_id=?1)",
-                [&order.order_id],
+                [order_id],
                 |row| row.get(0),
             )?;
             if used {
@@ -187,13 +281,13 @@ fn admit(
     let snapshot = order.snapshot(ceiling, now, min_order_tinybar);
     tx.execute(
         "INSERT INTO admissions (order_id, request_json, snapshot_json) VALUES (?1, ?2, ?3)",
-        params![order.order_id, request, serde_json::to_string(&snapshot)?],
+        params![order_id, request, serde_json::to_string(&snapshot)?],
     )?;
     if let Some(digest) = reader_digest {
         let inserted = tx.execute(
             "INSERT INTO result_readers(order_id,token_digest) VALUES (?1,?2)
              ON CONFLICT(token_digest) DO NOTHING",
-            params![order.order_id, digest],
+            params![order_id, digest],
         )?;
         if inserted == 0 {
             return Ok(None); // Roll back the admission too if this key already belongs to an order.
@@ -203,26 +297,41 @@ fn admit(
     Ok(Some(snapshot))
 }
 
-fn read_order(input: impl Read) -> Result<(Order, u64)> {
+fn read_order(input: impl Read, text_inference: bool) -> Result<(AdmissionRequest, u64)> {
     const MAX_REQUEST_BYTES: u64 = 256 * 1024;
     let mut bytes = Vec::new();
     input.take(MAX_REQUEST_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_REQUEST_BYTES {
         return Err("request exceeds 256 KiB".into());
     }
-    let order: Order = serde_json::from_slice(&bytes)?;
-    let ceiling = order.validate()?;
-    Ok((order, ceiling))
+    if text_inference {
+        let order: TextInferenceOrder = serde_json::from_slice(&bytes)?;
+        let ceiling = order.validate()?;
+        Ok((AdmissionRequest::TextInference(order), ceiling))
+    } else {
+        let order: Order = serde_json::from_slice(&bytes)?;
+        let ceiling = order.validate()?;
+        Ok((AdmissionRequest::Extraction(order), ceiling))
+    }
 }
 
 fn run() -> Result<i32> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() == 1 && args[0] == "--validate-stdin" {
-        return Ok(if read_order(std::io::stdin().lock()).is_ok() {
-            0
-        } else {
-            2
-        });
+    if args.len() == 1
+        && (args[0] == "--validate-stdin" || args[0] == "--validate-text-inference-stdin")
+    {
+        return Ok(
+            if read_order(
+                std::io::stdin().lock(),
+                args[0] == "--validate-text-inference-stdin",
+            )
+            .is_ok()
+            {
+                0
+            } else {
+                2
+            },
+        );
     }
     let (min_order_tinybar, args) = match args.as_slice() {
         [flag, amount, rest @ ..] if flag == "--min-order-tinybar" => {
@@ -248,13 +357,17 @@ fn run() -> Result<i32> {
     } else if !bound && args.len() == 2 {
         None
     } else {
-        return Err("usage: nogra-intake [--min-order-tinybar T] (DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256) or nogra-intake --validate-stdin".into());
+        return Err("usage: nogra-intake [--min-order-tinybar T] (DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256 | --stdin-text-inference DATABASE.sqlite3) or nogra-intake (--validate-stdin | --validate-text-inference-stdin)".into());
     };
-    let stdin = bound || args[0] == "--stdin";
+    let text_inference = args[0] == "--stdin-text-inference";
+    let stdin = bound || text_inference || args[0] == "--stdin";
     let (database, parsed) = if stdin {
-        (&args[1], read_order(std::io::stdin().lock()))
+        (
+            &args[1],
+            read_order(std::io::stdin().lock(), text_inference),
+        )
     } else {
-        (&args[0], read_order(File::open(&args[1])?))
+        (&args[0], read_order(File::open(&args[1])?, false))
     };
     let (order, ceiling) = match parsed {
         Ok(pair) => pair,
