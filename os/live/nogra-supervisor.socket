@@ -1,0 +1,11 @@
+[Unit]
+Description=NograOS owner mission socket
+
+[Socket]
+ListenStream=%t/nogra-supervisor.sock
+SocketMode=0600
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

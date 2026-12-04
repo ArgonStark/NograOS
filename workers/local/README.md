@@ -88,3 +88,26 @@ The response contains the exact assistant text, `stop` or `length`, the reported
 The text executor takes an exclusive, nonblocking per-user lock for the model port. The upgraded extraction work-loop holds a shared lock throughout enrollment, including while its model appears idle; direct local extraction and one-shot queue workers hold it during their work. Use the same OS account and local lock directory for clients of a given model instance. Before repurposing an older unenrolled server, drain outstanding capacity, reservations and jobs and park its other model clients, or provision a separate instance with its own compute resources. This command has no public admission, payment, or delivery route.
 
 A single private Acer run returned 19 prompt tokens and 2 completion tokens in 306 ms. Its stored result preserves the empty reasoning tags emitted by this llama.cpp template. [Request, output, usage and independently checked weight hash](benchmarks/text-inference-acer.json)
+## Run a supervised mission from the GNOME user session
+
+The installed user socket `$XDG_RUNTIME_DIR/nogra-supervisor.sock` accepts one newline-terminated
+UTF-8 JSON request per connection. The owner can create, inspect, resume and cancel missions using
+the same RPC as the Shell. Each response contains either `result` or `error`. The user service
+talks only to the loopback planner. File selection grants this mission the supplied text (up to
+8 KiB). The original text is released at completion or cancellation. The private history retains
+the user goal, tool measurements, validated summary and source excerpt.
+
+    nogra-shell run 'Report free disk space and summarize my attached document.' --file ./notes.txt
+    nogra-shell list
+    nogra-shell get 1
+    nogra-shell resume 1
+    nogra-shell cancel 1
+    nogra-shell recall 'disk space'
+
+Pass `{"version":1,"method":"create","goal":"Report free disk space"}` and then
+`{"version":1,"method":"resume","mission_id":1}`, substituting the returned ID. Each child
+carries its parent ID, role, single allowed capability, execution state and validated result.
+The mission's deadline and zero external budget apply to every child. Local resource reads
+and summaries can be retried after interruption. Revoking a mission blocks further dispatch and
+discards late results. Use `/mission GOAL` in the interactive Agent Terminal for resource-only
+missions. Model alias and port default to nogra-local and 8080 in the systemd user environment.
