@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Run a bounded general text prompt on the operator's single local Qwen worker."""
+import argparse
+import hashlib
+import http.client
+import json
+import signal
+import sys
+import time
+
+if __package__:
+    from . import context_fit, extract
+else:
+    import context_fit
+    import extract
+
+MODEL = "nogra-local"
+MAX_PROMPT_BYTES = 8192
+MAX_REQUEST_BYTES = 65536
+MAX_SECONDS = 60
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read_request(stream):
+    raw = stream.read(MAX_REQUEST_BYTES + 1)
+    if len(raw) > MAX_REQUEST_BYTES:
+        raise ValueError("request exceeds 64 KiB")
+    try:
+        request = json.loads(raw.decode("utf-8"), object_pairs_hook=context_fit.unique_fields)
+        if not isinstance(request, dict) or set(request) != {"model", "prompt", "max_output_tokens"}:
+            raise ValueError
+        prompt, limit = request["prompt"], request["max_output_tokens"]
+        if (request["model"] != MODEL or not isinstance(prompt, str) or not prompt.strip()
+                or len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES or type(limit) is not int
+                or not 1 <= limit <= extract.MAX_OUTPUT_TOKENS):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise ValueError("invalid text-inference request") from None
+    return request
+
+
+def run(request, port):
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid loopback model port")
+    with extract.model_slot(port, exclusive=True):
+        started = time.monotonic_ns()
+        profile = context_fit.profile(port, MODEL)
+        messages = [{"role": "user", "content": request["prompt"]}]
+        _, tokens = context_fit.prompt_tokens(port, messages)
+        limit = request["max_output_tokens"]
+        if len(tokens) + limit > context_fit.CONTEXT_TOKENS:
+            raise ValueError("prompt and output budget exceed model context")
+        payload = {"model": MODEL, "messages": messages, "max_tokens": limit, "temperature": 0, "stream": False}
+        data = context_fit.request_json(port, "/v1/chat/completions", payload, timeout=MAX_SECONDS,
+                                        max_bytes=MAX_REQUEST_BYTES)
+        if data.get("model") != MODEL or not isinstance(data.get("choices"), list) or len(data["choices"]) != 1:
+            raise ValueError("unexpected inference response")
+        choice = data["choices"][0]
+        message = choice["message"]
+        text = message["content"]
+        if (message.get("role") != "assistant" or not isinstance(text, str) or not text.strip()
+                or choice["finish_reason"] not in ("stop", "length")):
+            raise ValueError("invalid text completion")
+        usage = data["usage"]
+        counts = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
+        if (not all(type(n) is int for n in counts.values()) or counts["prompt_tokens"] != len(tokens)
+                or not 1 <= counts["completion_tokens"] <= limit
+                or counts["total_tokens"] != counts["prompt_tokens"] + counts["completion_tokens"]):
+            raise ValueError("inconsistent model usage")
+        return {"service_id": "text-inference", "model": MODEL, "model_id": "unsloth/Qwen3.5-2B-GGUF:Q4_K_M",
+                "profile_sha256": profile,
+                "text": text, "finish_reason": choice["finish_reason"], "usage": counts,
+                "elapsed_ms": (time.monotonic_ns() - started) // 1_000_000,
+                "request_sha256": digest(context_fit.json_bytes(request)), "output_sha256": digest(text.encode("utf-8"))}
+
+
+def invoke(args):
+    def expired(signum, frame):
+        raise TimeoutError("text inference deadline elapsed")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, MAX_SECONDS)
+    try:
+        return run(read_request(sys.stdin.buffer), args.port)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, http.client.HTTPException):
+        raise ValueError("Text inference unavailable or input invalid.") from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def arguments(parser):
+    parser.add_argument("--port", type=int, default=8080, help="local llama.cpp port")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    arguments(parser)
+    try:
+        print(json.dumps(invoke(parser.parse_args()), ensure_ascii=False))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, http.client.HTTPException):
+        sys.exit("Text inference unavailable or input invalid.")

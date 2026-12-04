@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Run one admitted demo order using a llama.cpp server on loopback."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import http.client
 import json
+import os
 from pathlib import Path
 import signal
 import sqlite3
 import sys
+import tempfile
 import time
 
 MAX_OUTPUT_TOKENS = 256
@@ -16,6 +20,29 @@ INSTRUCTION = (
     "contiguous excerpt from this document. When the document cannot answer the "
     "question, set both fields to null."
 )
+
+
+class ModelSlotBusy(ValueError):
+    pass
+
+
+@contextmanager
+def model_slot(port, *, exclusive=False):
+    """Dedicated text use excludes enrolled and active extraction workers."""
+    run_dir = Path(f"/run/user/{os.getuid()}")
+    if not run_dir.is_dir():
+        run_dir = Path(tempfile.gettempdir())
+    path = run_dir / f"nogra-model-{os.getuid()}-{port}.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ModelSlotBusy("model slot busy") from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 def load_order(db_path, order_id):
@@ -107,7 +134,8 @@ def run_admitted(database, order_id, model, port):
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, remaining)
     try:
-        return extract(order, deadline, model, port)
+        with model_slot(port):
+            return extract(order, deadline, model, port)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
 
