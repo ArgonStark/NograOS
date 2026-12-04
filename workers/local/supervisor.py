@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 import agent_terminal as terminal
+from extract import model_slot
 
 
 ROLES = {"memory": "resource-inspector", "disk": "storage-inspector", "summary": "document-reader"}
@@ -22,12 +23,18 @@ CREATE TABLE IF NOT EXISTS supervisor_agents (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS supervisor_search USING fts5(goal);
 """
-MODEL = os.environ.get("NOGRA_AGENT_MODEL", "nogra-local")
-PORT = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
 
 
 def structured_reply(instructions, text, schema, name):
-    return terminal.model_json(instructions, text, schema, name, MODEL, PORT)
+    model = os.environ.get("NOGRA_AGENT_MODEL", "nogra-local")
+    try:
+        port = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
+    except ValueError:
+        raise ValueError("Invalid local model port.") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("Invalid local model port.")
+    with model_slot(port, exclusive=True):
+        return terminal.model_json(instructions, text, schema, name, model, port)
 
 
 def bounded_text(value, limit):
@@ -54,6 +61,14 @@ def create(db, goal, document=None, lifetime=900):
 
 
 def snapshot(db, mission):
+    if not db.in_transaction:
+        with db:
+            db.execute("BEGIN")
+            return read_graph(db, mission)
+    return read_graph(db, mission)
+
+
+def read_graph(db, mission):
     row = db.execute("SELECT id,goal,allowed,created,deadline,status,error FROM supervisor_goals WHERE id=?",
                      (mission,)).fetchone()
     if not row:
@@ -197,6 +212,8 @@ def dispatch(request):
         db.executescript(SCHEMA)
         if method == "create":
             return create(db, request.get("goal"), request.get("document"), request.get("lifetime",900))
+        if method in {"list", "recall"}:
+            db.execute("BEGIN")
         if method == "list":
             ids = db.execute("SELECT id FROM supervisor_goals ORDER BY id DESC LIMIT 20")
         elif method == "recall":

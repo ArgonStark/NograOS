@@ -67,6 +67,23 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(all(a["result"] is None for a in result["agents"]))
         self.assertEqual(self.send("resume", mission_id=mid),result)
 
+    def test_supervisor_yields_to_shared_and_exclusive_model_reservations(self):
+        for exclusive in (False, True):
+            with self.subTest(exclusive=exclusive), patch.dict(os.environ, {"NOGRA_AGENT_MODEL_PORT":"42042"}):
+                mid = self.send("create", goal="disk")["mission_id"]
+                with supervisor.model_slot(42042, exclusive=exclusive), patch.object(
+                        supervisor.terminal, "model_json", side_effect=AssertionError):
+                    result = self.send("resume", mission_id=mid)
+                self.assertEqual(result["status"], "failed")
+                self.assertIn("busy", result["error"])
+
+    def test_invalid_model_port_does_not_prevent_owner_control(self):
+        with patch.dict(os.environ, {"NOGRA_AGENT_MODEL_PORT":"unconfigured"}):
+            mid = self.send("create", goal="disk")["mission_id"]
+            self.assertEqual(self.send("resume", mission_id=mid)["status"], "failed")
+            self.assertEqual(self.send("list")[0]["mission_id"], mid)
+            self.assertEqual(self.send("cancel", mission_id=mid)["status"], "cancelled")
+
     def test_deadline_and_file_boundary(self):
         with patch.object(supervisor.time,"time",return_value=100):
             mid = self.send("create",goal="disk",lifetime=1)["mission_id"]
