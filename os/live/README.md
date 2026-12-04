@@ -27,6 +27,19 @@ For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVI
 
     os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
 
+## GNOME release candidate 2
+
+This Debian 13 amd64 image was built from `831732aa1baa0ea86367ad28bf1b52446a11818e`. It contains GNOME Shell 48.7 and the owner-scoped workspace proposal and test commands. The hybrid ISO is 2,301,689,856 bytes. Its SHA-256 is `9a60b9e7d97b6d1dad7c7a539fdc4f7b900e7acb6e78b84cffb2fd199d0caace`.
+
+| QEMU firmware | Live boot | Debian Installer | Boot from installed disk with ISO removed |
+| --- | --- | --- | --- |
+| PC BIOS | Passed | Passed | Passed |
+| OVMF UEFI | Passed | Passed | Passed |
+
+Each live and installed boot produced the local quote and Mission Control readiness markers. The UEFI guest booted the Debian entry from its installed GPT disk. The ISO checksum passed before and after the install tests. In an installed guest, systemd activated the private owner socket with mode `0600`, and `nogra-shell workspace-test` passed the Python sample in Bubblewrap.
+
+The [GNOME Mission Control capture](../../apps/mission-control/src/media/gnome-session.webp) shows the synthetic `sample-001` quote for 6,600 tinybar. The captured order was awaiting payment and delivery. Physical boot and public ISO download are pending.
+
 ## Verified GNOME live image
 
 The 1,639,350,272-byte amd64 image built from `a0e446c` has SHA-256 `7157e266cdee111f44f7592b6788bcbe2ff89b814c5b9ceefbec16be95fd5c61`. The build reused downloaded Debian packages. Its manifest contains GNOME Shell 48.7, GNOME Session 48.0 and GDM 48.0.
