@@ -8,9 +8,11 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from threading import Event
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "runtime"))
 import delivery
@@ -58,7 +60,9 @@ worker_channel.main()
 
     @contextmanager
     def run_worker(self, command, token, release=None):
-        with subprocess.Popen(command, cwd=ROOT / "runtime", env={"NOGRA_WORKER_TOKEN": token},
+        # The model-slot fallback must resolve the same directory in both processes.
+        worker_env = {"NOGRA_WORKER_TOKEN": token, "TMPDIR": tempfile.gettempdir()}
+        with subprocess.Popen(command, cwd=ROOT / "runtime", env=worker_env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as worker:
             try:
                 yield worker
@@ -188,6 +192,24 @@ class InferenceQuoteRolloutSmoke(QuoteSmokeFixture):
 
 
 class ParallelModelSlotSmoke(QuoteSmokeFixture):
+    def test_worker_uses_custom_parent_temp_dir_with_restricted_env(self):
+        scratch = self.path.parent / "worker temp"
+        scratch.mkdir()
+        command = [
+            sys.executable, "-B", "-c",
+            "import os, sys, tempfile\n"
+            "assert tempfile.gettempdir() == sys.argv[1]\n"
+            "assert 'NOGRA_WORKER_TOKEN' in os.environ\n"
+            "assert 'NOGRA_SMOKE_PARENT_ONLY' not in os.environ\n",
+            str(scratch),
+        ]
+        with (
+            patch.dict(os.environ, {"TMPDIR": str(scratch), "NOGRA_SMOKE_PARENT_ONLY": "fixture"}),
+            patch.object(tempfile, "tempdir", None),
+            self.run_worker(command, TOKEN) as worker,
+        ):
+            self.assertEqual(worker.wait(timeout=5), 0, "worker temporary directory or environment did not match")
+
     def extraction_model(self, rows, release, entered):
         class ExtractionModel(self.model_handler()):
             def do_POST(self):
