@@ -30,6 +30,23 @@ The example calls the Fetch-style handler with an empty `POST https://worker.exa
 
 ## Prepare a buyer payment draft offline
 
+### Inquire and retrieve results
+
+On Linux or macOS with Node 24, install the locked package dependencies and run the buyer CLI from the repository root. Start with the [example order](../../contracts/examples/order.json) and set `max_amount_atomic` to your own ceiling in tinybar.
+
+```sh
+npm --prefix packages/payments ci
+session_dir=$(mktemp -d)
+node packages/payments/market-buyer.ts inquire https://nograos.com ./order.json "$session_dir/session.json"
+node packages/payments/market-buyer.ts result "$session_dir/session.json"
+```
+
+`inquire` assigns a fresh order ID and saves the bearer in a mode-0600 session file before sending the quote. Repeat with the same origin, input file bytes and session file after a timeout or capacity conflict. Use a fresh session file for each new order. Keep the file private and retain it to read the result. The CLI accepts HTTPS and permits HTTP on literal IPv4 loopback for local fixtures. It uses fixed paths at the saved origin and rejects redirects.
+
+The CLI checks the quote against the ceiling and checks a 402 challenge against the quote amount, resource URL and order ID. It shows the advertised `checkout_mode` and terms. `challenge-only` means the gateway is offering an unsigned preview. `result` checks once per invocation. Its 404 covers a missing, pending or inaccessible result. Exit 0 means a valid challenge or delivered result, exit 1 means an unavailable or rejected operation, and exit 2 means invalid command usage. The client uses unsigned requests throughout. [Buyer gateway contract](../../deploy/web/buyer-gateway.md)
+
+### Prepare an unsigned payment draft
+
 Use `prepareBuyerPaymentDraft` from `buyer-draft.ts` with the actual HTTP 402 response. It reads the base64 x402 v2 `PAYMENT-REQUIRED` header. The caller must independently obtain the exact resource URL and order ID from its admission, the merchant recipient and facilitator fee-payer account IDs from trusted configuration, the buyer's own numeric debit account, a positive tinybar spending ceiling as a decimal string, and the intended mainnet node account IDs. Copying these expectations from the challenge would let the sender choose both sides of the comparison.
 
 ```ts
