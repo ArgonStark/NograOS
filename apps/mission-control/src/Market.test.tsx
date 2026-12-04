@@ -35,6 +35,7 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   expect(await screen.findByRole("heading", { name: "Evidence extraction" })).toBeVisible();
   expect(fetcher.mock.calls[0][0]).toBe("/contracts/services.json");
   expect(screen.getByRole("link", { name: "Agent identity" })).toHaveAttribute("href", "?view=identity");
+  expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "?view=wallet");
   const [evidence, csv] = screen.getAllByRole("article").map(card => within(card));
   expect(evidence.getByRole("link", { name: "Input and output contract" })).toHaveAttribute("href", "/contracts/service-profile/profile.json");
   expect(csv.getByRole("link", { name: "Sample input" })).toHaveAttribute("href", "/contracts/examples/observations.csv");
@@ -73,7 +74,7 @@ it("retries after malformed or unavailable catalogs and handles an empty registr
   expect(await screen.findByText("No services are listed.")).toBeVisible();
 });
 
-it.each(["market", "identity"])("prioritizes the GNOME order launcher over %s navigation", async view => {
+it.each(["market", "identity", "wallet"])("prioritizes the GNOME order launcher over %s navigation", async view => {
   const fetcher = vi.fn().mockResolvedValue(new Response("", { status: 404 }));
   vi.stubGlobal("fetch", fetcher);
   open(`?order=smoke-01&view=${view}`);
