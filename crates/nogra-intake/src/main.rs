@@ -103,8 +103,7 @@ impl Order {
     }
 }
 
-fn admit(db: &mut Connection, order: &Order, now: u64) -> Result<Value> {
-    let ceiling = order.validate()?;
+fn admit(db: &mut Connection, order: &Order, ceiling: u64, now: u64) -> Result<Option<Value>> {
     let request = serde_json::to_string(order)?;
     db.busy_timeout(Duration::from_secs(5))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -122,9 +121,9 @@ fn admit(db: &mut Connection, order: &Order, now: u64) -> Result<Value> {
         .optional()?;
     if let Some((original, snapshot)) = existing {
         if original != request {
-            return Err("order_id conflict: existing request has different content".into());
+            return Ok(None);
         }
-        return Ok(serde_json::from_str(&snapshot)?);
+        return Ok(Some(serde_json::from_str(&snapshot)?));
     }
     let snapshot = order.snapshot(ceiling, now);
     tx.execute(
@@ -132,32 +131,54 @@ fn admit(db: &mut Connection, order: &Order, now: u64) -> Result<Value> {
         params![order.order_id, request, serde_json::to_string(&snapshot)?],
     )?;
     tx.commit()?;
-    Ok(snapshot)
+    Ok(Some(snapshot))
 }
 
-fn run() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 2 {
-        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json".into());
-    }
-    let mut bytes = Vec::new();
+fn read_order(input: impl Read) -> Result<(Order, u64)> {
     const MAX_REQUEST_BYTES: u64 = 256 * 1024;
-    File::open(&args[1])?
-        .take(MAX_REQUEST_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    let mut bytes = Vec::new();
+    input.take(MAX_REQUEST_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_REQUEST_BYTES {
         return Err("request exceeds 256 KiB".into());
     }
-    let order = serde_json::from_slice(&bytes)?;
+    let order: Order = serde_json::from_slice(&bytes)?;
+    let ceiling = order.validate()?;
+    Ok((order, ceiling))
+}
+
+fn run() -> Result<i32> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() != 2 {
+        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json | nogra-intake --stdin DATABASE.sqlite3".into());
+    }
+    let stdin = args[0] == "--stdin";
+    let (database, parsed) = if stdin {
+        (&args[1], read_order(std::io::stdin().lock()))
+    } else {
+        (&args[0], read_order(File::open(&args[1])?))
+    };
+    let (order, ceiling) = match parsed {
+        Ok(pair) => pair,
+        Err(_) if stdin => return Ok(2),
+        Err(error) => return Err(error),
+    };
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let snapshot = admit(&mut Connection::open(&args[0])?, &order, now)?;
-    println!("{}", serde_json::to_string_pretty(&snapshot)?);
-    Ok(())
+    match admit(&mut Connection::open(database)?, &order, ceiling, now)? {
+        Some(snapshot) => {
+            println!("{}", serde_json::to_string_pretty(&snapshot)?);
+            Ok(0)
+        }
+        None if stdin => Ok(3),
+        None => Err("order_id conflict: existing request has different content".into()),
+    }
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("nogra-intake: {error}");
-        std::process::exit(1);
+    match run() {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("nogra-intake: {error}");
+            std::process::exit(1);
+        }
     }
 }

@@ -16,6 +16,25 @@ Reject an over-budget quote or an estimate exceeding the delivery window. Otherw
 
 The mission snapshot exposes `order_id`, `mission_id`, `status`, `guard`, `steps`, `worker` and `receipt`. Approval yields `quoted`; a policy denial yields `rejected`. Worker and receipt are null until their respective stages. Every amount reported here is an estimate or a quote. Real receipts will come from the payment adapter.
 
+## Request a quote on loopback
+
+Start the intake HTTP service as a separate process. Set `NOGRA_INTAKE_TOKEN` in its environment to a dedicated random alphanumeric secret of at least 32 characters. From the repository root with the locked Rust dependencies cached:
+
+```sh
+cargo build --offline --locked -p nogra-intake
+python3 runtime/quote_http.py ./orders.sqlite3
+```
+
+The service binds to `127.0.0.1:8767`. Supply `--port` to change the port or `--intake-bin` to select an installed CLI binary. From a second local shell with the token set, submit the example order:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$NOGRA_INTAKE_TOKEN" | curl --header @- \
+  --header 'Content-Type: application/json' --data-binary @contracts/examples/order.json \
+  http://127.0.0.1:8767/api/quotes
+```
+
+`POST /api/quotes` accepts a UTF-8 JSON order with one Content-Length of up to 256 KiB. The receive deadline is five seconds for headers and body together. HTTP 200 contains the Rust admission snapshot, including a stored `rejected` decision for an insufficient budget or delivery window. An identical order returns the original snapshot. A different valid order reusing that ID returns HTTP 409. Invalid orders or framing return 400, invalid authentication returns 401, oversized bodies return 413, unsupported media types return 415 and an unavailable intake returns 503. The service passes request bytes to `nogra-intake --stdin DATABASE` and stores the admission in the same SQLite database used by the CLI.
+
 ## Read a saved mission
 
 With Python 3.9 or later, start `python3 runtime/serve.py ./orders.sqlite3` on the machine holding the admission database. Send a GET to `http://127.0.0.1:8765/api/orders/sample-001/snapshot` after submitting the example order. The response is the original admission snapshot. An unknown order returns 404; an unavailable database returns 503.
