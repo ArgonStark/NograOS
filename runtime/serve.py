@@ -47,7 +47,7 @@ def add_delivery(snapshot, delivery):
     return snapshot
 
 
-def handler_for(database, web_root=None):
+def handler_for(database, web_root=None, *, order_id=None):
     uri = database.resolve().as_uri() + "?mode=ro"
     files = {}
     if web_root is not None:
@@ -62,6 +62,10 @@ def handler_for(database, web_root=None):
                     files["/" + path.relative_to(root).as_posix()] = path
 
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            if order_id is None:
+                super().log_message(fmt, *args)
+
         def reply(self, status, data, kind="application/json"):
             self.send_response(status)
             self.send_header("Content-Type", kind)
@@ -79,6 +83,9 @@ def handler_for(database, web_root=None):
             path = urlsplit(self.path).path
             route = ROUTE.fullmatch(path)
             if route:
+                if order_id is not None and route[1] != order_id:
+                    self.reply(404, b'{"error":"not_found"}')
+                    return
                 try:
                     db = sqlite3.connect(uri, uri=True, timeout=1)
                     try:
