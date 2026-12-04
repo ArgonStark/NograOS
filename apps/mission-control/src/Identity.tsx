@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Brand } from "./components/Brand";
 import { NAME, REGISTRY, readIdentity } from "./ensIdentity";
 import "./market.css";
 
@@ -18,8 +19,8 @@ export default function Identity() {
 
   return <div className="shell">
     <header className="top">
-      <div><p className="eyebrow">Ethereum mainnet · Chain ID 1</p><h1>{NAME}</h1></div>
-      <nav className="market-links" aria-label="Identity navigation"><a href="?view=market">Market</a><a href="?">Mission Control</a></nav>
+      <Brand eyebrow="Ethereum mainnet · Chain ID 1" title={NAME} />
+      <nav className="market-links" aria-label="Identity navigation"><a href="?view=market">Market</a><a href="?view=mission">Mission Control</a></nav>
     </header>
     <main>
       <div className="market-links identity-actions">

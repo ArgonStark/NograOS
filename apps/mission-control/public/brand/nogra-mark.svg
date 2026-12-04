@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-label="NograOS">
+<defs><linearGradient id="na" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#7DD3FC"/><stop offset="1" stop-color="#3B82F6"/></linearGradient>
+<linearGradient id="nb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3B82F6"/><stop offset="0.6" stop-color="#5B6CF2"/><stop offset="1" stop-color="#A78BFA"/></linearGradient>
+<linearGradient id="nc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3730A3"/><stop offset="1" stop-color="#4F46E5"/></linearGradient>
+<linearGradient id="nd" gradientUnits="userSpaceOnUse" x1="310" y1="20" x2="310" y2="200"><stop offset="0" stop-color="#A78BFA"/><stop offset="1" stop-color="#6366F1"/></linearGradient></defs>
+<path d="M310,60 V200" stroke="url(#nd)" stroke-width="9.0" fill="none"/>
+<circle cx="310" cy="40" r="19.0" fill="none" stroke="url(#nd)" stroke-width="9.0"/>
+<path d="M104,296 V344" stroke="#3B82F6" stroke-width="9.0" fill="none"/>
+<circle cx="104" cy="368" r="19.0" fill="none" stroke="#3B82F6" stroke-width="9.0"/>
+<path d="M40,118 C40,104 48,96 60,91 L134,60 L134,262 L112,300 L52,336 C44,341 40,335 40,328 Z" fill="url(#na)"/>
+<path d="M62,91 L118,62 C132,54 146,56 158,66 L358,226 C364,231 366,236 366,243 L366,300 C366,338 336,368 296,368 L280,368 C274,368 270,363 270,358 L134,196 L134,100 Z" fill="url(#nb)"/>
+<path d="M196,262 L270,304 L284,360 C282,364 276,364 272,358 Z" fill="url(#nc)"/>
+</svg>

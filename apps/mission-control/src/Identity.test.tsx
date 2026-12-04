@@ -19,6 +19,7 @@ it("retains the pinned snapshot as a previous read when refresh fails", async ()
     ],
   }).mockRejectedValueOnce(new Error("unavailable"));
   render(<Identity />);
+  expect(screen.getByRole("link", { name: "Mission Control" })).toHaveAttribute("href", "?view=mission");
   expect(await screen.findByRole("link", {name: "42"})).toHaveAttribute("href", "https://etherscan.io/block/42");
   expect(screen.getByText(blockHash)).toBeVisible();
   expect(screen.getByText("Worker <img src=x>")).toBeVisible();

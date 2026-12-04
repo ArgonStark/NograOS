@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Stage a small Mission Control dist and check that the brand files travel and strangers do not."""
+import importlib.util
+from pathlib import Path
+import tempfile
+
+spec = importlib.util.spec_from_file_location("stage_web_dist", Path(__file__).with_name("stage-web-dist.py"))
+stage_web_dist = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage_web_dist)
+
+
+def write(path, text="x"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def build(work, extra=None):
+    src, dist, target = work / "src", work / "dist", work / "target"
+    write(src / "runtime/public-contract-files.json", '["order-v1.md"]')
+    write(src / "contracts/order-v1.md", "contract")
+    public = src / "apps/mission-control/public"
+    write(public / "fonts/OFL.txt", "ofl")
+    write(public / "fonts/Vazirmatn-VF.woff2", "font")
+    write(public / "favicon.svg", "<svg/>")
+    write(public / "favicon-32.png", "png")
+    write(public / "brand/nogra-mark.svg", "<svg>mark</svg>")
+    for rel in ("fonts/OFL.txt", "fonts/Vazirmatn-VF.woff2", "favicon.svg", "favicon-32.png", "brand/nogra-mark.svg"):
+        write(dist / rel, (public / rel).read_text())
+    write(dist / "contracts/order-v1.md", "contract")
+    write(dist / "index.html", "<html/>")
+    write(dist / "assets/index-abcd1234.js", "js")
+    if extra:
+        write(dist / extra, "stray")
+    return src, dist, target
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    src, dist, target = build(Path(tmp) / "ok")
+    stage_web_dist.stage(src, dist, target)
+    staged = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
+    built = {p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
+    assert staged == built, (staged ^ built)
+    assert "brand/nogra-mark.svg" in staged and "favicon.svg" in staged and "favicon-32.png" in staged
+
+with tempfile.TemporaryDirectory() as tmp:
+    src, dist, target = build(Path(tmp) / "stray", extra="brand/other.svg")
+    write(src / "apps/mission-control/public/brand/other.svg", "stray")
+    try:
+        stage_web_dist.stage(src, dist, target)
+    except ValueError as error:
+        assert "other.svg" in str(error), str(error)
+    else:
+        raise AssertionError("an unlisted brand file was staged")
+
+with tempfile.TemporaryDirectory() as tmp:
+    src, dist, target = build(Path(tmp) / "changed")
+    write(dist / "brand/nogra-mark.svg", "<svg>edited after the build</svg>")
+    try:
+        stage_web_dist.stage(src, dist, target)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a brand file that differs from the source was staged")
+
+print("stage-web-dist brand tests passed")
