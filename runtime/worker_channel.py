@@ -20,6 +20,8 @@ from delivery import SCHEMA, WorkerBusy, infer, verify_row, worker_slot
 MAX_BODY = 128 * 1024
 REQUEST_TIMEOUT = 10
 LEASE_SECONDS = 120
+LIVENESS_SECONDS = 20
+HEARTBEAT_SECONDS = 5
 
 
 def digest(value):
@@ -32,7 +34,7 @@ def connect(path):
     return db
 
 
-def claim(path, db, owner):
+def claim(path, db, owner, renewable=False):
     # The file lock prevents a local dispatcher and a remote claim selecting work together.
     with worker_slot(path), db:
         db.execute("BEGIN IMMEDIATE")
@@ -56,15 +58,42 @@ def claim(path, db, owner):
                 continue
             pos = db.execute("SELECT COUNT(*) FROM delivery_rows WHERE order_id=?", (order_id,)).fetchone()[0]
             document = order["documents"][pos]
-            expires = min(deadline, now + LEASE_SECONDS)
+            attempt_deadline = min(deadline, now + LEASE_SECONDS)
+            expires = min(attempt_deadline, now + LIVENESS_SECONDS) if renewable else attempt_deadline
             lease = secrets.token_urlsafe(32)
+            token = digest(lease)
             db.execute("INSERT INTO worker_leases VALUES(?,?,?,?,?,?,0)",
-                       (digest(lease), owner, order_id, pos, digest(raw), expires))
+                       (token, owner, order_id, pos, digest(raw), expires))
+            if renewable:
+                db.execute("INSERT INTO renewable_worker_leases VALUES(?,?)", (token, attempt_deadline))
             db.execute("""UPDATE deliveries SET state='running', started_s=COALESCE(started_s,?),
                        last_attempt_ns=?,worker='private-worker' WHERE order_id=?""", (now, time.time_ns(), order_id))
-            return {"version": 1, "lease": lease, "order_id": order_id, "position": pos,
+            task = {"version": 1, "lease": lease, "order_id": order_id, "position": pos,
                     "expires_unix_s": expires, "question": order["question"], "document": document}
+            if renewable:
+                task["attempt_deadline_unix_s"] = attempt_deadline
+            return task
         return None
+
+
+def renew(db, owner, body):
+    if set(body) != {"lease"} or not isinstance(body["lease"], str) or len(body["lease"]) != 43:
+        raise ValueError("invalid renewal")
+    token = digest(body["lease"])
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT l.expires_s,r.attempt_deadline_s,l.job_digest,a.request_json FROM worker_leases l
+            JOIN renewable_worker_leases r USING(token_hash) JOIN admissions a USING(order_id)
+            JOIN deliveries d USING(order_id)
+            WHERE l.token_hash=? AND l.owner_hash=? AND l.completed=0 AND d.state='running'
+        """, (token, owner)).fetchone()
+        now = int(time.time())
+        if row is None or now >= row[0] or now >= row[1] or digest(row[3]) != row[2]:
+            return None
+        expires = min(row[1], max(row[0], now + LIVENESS_SECONDS))
+        db.execute("UPDATE worker_leases SET expires_s=? WHERE token_hash=?", (expires, token))
+        return {"expires_unix_s": expires}
 
 
 def complete(db, owner, body):
@@ -145,7 +174,7 @@ def handler_for(path, credential):
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), ("Bearer " + credential).encode()):
                 return self.reply(401)
-            if self.path not in ("/worker/claim", "/worker/complete"):
+            if self.path not in ("/worker/claim", "/worker/renew", "/worker/complete"):
                 return self.reply(404)
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
@@ -167,10 +196,13 @@ def handler_for(path, credential):
                     raise ValueError("invalid body")
                 with closing(connect(path)) as db:
                     if self.path == "/worker/claim":
-                        if body:
+                        if body and (set(body) != {"renewable"} or body["renewable"] is not True):
                             raise ValueError("invalid claim")
-                        result = claim(path, db, owner)
+                        result = claim(path, db, owner, renewable=bool(body))
                         return self.reply(200, result) if result else self.reply(204)
+                    if self.path == "/worker/renew":
+                        renewed = renew(db, owner, body)
+                        return self.reply(200, renewed) if renewed else self.reply(409)
                     return self.reply(200 if complete(db, owner, body) else 409)
             except WorkerBusy:
                 return self.reply(204)
@@ -194,15 +226,41 @@ def post(port, endpoint, credential, payload):
 
 
 def work_once(port, credential, model, model_port):
-    job = post(port, "claim", credential, {})
+    job = post(port, "claim", credential, {"renewable": True})
     if job is None:
         return "idle"
-    remaining = job["expires_unix_s"] - time.time()
-    if remaining <= 0 or job["version"] != 1:
+    deadline = job["attempt_deadline_unix_s"]
+    expires = job["expires_unix_s"]
+    now = time.time()
+    if job["version"] != 1 or not now < expires <= deadline:
         raise ValueError("job expired or unsupported")
+    stop = threading.Event()
+    lost = threading.Event()
+
+    def heartbeat():
+        nonlocal expires
+        while expires < deadline and not stop.wait(HEARTBEAT_SECONDS):
+            try:
+                reply = post(port, "renew", credential, {"lease": job["lease"]})
+                until = reply.get("expires_unix_s") if isinstance(reply, dict) else None
+                if type(until) is not int or until < expires or not time.time() < until <= deadline:
+                    raise ValueError("invalid renewal")
+                expires = until
+            except (OSError, ValueError, RecursionError, http.client.HTTPException):
+                lost.set()
+                return
+
+    thread = threading.Thread(target=heartbeat)
+    thread.start()
     start = time.monotonic()
-    output = infer(job["question"], job["document"], model, model_port, remaining)
-    elapsed = round((time.monotonic() - start) * 1000)
+    try:
+        output = infer(job["question"], job["document"], model, model_port, deadline - now)
+        elapsed = round((time.monotonic() - start) * 1000)
+    finally:
+        stop.set()
+        thread.join()
+    if lost.is_set() or time.time() >= expires:
+        raise ValueError("worker lease lost")
     post(port, "complete", credential, {"lease": job["lease"], "output": output, "inference_ms": elapsed})
     return "checkpointed"
 

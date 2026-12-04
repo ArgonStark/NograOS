@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS worker_leases (
     order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
     job_digest BLOB NOT NULL, expires_s INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS renewable_worker_leases (
+    token_hash BLOB PRIMARY KEY NOT NULL REFERENCES worker_leases(token_hash) ON DELETE CASCADE,
+    attempt_deadline_s INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS delivery_rows (
     order_id TEXT NOT NULL REFERENCES deliveries(order_id), position INTEGER NOT NULL,
     row_json TEXT NOT NULL, inference_ms INTEGER NOT NULL,

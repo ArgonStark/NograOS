@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 import http.client
 from http.server import ThreadingHTTPServer
 import json
+import queue
 import socket
 from pathlib import Path
 import tempfile
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from delivery import SCHEMA, dispatch, enqueue, worker_slot
-from worker_channel import connect, handler_for, work_once
+from worker_channel import LEASE_SECONDS, LIVENESS_SECONDS, connect, handler_for, post, work_once
 
 
 class ChannelTests(unittest.TestCase):
@@ -135,3 +136,122 @@ class ChannelTests(unittest.TestCase):
                 self.db.execute("UPDATE admissions SET request_json=?", (json.dumps(dict(self.order, version=2)),))
             self.assertEqual(self.request(port, "complete", dict(body, lease=second["lease"]))[0], 409)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], 0)
+
+
+    def test_dead_worker_can_be_replaced_during_sample_order_and_old_token_is_fenced(self):
+        start = int(time.time())
+        self.snapshot["quote"]["deadline_unix_s"] = start + 60
+        with self.db:
+            self.db.execute("UPDATE admissions SET snapshot_json=?", (json.dumps(self.snapshot),))
+        enqueue(self.db, "job")
+        with self.server() as port, patch("worker_channel.time.time", return_value=start) as clock:
+            abandoned = json.loads(self.request(port, payload={"renewable": True})[1])
+            self.assertEqual(abandoned["expires_unix_s"], start + LIVENESS_SECONDS)
+            self.assertEqual(abandoned["attempt_deadline_unix_s"], start + 60)
+            clock.return_value = start + 5
+            old = {"lease": abandoned["lease"]}
+            self.assertEqual(json.loads(self.request(port, "renew", old)[1])["expires_unix_s"],
+                             start + 5 + LIVENESS_SECONDS)
+            clock.return_value = start + 5 + LIVENESS_SECONDS - 1
+            self.assertEqual(self.request(port)[0], 204)
+            clock.return_value += 1
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                late = pool.submit(self.request, port, "renew", old)
+                next_job = pool.submit(self.request, port, payload={"renewable": True})
+                self.assertEqual(late.result()[0], 409)
+                status, raw = next_job.result()
+            self.assertEqual(status, 200)
+            replacement = json.loads(raw)
+            self.assertNotEqual(replacement["lease"], old["lease"])
+            self.assertEqual(replacement["position"], abandoned["position"])
+            result = {"output": {"answer": None, "evidence": None}, "inference_ms": 1}
+            self.assertEqual(self.request(port, "complete", dict(result, **old))[0], 409)
+            self.assertEqual(self.request(port, "complete", dict(result, lease=replacement["lease"]))[0], 200)
+
+    def test_healthy_slow_model_keeps_original_attempt_budget(self):
+        start = int(time.time())
+        enqueue(self.db, "job")
+        renewals = queue.Queue()
+        advance_heartbeat = threading.Semaphore(0)
+
+        def watched_post(port, endpoint, credential, payload):
+            if endpoint == "renew" and not advance_heartbeat.acquire(timeout=3):
+                raise TimeoutError("test clock did not advance")
+            reply = post(port, endpoint, credential, payload)
+            if endpoint == "renew":
+                renewals.put(reply["expires_unix_s"])
+            return reply
+
+        with self.server() as port, patch("worker_channel.time.time", return_value=start) as clock:
+            def slow_inference(question, document, model, model_port, seconds):
+                self.assertEqual(seconds, LEASE_SECONDS)
+                for offset in range(10, LEASE_SECONDS, 10):
+                    clock.return_value = start + offset
+                    if offset <= LEASE_SECONDS - LIVENESS_SECONDS:
+                        advance_heartbeat.release()
+                        self.assertEqual(renewals.get(timeout=3), min(start + offset + LIVENESS_SECONDS,
+                                                                       start + LEASE_SECONDS))
+                clock.return_value = start + LEASE_SECONDS - 1
+                return {"answer": None, "evidence": None}
+
+            with patch("worker_channel.HEARTBEAT_SECONDS", 0.02), patch("worker_channel.post", watched_post), \
+                    patch("worker_channel.infer", slow_inference):
+                self.assertEqual(work_once(port, self.token, "fixture", 0), "checkpointed")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], 1)
+
+    def test_failed_heartbeat_suppresses_completion(self):
+        enqueue(self.db, "job")
+        failed = threading.Event()
+        endpoints = []
+
+        def lost_reply(port, endpoint, credential, payload):
+            endpoints.append(endpoint)
+            if endpoint == "renew":
+                failed.set()
+                raise ConnectionError("lost reply")
+            return post(port, endpoint, credential, payload)
+
+        def slow_inference(*args):
+            self.assertTrue(failed.wait(3))
+            return {"answer": None, "evidence": None}
+
+        with self.server() as port, patch("worker_channel.HEARTBEAT_SECONDS", 0.02), \
+                patch("worker_channel.post", lost_reply), patch("worker_channel.infer", slow_inference):
+            with self.assertRaisesRegex(ValueError, "lease lost"):
+                work_once(port, self.token, "fixture", 0)
+        self.assertEqual(endpoints, ["claim", "renew"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], 0)
+
+    def test_legacy_and_preupgrade_lease_keep_fixed_expiration(self):
+        enqueue(self.db, "job")
+        start = int(time.time())
+        with self.server() as port, patch("worker_channel.time.time", return_value=start) as clock:
+            legacy = json.loads(self.request(port)[1])
+            self.assertNotIn("attempt_deadline_unix_s", legacy)
+            self.assertEqual(legacy["expires_unix_s"], start + LEASE_SECONDS)
+            # Reopen the original table layout with an active lease from the old server.
+            self.db.execute("DROP TABLE renewable_worker_leases")
+            self.db.executescript(SCHEMA)
+            token = {"lease": legacy["lease"]}
+            clock.return_value = start + LEASE_SECONDS - 1
+            self.assertEqual(self.request(port, "renew", token)[0], 409)
+            self.assertEqual(self.request(port, payload={"renewable": True})[0], 204)
+            self.assertEqual(self.request(port, "complete", dict(token, output={"answer": None, "evidence": None},
+                                                                inference_ms=119000))[0], 200)
+
+    def test_authenticated_renewal_stops_at_absolute_deadline(self):
+        enqueue(self.db, "job")
+        start = int(time.time())
+        self.snapshot["quote"]["deadline_unix_s"] = start + 26
+        with self.db:
+            self.db.execute("UPDATE admissions SET snapshot_json=?", (json.dumps(self.snapshot),))
+        with self.server() as port, patch("worker_channel.time.time", return_value=start) as clock:
+            self.assertEqual(self.request(port, payload={"renewable": 1})[0], 400)
+            job = json.loads(self.request(port, payload={"renewable": True})[1])
+            token = {"lease": job["lease"]}
+            clock.return_value += 15
+            self.assertEqual(self.request(port, "renew", token, token="wrong")[0], 401)
+            self.assertEqual(json.loads(self.request(port, "renew", token)[1])["expires_unix_s"], start + 26)
+            clock.return_value = start + 26
+            self.assertEqual(self.request(port, "renew", token)[0], 409)
+            self.assertEqual(self.request(port, payload={"renewable": True})[0], 204)
