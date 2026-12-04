@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -131,7 +132,8 @@ class AgentTerminalTests(unittest.TestCase):
         self.assertEqual(self.requests[0][1]["model"], "cli-alias")
         self.assertIn("Root disk (/)", result.stdout)
         self.assertNotIn("Linux memory", result.stdout)
-        for args, stdin in [(["history"], ""), ([], "/history\n/quit\n")]:
+        for args, stdin in [(["history"], ""), ([], "/history\n/quit\n"),
+                            (["recall", "فضای", "خالی"], ""), ([], "/recall  دیسک\n/quit\n")]:
             result = subprocess.run(command + args, input=stdin, text=True, capture_output=True, check=True, timeout=7)
             self.assertIn("Mission 1 · completed", result.stdout)
             self.assertIn("Root disk (/)", result.stdout)
@@ -152,6 +154,79 @@ class AgentTerminalTests(unittest.TestCase):
         (self.root / "state/nograos/agent-terminal").chmod(0o755)
         with self.assertRaisesRegex(ValueError, "private"):
             agent.open_history()
+
+
+class RecallTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name) / "حافظه #?"
+        env = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def cli(self, *args, stdin="", check=True):
+        return subprocess.run([sys.executable, "-B", str(ROOT / "workers/local/agent_terminal.py"), *args],
+                              input=stdin, text=True, capture_output=True, check=check, timeout=7)
+
+    def test_missing_empty_and_invalid_queries_leave_no_history(self):
+        self.assertIn("No missions recorded.", self.cli("recall", "دیسک").stdout)
+        session = self.cli(stdin="/recall\n/recall دیسک\n/quit\n")
+        self.assertIn("Enter recall search text", session.stderr)
+        self.assertIn("No missions recorded.", session.stdout)
+        self.assertFalse(self.state.exists())
+        for query in ("   ", "آ" * 1025):
+            self.assertNotEqual(self.cli("recall", query, check=False).returncode, 0)
+        self.assertFalse(self.state.exists())
+        with closing(agent.open_history()):
+            pass
+        self.assertIn("No missions recorded.", self.cli("recall", "disk").stdout)
+
+    def test_literal_unicode_search_of_persisted_history_is_bounded_and_read_only(self):
+        with closing(agent.open_history()) as db, db:
+            db.executemany("INSERT INTO missions VALUES (?,?,?,?,?)",
+                           [(i, 123, f"گزارش دیسک {i}", "completed", "") for i in range(1, 23)])
+            db.execute("INSERT INTO missions VALUES (23,124,?,?,?)",
+                       ("Résumé Straße 100%_done", "partial", "recorded detail"))
+            db.execute("INSERT INTO subtasks VALUES (23,0,'disk',?)",
+                       (json.dumps({"available_bytes": 1073741824, "total_bytes": 2147483648}),))
+        path = self.state / "nograos/agent-terminal/missions.sqlite3"
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+        result = self.cli("recall", "گزارش دیسک")
+        rows = [int(line.split()[1]) for line in result.stdout.splitlines() if line.startswith("Mission ")]
+        self.assertEqual(rows, list(range(22, 2, -1)))
+        for query in ("Résumé STRASSE", "%_", "disk", "recorded detail", "partial"):
+            with self.subTest(query=query):
+                found = self.cli("recall", query).stdout
+                self.assertEqual(found.count("Mission "), 1)
+                self.assertIn("Mission 23 · partial", found)
+                self.assertIn("1.00 GiB available of 2.00 GiB", found)
+        for query in ("100X_done", "' OR 1=1 --", "غیرموجود"):
+            self.assertIn("No matching missions.", self.cli("recall", query).stdout)
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        with closing(agent.open_history(read_only=True)) as db:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                db.execute("DELETE FROM missions")
+
+    def test_refuses_insecure_or_linked_history_before_search(self):
+        with closing(agent.open_history()):
+            pass
+        directory = self.state / "nograos/agent-terminal"
+        database = directory / "missions.sqlite3"
+        with patch.object(agent.os, "getuid", return_value=directory.stat().st_uid + 1):
+            with self.assertRaisesRegex(ValueError, "private to your account"):
+                agent.recall("x")
+        directory.chmod(0o755)
+        self.assertIn("private to your account", self.cli("recall", "x", check=False).stderr)
+        directory.chmod(0o700)
+        database.chmod(0o644)
+        self.assertIn("private to your account", self.cli("recall", "x", check=False).stderr)
+        other = self.state.parent / "other.sqlite3"
+        database.rename(other)
+        database.symlink_to(other)
+        result = self.cli("recall", "x", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":
