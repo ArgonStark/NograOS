@@ -50,8 +50,13 @@ planner selects the resources. Linux reports the measurements. The live image
 installs the client; the model and its server must be provisioned separately.
 For the tested CPU model and server configuration see the [worker guide](../../workers/local/README.md).
 
+    nogra-agent status
     nogra-agent --model nogra-local --model-port 8080 run "How much free disk space do I have?"
     nogra-agent history
+
+Use `/status` in the launcher or `nogra-agent status` in a shell to check whether the
+loopback server lists the configured model alias. This reads model metadata without
+running inference or opening mission history. A matching alias returns exit code 0.
 
 The terminal sends the request to the model on IPv4 loopback. Each mission
 records the request, outcome, and per-resource byte counts in the owner's
