@@ -1,0 +1,42 @@
+# NograOS live desktop
+
+The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake records a local sample quote in SQLite. Open **NograOS Mission Control** from Activities to inspect the sample through the local read-only runtime. The guest can run this flow offline.
+
+Open **NograOS New Mission Quote** from Activities to quote one document of your own. Enter the question, document text, maximum price in tinybar and delivery window, then select **Get quote**. The Rust intake saves the question, document and Guard decision in your account's `$XDG_STATE_HOME/nograos/desktop-missions/orders.sqlite3` (by default under `~/.local/state`). Select **Open in Mission Control** to inspect the saved decision. Keep the form open while using its read-only viewer. Each new form gets a new order ID. This step requests a quote and incurs no charge. State on a live session lasts for the lifetime of its writable storage.
+
+For an approved quote, select **Count document bytes** to run the local Linux tool on the saved document. Mission Control shows the Guard decision and the UTF-8 byte count under **Local tool activity** when you open or refresh the order. The order retains its quote and its original deadline.
+
+Select **Stop local tools** to prevent further tool runs for this mission. A tool already running can finish before the stop takes effect. Once the form confirms the stop, open or refresh the order in Mission Control to see when it took effect and inspect earlier results.
+
+## Build on Debian 13 amd64
+
+Install live-build, debootstrap, cargo, build-essential, Node.js with npm, and qemu-system-x86 on the Debian build host. The build downloads Debian packages and the Rust crates pinned in Cargo.lock. Run from the repository root as a regular user with sudo access. Pass a new directory on a Linux filesystem with space for the chroot and image.
+
+    os/live/build.sh "$HOME/nogra-live-build-01"
+    cd "$HOME/nogra-live-build-01"
+    sha256sum -c SHA256SUMS
+    qemu-system-x86_64 -m 4096 -vga virtio -boot d -cdrom live-image-amd64.hybrid.iso -nic none -serial stdio
+
+Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the GNOME session, open the Mission Control launcher and check the sample order. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Record the source commit, ISO SHA-256, kernel and boot mode with the test result. The live filesystem is ephemeral. Disk installation is a later milestone.
+
+[Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
+
+On a build host without Node.js, run `npm ci && npm run build` in `apps/mission-control` on a machine with the same source revision. Pass the resulting dist directory as the second argument to `build.sh`.
+
+For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample quote and the local Mission Control HTTP readiness marker, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
+
+    os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
+
+## Verified GNOME live image
+
+The 1,639,350,272-byte amd64 image built from `a0e446c` has SHA-256 `7157e266cdee111f44f7592b6788bcbe2ff89b814c5b9ceefbec16be95fd5c61`. The build reused downloaded Debian packages. Its manifest contains GNOME Shell 48.7, GNOME Session 48.0 and GDM 48.0.
+
+Diskless QEMU guests with 4 GiB RAM booted into the GNOME desktop under both BIOS and UEFI. The guest produced both readiness markers in each boot. A separate UEFI boot opened the installed launcher from the GNOME session. Firefox loaded the local bundle and fetched the SQLite snapshot for `sample-001`. The screenshot shows the 4,200-tinybar quote and the Guard decision. This exercise used a local sample order. [View the GNOME Mission Control capture](gnome-mission-control.png)
+
+To repeat the launcher check, add `--launch` to the headless boot command. Inspect `display.ppm` for the desktop and `mission-control.ppm` for the runtime order.
+
+## Earlier XFCE boot evidence
+
+A 1,831,075,840-byte Debian 13 amd64 image booted under both QEMU PC BIOS and OVMF UEFI with two vCPUs, 3 GiB of RAM, no attached disk and no network device. The guest ran kernel `6.12.118+deb13-amd64`. Both serial logs reported `NOGRA_DEMO_QUOTE_READY` for the local order `sample-001` with a quote of 4,200 tinybar. The [UEFI desktop capture](xfce-uefi.png) shows the XFCE live session.
+
+The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518dec73299`. The build started from `635dbaf` and resumed from cached stages after correcting the HTTPS mirror and bootstrap CA configuration. The checksum identifies that specific artifact. Physical UEFI boot and disk installation remain separate milestones.

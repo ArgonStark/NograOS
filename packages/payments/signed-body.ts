@@ -3,7 +3,7 @@ import type { KeyObject } from 'node:crypto';
 import { proto } from '@hiero-ledger/proto';
 import type { Facilitator, Requirements } from './adapter.ts';
 
-type AccountKeyResolver = (accountId: string, network: 'hedera:mainnet') => Promise<KeyObject | null>;
+export type AccountKeyResolver = (accountId: string, network: 'hedera:mainnet') => Promise<KeyObject | null>;
 type HostedVerify = (jsonBody: string) => Promise<unknown>;
 const maxInt64 = 9_223_372_036_854_775_807n;
 
@@ -91,7 +91,7 @@ export function createSignedBodyVerifier(
     // and prevent the adapter's later settle from seeing swapped wire bytes.
     Object.freeze(payload);
     Object.freeze(payment);
-    const jsonBody = JSON.stringify({ paymentPayload: payment, paymentRequirements: requirements });
+    const jsonBody = JSON.stringify({ x402Version: 2, paymentPayload: payment, paymentRequirements: requirements });
     let candidates: NonNullable<ReturnType<typeof inspectTransaction>>[];
     try {
       const bytes = Buffer.from(payload.transaction, 'base64');

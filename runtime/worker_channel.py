@@ -1,0 +1,432 @@
+"""Private, loopback-only job channel. Use a worker-initiated SSH tunnel between hosts."""
+import argparse
+from contextlib import closing
+import hashlib
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import sqlite3
+import sys
+import threading
+import time
+
+import context_channel
+from delivery import SCHEMA, WorkerBusy, infer, verify_row, worker_slot
+
+MAX_BODY = 128 * 1024
+REQUEST_TIMEOUT = 10
+LEASE_SECONDS = 120
+LIVENESS_SECONDS = 20
+HEARTBEAT_SECONDS = 5
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).digest()
+
+
+def connect(path):
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def claim(path, db, owner, renewable=False):
+    # The file lock prevents a local dispatcher and a remote claim selecting work together.
+    with worker_slot(path), db:
+        db.execute("BEGIN IMMEDIATE")
+        now = int(time.time())
+        db.execute("DELETE FROM worker_leases WHERE completed=0 AND expires_s<=?", (now,))
+        if db.execute("SELECT 1 FROM worker_leases WHERE completed=0").fetchone():
+            return None
+        jobs = db.execute("""
+            SELECT d.order_id, a.request_json, a.snapshot_json FROM deliveries d JOIN admissions a USING(order_id)
+            WHERE d.state IN ('queued','running')
+            ORDER BY COALESCE(d.last_attempt_ns, d.queued_s * 1000000000), d.rowid
+        """)
+        for order_id, raw, snapshot_json in jobs:
+            order, snapshot = json.loads(raw), json.loads(snapshot_json)
+            if (order["version"] != 1 or order["order_id"] != order_id or snapshot["order_id"] != order_id
+                    or snapshot["status"] != "quoted" or snapshot["guard"]["decision"] != "approved"):
+                continue
+            deadline = snapshot["quote"]["deadline_unix_s"]
+            if deadline <= now:
+                db.execute("UPDATE deliveries SET state='expired',ended_s=? WHERE order_id=?", (now, order_id))
+                continue
+            pos = db.execute("SELECT COUNT(*) FROM delivery_rows WHERE order_id=?", (order_id,)).fetchone()[0]
+            document = order["documents"][pos]
+            attempt_deadline = min(deadline, now + LEASE_SECONDS)
+            expires = min(attempt_deadline, now + LIVENESS_SECONDS) if renewable else attempt_deadline
+            lease = secrets.token_urlsafe(32)
+            token = digest(lease)
+            db.execute("INSERT INTO worker_leases VALUES(?,?,?,?,?,?,0)",
+                       (token, owner, order_id, pos, digest(raw), expires))
+            if renewable:
+                db.execute("INSERT INTO renewable_worker_leases VALUES(?,?)", (token, attempt_deadline))
+            db.execute("""UPDATE deliveries SET state='running', started_s=COALESCE(started_s,?),
+                       last_attempt_ns=?,worker='private-worker' WHERE order_id=?""", (now, time.time_ns(), order_id))
+            task = {"version": 1, "lease": lease, "order_id": order_id, "position": pos,
+                    "expires_unix_s": expires, "question": order["question"], "document": document}
+            if renewable:
+                task["attempt_deadline_unix_s"] = attempt_deadline
+            return task
+        return None
+
+
+def renew(db, owner, body):
+    if set(body) != {"lease"} or not isinstance(body["lease"], str) or len(body["lease"]) != 43:
+        raise ValueError("invalid renewal")
+    token = digest(body["lease"])
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT l.expires_s,r.attempt_deadline_s,l.job_digest,a.request_json FROM worker_leases l
+            JOIN renewable_worker_leases r USING(token_hash) JOIN admissions a USING(order_id)
+            JOIN deliveries d USING(order_id)
+            WHERE l.token_hash=? AND l.owner_hash=? AND l.completed=0 AND d.state='running'
+        """, (token, owner)).fetchone()
+        now = int(time.time())
+        if row is None or now >= row[0] or now >= row[1] or digest(row[3]) != row[2]:
+            return None
+        expires = min(row[1], max(row[0], now + LIVENESS_SECONDS))
+        db.execute("UPDATE worker_leases SET expires_s=? WHERE token_hash=?", (expires, token))
+        return {"expires_unix_s": expires}
+
+
+def complete(db, owner, body):
+    if (set(body) != {"lease", "output", "inference_ms"} or not isinstance(body["lease"], str)
+            or len(body["lease"]) != 43 or type(body["inference_ms"]) is not int
+            or not 0 <= body["inference_ms"] <= LEASE_SECONDS * 1000):
+        raise ValueError("invalid result")
+    token = digest(body["lease"])
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("""
+            SELECT l.order_id,l.position,l.job_digest,l.expires_s,l.completed,a.request_json,d.state
+            FROM worker_leases l JOIN admissions a USING(order_id) JOIN deliveries d USING(order_id)
+            WHERE l.token_hash=? AND l.owner_hash=?
+        """, (token, owner)).fetchone()
+        if job is None:
+            return False
+        order_id, pos, job_digest, expires, completed, raw, state = job
+        if digest(raw) != job_digest or (not completed and (time.time() >= expires or state != "running")):
+            return False
+        order = json.loads(raw)
+        row = verify_row(order["documents"][pos], body["output"])
+        if completed:
+            saved = db.execute("SELECT row_json FROM delivery_rows WHERE order_id=? AND position=?",
+                               (order_id, pos)).fetchone()
+            return bool(saved and json.loads(saved[0]) == row)
+        db.execute("INSERT INTO delivery_rows VALUES(?,?,?,?)", (order_id, pos, json.dumps(row), body["inference_ms"]))
+        db.execute("UPDATE worker_leases SET completed=1 WHERE token_hash=?", (token,))
+        if pos + 1 == len(order["documents"]):
+            rows = db.execute("SELECT row_json FROM delivery_rows WHERE order_id=? ORDER BY position", (order_id,))
+            result = {"order_id": order_id, "rows": [json.loads(r[0]) for r in rows]}
+            db.execute("UPDATE deliveries SET state='delivered',ended_s=?,result_json=? WHERE order_id=?",
+                       (int(time.time()), json.dumps(result), order_id))
+        return True
+
+
+def handler_for(path, credential):
+    owner = digest(credential)
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(REQUEST_TIMEOUT)
+
+            def end_request():
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            self.limit = threading.Timer(REQUEST_TIMEOUT, end_request)
+            self.limit.daemon = True
+            self.limit.start()
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                self.limit.cancel()
+
+        def log_message(self, fmt, *args):
+            pass  # URLs and malformed request lines can contain private material.
+
+        def reply(self, status, value=None):
+            data = json.dumps(value).encode() if value is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            try:
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+            except (ConnectionError, TimeoutError):
+                self.close_connection = True
+
+        def do_POST(self):
+            auth = self.headers.get_all("Authorization", [])
+            if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), ("Bearer " + credential).encode()):
+                return self.reply(401)
+            if self.path not in ("/worker/claim", "/worker/renew", "/worker/complete",
+                                 "/worker/context/claim", "/worker/context/complete", "/worker/context/release"):
+                return self.reply(404)
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
+                    or not lengths[0].isascii() or not lengths[0].isdigit() or len(lengths[0]) > 6
+                    or not 0 < int(lengths[0]) <= MAX_BODY):
+                return self.reply(413)
+            if self.headers.get_content_type() != "application/json":
+                return self.reply(415)
+            try:
+                size = int(lengths[0])
+                try:
+                    raw = self.rfile.read(size)
+                except OSError:
+                    return  # The connection closed before a complete request arrived.
+                if len(raw) != size:
+                    return  # Incomplete or timed-out request.
+                body = json.loads(raw.decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError("invalid body")
+                with closing(connect(path)) as db:
+                    if self.path == "/worker/context/claim":
+                        if body:
+                            raise ValueError("invalid context claim")
+                        job = context_channel.claim(db, owner)
+                        return self.reply(200, job) if job else self.reply(204)
+                    if self.path == "/worker/context/complete":
+                        return self.reply(200 if context_channel.complete(db, owner, body) else 409)
+                    if self.path == "/worker/context/release":
+                        return self.reply(200 if context_channel.release(db, owner, body) else 409)
+                    if self.path == "/worker/claim":
+                        if body and (set(body) != {"renewable"} or body["renewable"] is not True):
+                            raise ValueError("invalid claim")
+                        result = claim(path, db, owner, renewable=bool(body))
+                        return self.reply(200, result) if result else self.reply(204)
+                    if self.path == "/worker/renew":
+                        renewed = renew(db, owner, body)
+                        return self.reply(200, renewed) if renewed else self.reply(409)
+                    return self.reply(200 if complete(db, owner, body) else 409)
+            except WorkerBusy:
+                return self.reply(204)
+            except (ValueError, RecursionError):
+                return self.reply(400)
+            except (sqlite3.Error, OSError, KeyError, TypeError, IndexError):
+                return self.reply(503)
+
+    return Handler
+
+
+def post(port, endpoint, credential, payload):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=REQUEST_TIMEOUT)) as conn:
+        conn.request("POST", "/worker/" + endpoint, json.dumps(payload).encode(),
+                     {"Authorization": "Bearer " + credential, "Content-Type": "application/json"})
+        response = conn.getresponse()
+        # A context claim contains the full stored JSON encoded inside its JSON
+        # envelope. A canonical request can exceed the single-document limit.
+        limit = 2 * 1024 * 1024 if endpoint == "context/claim" else MAX_BODY
+        data = response.read(limit + 1)
+        if response.status in (401, 403):
+            raise PermissionError("worker credential rejected")
+        if response.status not in (200, 204) or len(data) > limit:
+            raise ValueError(f"worker channel returned HTTP {response.status}")
+        return json.loads(data) if data else None
+
+
+def model_status(port, path):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
+        conn.request("GET", path, headers={"Accept": "application/json"})
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise ValueError("model status unavailable")
+        body = reply.read(MAX_BODY + 1)
+        if len(body) > MAX_BODY:
+            raise ValueError("oversized model status")
+        return json.loads(body)
+
+
+def warm_slot_status(model, port):
+    # This profile was measured on a dedicated single-slot llama.cpp server.
+    try:
+        models = model_status(port, "/v1/models")
+        data = models.get("data") if isinstance(models, dict) else None
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            return "model_unavailable"
+        if data[0].get("id") != model:
+            return "model_mismatch"
+        slots = model_status(port, "/slots")
+        if not isinstance(slots, list) or len(slots) != 1 or not isinstance(slots[0], dict):
+            return "model_unavailable"
+        slot = slots[0]
+        if type(slot.get("n_ctx")) is not int or slot["n_ctx"] != 4096:
+            return "model_context_mismatch"
+        if type(slot.get("is_processing")) is not bool:
+            return "model_unavailable"
+        return "model_busy" if slot["is_processing"] else "ready"
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return "model_unavailable"
+
+
+def work_once(port, credential, model, model_port, *, require_ready_slot=False, stopping=None):
+    if require_ready_slot:
+        status = warm_slot_status(model, model_port)
+        if status != "ready":
+            return status
+    if stopping is not None and stopping():
+        return "stopped"
+    job = post(port, "claim", credential, {"renewable": True})
+    if job is None:
+        return "idle"
+    deadline = job["attempt_deadline_unix_s"]
+    expires = job["expires_unix_s"]
+    now = time.time()
+    if job["version"] != 1 or not now < expires <= deadline:
+        raise ValueError("job expired or unsupported")
+    stop = threading.Event()
+    lost = threading.Event()
+    credential_rejected = False
+
+    def heartbeat():
+        nonlocal expires, credential_rejected
+        while expires < deadline and not stop.wait(HEARTBEAT_SECONDS):
+            try:
+                reply = post(port, "renew", credential, {"lease": job["lease"]})
+                until = reply.get("expires_unix_s") if isinstance(reply, dict) else None
+                if type(until) is not int or until < expires or not time.time() < until <= deadline:
+                    raise ValueError("invalid renewal")
+                expires = until
+            except PermissionError:
+                credential_rejected = True
+                return
+            except (OSError, ValueError, RecursionError, http.client.HTTPException):
+                lost.set()
+                return
+
+    thread = threading.Thread(target=heartbeat)
+    thread.start()
+    start = time.monotonic()
+    try:
+        output = infer(job["question"], job["document"], model, model_port, deadline - now)
+        elapsed = round((time.monotonic() - start) * 1000)
+    finally:
+        stop.set()
+        thread.join()
+        if credential_rejected:
+            raise PermissionError("worker credential rejected")
+    if lost.is_set() or time.time() >= expires:
+        raise ValueError("worker lease lost")
+    post(port, "complete", credential, {"lease": job["lease"], "output": output, "inference_ms": elapsed})
+    return "checkpointed"
+
+
+def check_once(port, credential, model, model_port, intake_bin):
+    from context_fit import check_request_bounded
+
+    job = post(port, "context/claim", credential, {})
+    if job is None:
+        return "idle"
+    if (not isinstance(job, dict) or type(job.get("expires_unix_s")) is not int
+            or time.time() >= job["expires_unix_s"]):
+        raise ValueError("invalid or expired context lease")
+    report = check_request_bounded(job["request_json"].encode("utf-8"), job["order_id"], model, model_port, intake_bin)
+    if report["decision"] == "unknown":
+        post(port, "context/release", credential, {"lease": job["lease"]})
+        return "context_unavailable"
+    if time.time() >= job["expires_unix_s"]:
+        raise ValueError("context lease elapsed")
+    post(port, "context/complete", credential, {"lease": job["lease"], "report": report})
+    return report["decision"]
+
+
+def work_loop(port, credential, model, model_port, stopping, *, context_intake_bin=None):
+    previous = None
+    retry_seconds = 1
+    while not stopping():
+        try:
+            outcome = work_once(port, credential, model, model_port, require_ready_slot=True, stopping=stopping)
+            if outcome == "idle" and context_intake_bin is not None and not stopping():
+                outcome = check_once(port, credential, model, model_port, context_intake_bin)
+        except PermissionError:
+            raise
+        except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError, http.client.HTTPException):
+            # Report only the state. Model replies and network errors can contain private job data.
+            outcome = "attempt_unavailable"
+        if outcome != previous:
+            print(outcome, flush=True)
+            previous = outcome
+        if outcome in ("checkpointed", "fits", "too_large"):
+            retry_seconds = 1
+            continue
+        if outcome in ("idle", "model_busy"):
+            retry_seconds = 1
+        for _ in range(retry_seconds):
+            if stopping():
+                return
+            time.sleep(1)
+        if outcome not in ("idle", "model_busy"):
+            retry_seconds = min(15, retry_seconds * 2)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8766)
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("serve").add_argument("database", type=Path)
+    work = sub.add_parser("work-once")
+    loop = sub.add_parser("work-loop", help="poll a private queue while the local model is ready")
+    check = sub.add_parser("check-once", help="measure one requested order on the local model")
+    for action in (work, loop, check):
+        action.add_argument("--model", required=True)
+        action.add_argument("--model-port", type=int, default=8080)
+    check.add_argument("--intake-bin", type=Path, required=True)
+    loop.add_argument("--context-intake-bin", type=Path,
+                      help="also measure requested orders while the delivery queue is idle")
+    work.add_argument("--require-ready-slot", action="store_true",
+                      help="before claiming, check the warm one-slot, 4096-token llama.cpp profile")
+    args = parser.parse_args()
+    credential = os.environ.get("NOGRA_WORKER_TOKEN", "")
+    if not credential.isascii() or not credential.isalnum() or len(credential) < 32:
+        raise ValueError("set NOGRA_WORKER_TOKEN to a random alphanumeric secret (32+ characters)")
+    if args.action == "serve":
+        with closing(connect(args.database)) as db:
+            db.executescript(SCHEMA + context_channel.SCHEMA)
+        with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.database, credential)) as server:
+            server.serve_forever()
+    elif args.action == "work-loop":
+        stop_requested = False
+
+        def finish_poll(signum, frame):
+            nonlocal stop_requested
+            stop_requested = True
+
+        signal.signal(signal.SIGTERM, finish_poll)
+        signal.signal(signal.SIGINT, finish_poll)
+        work_loop(args.port, credential, args.model, args.model_port, lambda: stop_requested,
+                  context_intake_bin=args.context_intake_bin.resolve(strict=True) if args.context_intake_bin else None)
+    elif args.action == "check-once":
+        outcome = check_once(args.port, credential, args.model, args.model_port, args.intake_bin.resolve(strict=True))
+        print(outcome)
+        if outcome == "context_unavailable":
+            sys.exit(1)
+    else:
+        outcome = work_once(args.port, credential, args.model, args.model_port,
+                            require_ready_slot=args.require_ready_slot)
+        print(outcome)
+        if outcome not in ("checkpointed", "idle", "model_busy"):
+            sys.exit(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sqlite3.Error, ValueError, http.client.HTTPException):
+        sys.exit("Worker channel unavailable or configuration invalid.")

@@ -15,6 +15,26 @@ export interface Step {
   at_unix_s: number;
 }
 
+export interface LocalToolEvent {
+  event_id: number;
+  at_unix_s: number;
+  document_id: string;
+  tool: string;
+  status: "completed" | "failed" | "denied";
+  reason: string;
+  byte_count: number | null;
+}
+
+export type ModelContext =
+  | { state: "pending" | "checking" | "unavailable" }
+  | {
+      state: "fits" | "too_large";
+      valid_until_unix_s: number;
+      context_tokens: number;
+      reserved_output_tokens: number;
+      prompt_tokens: number[];
+    };
+
 export interface Quote {
   network: string;
   asset: string;
@@ -46,6 +66,8 @@ export interface Snapshot {
   worker: string | null;
   receipt: Receipt | null;
   quote: Quote | null;
+  local_tool_events?: LocalToolEvent[];
+  model_context?: ModelContext;
 }
 
 /** Where the snapshot on screen came from. */

@@ -6,9 +6,17 @@ An unauthenticated GET to [Blocky402 mainnet /supported](https://api.blocky402.c
 
 This verifies public capability discovery. The [API reference](https://blocky402.com/docs/api-reference/) documents an `X-Api-Key` for hosted mainnet. Hosted verify and settle access, supported assets in practice, and consensus settlement remain pending. The [networks page](https://blocky402.com/docs/networks/) lists native HBAR and HTS tokens. The [Hedera reference demo](https://github.com/hedera-dev/x402-inference-pay-per-request-poc) uses testnet.
 
+Before opening an order, run the preflight from the repository root with the fee payer pinned in your deployment. This example uses the pin from the observation above.
+
+```sh
+node packages/payments/facilitator-preflight.ts 0.0.10571514
+```
+
+The command sends one unauthenticated GET with a five-second deadline for headers and body. Exit 0 (`matched`) requires exactly one v2 `exact` kind on `hedera:mainnet` whose `extra.feePayer` matches the pin and is the sole advertised `hedera:*` signer. Exit 1 means discovery failed or disagreed with the pin. A consistent new account reports `fee_payer_changed` with expected and advertised IDs. Conflicting signer evidence reports `ambiguous_signers`, duplicate matching kinds report `ambiguous_kind`, and an expired deadline reports `timeout`. Exit 2 means invalid arguments. A match establishes only the public advertisement at lookup time. Asset acceptance, hosted authorization and settlement require separate evidence.
+
 ## Run the mocked endpoint
 
-Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and test-only SDK dependencies, then run the offline suite:
+Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and SDK dependencies, then run the offline suite:
 
 ```sh
 npm --prefix packages/payments ci --ignore-scripts --no-audit --no-fund && npm --prefix packages/payments test
@@ -20,11 +28,57 @@ The example calls the Fetch-style handler with an empty `POST https://worker.exa
 {"order_id":"job-001","network":"hedera:mainnet","asset":"0.0.0","amount_atomic":"9007199254740993","recipient":"0.0.1234","status":"settled","transaction_id":"0.0.10571514@1796323950.000000001"}
 ```
 
+## Prepare a buyer payment draft offline
+
+Use `prepareBuyerPaymentDraft` from `buyer-draft.ts` with the actual HTTP 402 response. It reads the base64 x402 v2 `PAYMENT-REQUIRED` header. The caller must independently obtain the exact resource URL and order ID from its admission, the merchant recipient and facilitator fee-payer account IDs from trusted configuration, the buyer's own numeric debit account, a positive tinybar spending ceiling as a decimal string, and the intended mainnet node account IDs. Copying these expectations from the challenge would let the sender choose both sides of the comparison.
+
+```ts
+import { prepareBuyerPaymentDraft } from './buyer-draft.ts';
+
+const draft = prepareBuyerPaymentDraft(response, {
+  resourceUrl: admission.resourceUrl,
+  orderId: admission.orderId,
+  payTo: merchantAccount,
+  feePayer: facilitatorAccount,
+  maxTinybar: buyerBudget,
+  buyerAccount,
+  nodeAccountIds: trustedMainnetNodes,
+});
+const unsignedBytes = draft.transaction.toBytes();
+```
+
+The supported quote is a single `exact` native HBAR payment on `hedera:mainnet`. The amount debited is the quoted amount, up to the ceiling. The SDK generates a fresh transaction ID under the facilitator fee payer and freezes a transfer for the specified nodes. Review `draft.review` before passing the unsigned bytes to an external signer. It includes the order memo, debit and credit accounts, amount, budget, fee payer, transaction ID, duration and nodes.
+
+After an external signer returns the partially signed SDK transaction bytes, the x402 payment object is `{ ...draft.envelope, payload: { transaction: Buffer.from(signedBytes).toString('base64') } }`. The `PAYMENT-SIGNATURE` header is the base64 encoding of that object's UTF-8 JSON. Preserve that exact header for retries. Each new draft has a fresh transaction ID. The draft builder accepts no keys and performs no network I/O.
+
+## Verify an outgoing buyer payment for the Ledger
+
+Keep the original `draft.review` created from the buyer's independently checked admission and pinned accounts. Pass it and the specific transaction ID under review to the read-only verifier.
+
+```ts
+import { verifyBuyerExpense } from './buyer-expense.ts';
+
+const result = await verifyBuyerExpense(draft.review, transactionId);
+```
+
+A confirmed result contains `evidence.kind = "buyer_payment"`, the network, asset, order ID, canonical transaction ID, buyer, recipient, facilitator fee payer, principal in `amount_atomic` as a decimal tinybar string, consensus timestamp and public Mirror Node `ref`. The same confirmed result supplies a ready-to-use `cost_item` for the revenue report. Service delivery, supplier independence and profit each require separate evidence. Calling the verifier writes no ledger entry.
+
+After the operator selects the local sale by its own `order_id` and incoming `transaction_id`, append `result.cost_item` to that sale’s `costs.items` in the evidence manifest. The item contains the observed buyer debit as a positive decimal tinybar string, the Mirror Node URL as `ref`, and the stable ID `buyer-payment:<network>:<outgoing transaction ID>`. Before adding the item, check existing allocations for its exact Mirror URL. If the debit was recorded manually, reconcile its attribution and use either the existing allocations or the verifier item. The report rejects a mix of both across the manifest. Replaying the verifier item counts once within that sale. The report rejects assignment of the same item to another sale. An unverified result has no cost item. Use `costs.complete: false` until the operator separately attests full coverage.
+
+The verifier uses one credential-free mainnet GET. It binds a single successful parent crypto transfer to the draft ID and order memo and requires one exact buyer debit and one equal seller credit. The separate facilitator account in the transaction ID must cover the reported transaction fee. Remaining credits must sum to that fee. Outgoing proof requires explicit `is_approval: false` on every HBAR leg and explicit empty `assessed_custom_fees` and `staking_reward_transfers` arrays. See the [Mirror Node transaction detail serializer](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/transactions.js). Split buyer or seller legs, overlapping account roles, approvals, staking rewards, assessed custom fees and paginated responses fall outside this verifier's evidence rules. Missing, ambiguous or mismatched proof returns `{ status: 'unverified', evidence: null }`. The response fields follow the [Mirror Node transaction schema](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/api/v1/openapi.yml).
+
+Run the buyer evidence tests with the fixture reader from the repository root:
+
+```sh
+node --test --test-isolation=none packages/payments/buyer-expense.test.ts
+python3 -B packages/payments/test_realized_revenue.py RevenueCLI.test_verified_buyer_debit_flows_once_to_operator_selected_sale -v
+```
+
 ## Integration contract
 
 Create a server-side quote once per order and keep its terms stable. The example uses HBAR (`0.0.0`) and expresses its price in tinybars as a decimal string. The client must sign a Hedera transaction with the stable order ID in its memo. The injected verifier must validate the signed transfer against the server requirements, read the memo from the signed transaction, and provide its canonical Hedera transaction ID. An echoed `accepted.extra.orderId` alone is insufficient. See the [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) for wire and transfer validation rules.
 
-Share one persistent SQLite database across endpoint workers. The order and canonical transaction ID are recorded before settle is called. Clients should replay the original header verbatim. Pending attempts return HTTP 202 and the normalized receipt. The example includes no hosted facilitator client.
+Share one persistent SQLite database across endpoint workers. The order and canonical transaction ID are recorded before settle is called. Clients should replay the original header verbatim. Pending attempts return HTTP 202 and the normalized receipt.
 
 ## Reconcile a pending native HBAR payment
 
@@ -34,9 +88,21 @@ The [official Mirror Node OpenAPI](https://github.com/hiero-ledger/hiero-mirror-
 
 A 404, malformed or ambiguous result, failed transaction, or mismatched quote keeps the attempt pending. Duplicate-submission fee records, scheduled records and child records cannot count as payment. A confirmed match persists the settled state. Subsequent reconciliation returns the saved receipt without another Mirror Node read, and a replay of the original payment returns it with HTTP 200. This path makes no facilitator call. The worker must schedule retries for pending orders. Native HBAR is the supported reconciliation asset.
 
+## Reconcile one known order
+
+From the repository root with Node.js 24+, run:
+
+```sh
+node packages/payments/reconcile-order.ts /path/to/orders.sqlite3 sample-001
+```
+
+Supply the existing shared payment database and the admission order ID. The command opens SQLite in read-write, existing-file-only mode. For a pending native HBAR attempt it makes one public mainnet Mirror Node GET for the stored transaction ID. The request has a five-second deadline, rejects redirects, and reads at most 256 KiB. A matching consensus record updates that attempt's status to settled. An outage, timeout, or inconclusive record leaves it pending for a later invocation. Already-settled and unknown orders require no lookup.
+
+Standard output is a JSON object with `order_id`, `status`, and `transaction_id` (null when unavailable). Exit 0 means settled, including an idempotent rerun. Exit 3 means pending reconciliation. Exit 4 means there is no recorded attempt for the order. Exit 2 indicates invalid arguments and exit 1 indicates a database or stored-data error. Errors go to standard error. This command neither submits transactions nor queues deliveries.
+
 ## Hosted Blocky402 binding gap
 
-The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.
+The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{x402Version: 2, paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.
 
 Before calling settle, a production verifier must obtain the canonical transaction ID and the order memo from the signed body of those same transaction bytes, and establish that the payer signature covers both. If the serialization carries multiple transaction bodies, verify that every eligible body binds the same memo and canonical ID. The client must set the order memo before signing. An echoed `accepted.extra.orderId` is unsigned. Waiting for the hosted settlement response to learn the ID would leave an unanswered submission without a durable ID to reconcile.
 
@@ -44,6 +110,96 @@ A hosted verify response on its own returns HTTP 402 with no settlement claim or
 
 The binding accepts the [Hiero SDK's TransactionList format](https://github.com/hiero-ledger/hiero-sdk-js/blob/main/src/transaction/Transaction.js) with canonical `SignedTransaction` entries for distinct nodes. Every body must match apart from its node account. Each body contains one exact native HBAR debit from one numeric buyer account and one matching credit to the quoted numeric recipient. The transaction ID account is the configured facilitator fee payer. Each body must carry a full Ed25519 public key and signature matching the trusted buyer key. Hosted verification must also report the same buyer account. The endpoint stores the locally proven ID before issuing its settlement call.
 
-Unsupported inputs include legacy wire envelopes, noncanonical or ambiguous variants, ECDSA, threshold or key lists, contract keys, partial key prefixes, multiple signers or debit accounts, aliases, allowances, scheduled or batch operations, HTS transfers and transfer executors. Hosted transport/credentials and production account-key resolution are left to integration. The fixtures generate disposable local keys and exercise hosted verification and settlement through mocks only.
+Unsupported inputs include legacy wire envelopes, noncanonical or ambiguous variants, ECDSA, threshold or key lists, contract keys, partial key prefixes, multiple signers or debit accounts, aliases, allowances, scheduled or batch operations, HTS transfers and transfer executors. Hosted access and mainnet operation require lead-side validation. The fixtures generate disposable local keys and exercise hosted verification and settlement through mocks only.
 
 The interoperability test uses the public Hiero SDK builder, freeze, sign and serialize APIs with a disposable Ed25519 key. It sends the resulting native HBAR envelope through the normal adapter endpoint and asserts that the injected hosted verifier and mock settlement see the original bytes. Settlement confirmation requires the literal JSON boolean `true`; malformed flags leave an existing attempt pending for reconciliation.
+
+## Mainnet buyer account keys
+
+Pass `createMainnetAccountKeyResolver(fetchAccount)` from `account-key.ts` as the key resolver for `createSignedBodyVerifier`. The caller supplies Fetch or an offline fixture. The resolver uses one credential-free GET to `https://mainnet-public.mirrornode.hedera.com/api/v1/accounts/{accountId}?transactions=false`, with redirects disabled and a five-second timeout covering headers and body. It accepts a matching canonical numeric account ID, explicit `deleted: false`, and the documented `key` object with `_type: "ED25519"` and 32 raw public-key bytes encoded in hex. See the [official account and key schema](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/rest/api/v1/openapi.yml).
+
+Missing, deleted, mismatched, ambiguous or malformed records return null. Aliases, ECDSA, `ProtobufEncoded` keys, composite keys, transport errors, timeouts, redirects, and non-200 responses also fail closed. The provider requests no-store and makes a fresh lookup for each verification. HTTPS protects the query in transit. Mirror Node remains an indexed view that can lag account deletion or key rotation, and this endpoint supplies no consensus proof or freshness bound for the key. Account creation, expiry, and balance timestamps do not establish when the account key was last verified.
+
+Treat the key lookup as preflight evidence for checking the signed body. The upstream facilitator's `/verify` must authenticate the buyer against its current on-ledger key for the same transaction bytes, report that buyer, and return literal `isValid: true`. The adapter requires separate settlement confirmation before issuing a settled receipt. The offline integration test demonstrates that a valid local signature and a matching Mirror Node key cannot create a payment claim when the hosted verifier rejects the buyer.
+
+## Opt in to hosted Blocky402
+
+The worker must explicitly construct the transport. Configure the worker's secret environment with `BLOCKY402_API_KEY` and use the following wiring with its server quote and persistent SQLite database. Importing the package or setting the variable alone makes no request.
+
+```ts
+import { createPaymentEndpoint } from './adapter.ts';
+import { createMainnetAccountKeyResolver } from './account-key.ts';
+import { createBlocky402Facilitator } from './blocky402.ts';
+
+const resolveBuyerKey = createMainnetAccountKeyResolver(fetch);
+const facilitator = createBlocky402Facilitator(resolveBuyerKey, fetch);
+const handlePayment = createPaymentEndpoint(quote, facilitator, db);
+```
+
+The two fixed HTTPS endpoints are `https://api.blocky402.com/verify` and `https://api.blocky402.com/settle`. Both accept a JSON POST with the top-level version, payment payload, and server requirements. The transport sends the credential in `X-Api-Key`. Verification requires a literal `isValid: true` and the inferred buyer in `payer`. The facilitator must authenticate the signature against the buyer's current on-ledger key. Settlement reuses the saved verification body byte for byte and confirms only literal `success: true` with the expected `network` and canonical `transaction`. [Blocky402 API reference](https://blocky402.com/docs/api-reference/)
+
+Requests reject redirects. Each POST has a five-second default deadline covering headers and body and a 64 KiB response limit. Use a single-attempt fetch implementation. An uncertain settlement returns HTTP 202 with the stored transaction ID. Route that order to `reconcilePayment` with the same database. Retries reuse the durable attempt after restart.
+
+## Audit settlements without a paid delivery link
+
+From the repository root, run the following command against the shared intake, payments and dispatch database. The audit requires Node.js 24+ and uses only built-in modules.
+
+```sh
+node packages/payments/settlement-audit.ts /path/to/orders.sqlite3
+```
+
+The command opens an existing SQLite file read-only and prints a JSON report from one database snapshot. Each pending attempt appears in `pending_reconciliation`, even if its admission has expired. Settled attempts are excluded when a `paid_deliveries` row matches both their order ID and transaction ID. An unpaid demo delivery alone cannot satisfy that link.
+
+Unlinked settlements with an approved admission at or beyond its deadline appear in `expired_admission`. Missing or unreadable admission data goes in `unknown_admission`. Other unlinked settlements appear in `settled_unlinked` with their admission state. Expiry is evaluated at `as_of_unix_s`, the audit time. The database does not record when the attempt settled.
+
+Each row contains only the order ID, transaction ID, admission state and `amount_atomic`. Amounts come from the stored native HBAR payment quote and use decimal tinybar strings. An unavailable amount or invalid identifier is null. `missing_tables` identifies legacy or partially initialized databases so operators can interpret empty categories. The command exits with status 1 for an unreadable or nonexistent path or an incompatible schema. It performs no payment, refund or dispatch action.
+
+## Report independent sales and realized profit
+
+Run from the repository root with Python 3.9+:
+
+```sh
+python3 -B packages/payments/realized-revenue.py /path/to/orders.sqlite3 --evidence /path/to/sales-evidence.json
+```
+
+The operator report opens the existing shared SQLite database read-only and evaluates one snapshot. It checks the admitted order, completed result rows in document order, settled attempt, paid delivery link, x402 quote and receipt. Each included order and transaction appears once. The diagnostic `gross_atomic` field records the matched native HBAR transfer in decimal tinybars for every classification. Quoted and queued work, pending attempts and inconsistent records contribute nothing. A missing database or required table produces an error.
+
+Supply a local JSON manifest with one record per order ID and canonical transaction ID. An example with illustrative references follows.
+
+```json
+{
+  "version": 1,
+  "sales": [{
+    "order_id": "sample-001",
+    "transaction_id": "0.0.93@100.000000001",
+    "classification": "independent",
+    "classification_ref": "customer-review/sample-001",
+    "costs": {
+      "complete": true,
+      "coverage_ref": "expense-review/sample-001",
+      "items": [
+        {"id": "sample-001-energy", "amount_atomic": "800", "ref": "meter-ledger/entry-17"}
+      ]
+    },
+    "refunds": {
+      "complete": true,
+      "coverage_ref": "refund-register/sample-001",
+      "items": []
+    }
+  }]
+}
+```
+
+Use `independent`, `fixture`, `internal`, `test`, or `unknown`. Only the `independent` group represents realized external sales. Omit the manifest to see all matched orders as unknown. An absent classification or classification reference also yields unknown. Classification and expense coverage are operator attestations. Provide reviewable reference labels that can safely appear in the report. The CLI echoes the manifest path and the references and never opens those references.
+
+For each cost or refund, record a stable, globally unique allocation ID, its actual nonnegative tinybar amount, and a supporting reference. Split shared costs into separately documented allocations. Set `complete` only after reviewing the corresponding ledger for that sale. A complete category requires a coverage reference and an explicit item list. A reviewed empty list or a recorded zero can establish zero expense. Omitted or partial categories retain incomplete status. Repeated identical evidence records and items contribute once. Conflicting records and reused allocation IDs across orders or categories fail the report.
+
+Only an independently attested sale has a `realized_gross_atomic` value. Its net revenue is realized gross less recorded refunds. Net profit further subtracts actual costs and may be positive, zero or negative. Missing refund coverage makes net revenue and profit null. Missing cost coverage makes profit null. The independent total for each measure is null until at least one sale qualifies and every included sale has the required coverage.
+
+For fixture, internal, test and unknown classifications, realized gross, net revenue and net profit are always null at both the order and aggregate levels. Their observed transfers, itemized expenses and coverage remain visible for diagnosis. Each group's `matched_orders` counts all qualifying database matches. Only the independent group contributes to `sales`. Counts of invalid joined rows and unused evidence records expose discrepancies for review.
+
+Run the offline CLI fixtures with:
+
+```sh
+python3 -B packages/payments/test_realized_revenue.py -v
+```

@@ -1,0 +1,15 @@
+gnome-session
+gdm3
+gnome-control-center
+gnome-terminal
+nautilus
+network-manager
+firefox-esr
+xdg-utils
+python3
+python3-gi
+gir1.2-gtk-3.0
+libgl1-mesa-dri
+xserver-xorg
+live-config-systemd
+firmware-iwlwifi

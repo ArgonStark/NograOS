@@ -9,6 +9,7 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
+import context_channel
 
 ROUTE = re.compile(r"/api/orders/([a-zA-Z0-9_-]{1,64})/(snapshot|result)")
 
@@ -23,6 +24,27 @@ def read_delivery(db, order_id):
     """, (order_id,)).fetchone()
 
 
+def read_tool_events(db, order_id, mission_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_tool_events'").fetchone():
+        return []
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return [dict(row) for row in cursor.execute("""
+        SELECT event_id, at_unix_s, document_id, tool, status, reason, byte_count
+        FROM local_tool_events WHERE order_id=? AND mission_id=?
+        ORDER BY event_id DESC LIMIT 20
+    """, (order_id, mission_id))]
+
+
+def add_tool_stop(db, snapshot):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_tool_stops'").fetchone():
+        stop = db.execute("SELECT stopped_unix_s FROM local_tool_stops WHERE order_id=? AND mission_id=?",
+                          (snapshot["order_id"], snapshot.get("mission_id"))).fetchone()
+        if stop:
+            snapshot["steps"].append({"status": "local_tools_stopped", "at_unix_s": stop[0]})
+            snapshot["steps"].sort(key=lambda step: step["at_unix_s"])
+
+
 def add_delivery(snapshot, delivery):
     if delivery:
         state, queued, started, ended, worker, _, elapsed = delivery
@@ -35,7 +57,24 @@ def add_delivery(snapshot, delivery):
     return snapshot
 
 
-def handler_for(database, web_root=None):
+def add_model_context(db, snapshot):
+    order_id = snapshot["order_id"]
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_checks'").fetchone():
+        return
+    if not db.execute("SELECT 1 FROM context_checks WHERE order_id=?", (order_id,)).fetchone():
+        return
+    check = context_channel.status(db, order_id)
+    summary = {"state": check["state"]}
+    if check["state"] in ("fits", "too_large"):
+        report = check["report"]
+        summary.update(valid_until_unix_s=check["valid_until_unix_s"],
+                       context_tokens=report["context_tokens"],
+                       reserved_output_tokens=report["reserved_output_tokens"],
+                       prompt_tokens=[doc["prompt_tokens"] for doc in report["documents"]])
+    snapshot["model_context"] = summary
+
+
+def handler_for(database, web_root=None, *, order_id=None):
     uri = database.resolve().as_uri() + "?mode=ro"
     files = {}
     if web_root is not None:
@@ -50,6 +89,10 @@ def handler_for(database, web_root=None):
                     files["/" + path.relative_to(root).as_posix()] = path
 
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            if order_id is None:
+                super().log_message(fmt, *args)
+
         def reply(self, status, data, kind="application/json"):
             self.send_response(status)
             self.send_header("Content-Type", kind)
@@ -67,27 +110,48 @@ def handler_for(database, web_root=None):
             path = urlsplit(self.path).path
             route = ROUTE.fullmatch(path)
             if route:
+                if order_id is not None and route[1] != order_id:
+                    self.reply(404, b'{"error":"not_found"}')
+                    return
                 try:
                     db = sqlite3.connect(uri, uri=True, timeout=1)
                     try:
                         db.execute("BEGIN")
                         row = db.execute("SELECT snapshot_json FROM admissions WHERE order_id = ?",
                                          (route[1],)).fetchone()
-                        delivery = read_delivery(db, route[1]) if row else None
-                    finally:
-                        db.close()
-                    if row is not None:
+                        if row is None:
+                            self.reply(404, b'{"error":"not_found"}')
+                            return
                         snapshot = json.loads(row[0])
                         if not isinstance(snapshot, dict) or snapshot.get("order_id") != route[1]:
                             raise ValueError("mismatched stored snapshot")
-                        if route[2] == "result":
-                            if not delivery or delivery[0] != "delivered":
-                                self.reply(404, b'{"error":"result_unavailable"}')
-                                return
-                            self.reply(200, delivery[5].encode("utf-8"))
-                        else:
-                            self.reply(200, json.dumps(add_delivery(snapshot, delivery)).encode("utf-8"))
-                        return
+                        if route[2] == "snapshot":
+                            add_model_context(db, snapshot)
+                            events = read_tool_events(db, route[1], snapshot.get("mission_id"))
+                            if events:
+                                snapshot["local_tool_events"] = events
+                        delivery = read_delivery(db, route[1])
+                        paid = None
+                        if delivery and route[2] == "snapshot" and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='paid_deliveries'"
+                        ).fetchone():
+                            paid = db.execute("SELECT receipt_json FROM paid_deliveries WHERE order_id=?",
+                                              (route[1],)).fetchone()
+                        if route[2] == "snapshot":
+                            add_delivery(snapshot, delivery)
+                            add_tool_stop(db, snapshot)
+                    finally:
+                        db.close()
+                    if route[2] == "result":
+                        if not delivery or delivery[0] != "delivered":
+                            self.reply(404, b'{"error":"result_unavailable"}')
+                            return
+                        self.reply(200, delivery[5].encode("utf-8"))
+                    else:
+                        if paid:
+                            snapshot["receipt"] = json.loads(paid[0])
+                        self.reply(200, json.dumps(snapshot).encode("utf-8"))
+                    return
                 except (sqlite3.Error, ValueError, TypeError):
                     self.reply(503, b'{"error":"snapshot_unavailable"}')
                     return
