@@ -73,6 +73,10 @@ def cli(argv=None):
         "directory", type=Path)
     actions.add_parser("workspace-test", help="run the fixed unittest target in an isolated temporary project").add_argument(
         "directory", type=Path)
+    suggest = actions.add_parser("workspace-suggest", help="generate a local model diff for one Python source")
+    suggest.add_argument("directory", type=Path)
+    suggest.add_argument("filename")
+    suggest.add_argument("goal")
     actions.add_parser("recall").add_argument("query")
     for name in ("get", "resume", "cancel"):
         actions.add_parser(name).add_argument("mission_id", type=int)
@@ -89,6 +93,8 @@ def cli(argv=None):
         result = call("list")
     elif args.action == "tools":
         result = call("tools.list")
+    elif args.action == "workspace-suggest":
+        result = call("workspace.suggest", path=str(args.directory.absolute()), filename=args.filename, goal=args.goal)
     elif args.action in {"workspace-inspect", "workspace-test"}:
         method = "workspace.test" if args.action == "workspace-test" else "workspace.inspect"
         result = call(method, path=str(args.directory.absolute()))

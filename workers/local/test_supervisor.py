@@ -46,7 +46,7 @@ class SupervisorTests(unittest.TestCase):
     def test_tool_discovery_does_not_read_mission_history(self):
         with patch.object(supervisor.terminal, "open_history", side_effect=AssertionError):
             tools = {item["id"]: item for item in self.send("tools.list")}
-        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect", "workspace.test"})
+        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect", "workspace.test", "workspace.suggest"})
         self.assertEqual(tools["summary"]["input"], "attached-document")
         self.assertEqual(tools["workspace.inspect"]["effect"], "read")
 

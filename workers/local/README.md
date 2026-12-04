@@ -184,3 +184,15 @@ python3 workers/local/workspace_change.py apply "$project" project.py --base-sha
 ```
 
 Run `nogra-shell workspace-test` with the newly returned `workspace` path. Apply snapshots the runner's eligible Python sources again and checks the directory, filenames, original contents and replacement against the approved digest. It replaces the target atomically in that private copy. The source project and its Git metadata stay untouched. Each successful apply yields a fresh disposable workspace for the owner. Each source version under review is limited to 64 KiB and 2,048 lines.
+
+### Ask the local model for a workspace edit
+
+The owner can request a proposed change to one explicitly selected file over the private mission socket. Configure the handler's `NOGRA_AGENT_GGUF` with the absolute path passed to the loopback llama.cpp server and, if needed, set `NOGRA_AGENT_MODEL_PORT` (default 8080). The handler verifies the Qwen weights and benchmarked profile with the context selector, requires an available exclusive slot, and measures the formatted input with 256 tokens reserved for the response.
+
+```sh
+nogra-shell workspace-suggest "$project" project.py 'Correct the off-by-one error in total.' > suggestion.json
+```
+
+Save the JSON outside the temporary project. Only the selected filename, its source and the owner's goal enter the local model prompt. The helper also hashes the project's eligible source files locally to detect changes during generation. The result includes the complete proposed replacement, unified diff, base SHA and proposal SHA. Read the diff, including any newline changes. Use the existing approval command above only after reviewing the proposal. To preserve the returned replacement byte-for-byte, `jq -j '.replacement' suggestion.json` writes it to standard output without appending a newline. On an installed system the approval helper is at `/usr/local/lib/nogra/workspace_change.py`.
+
+An unavailable model, conflicting workspace snapshot, over-budget prompt, unfinished response, invalid Python or unchanged replacement ends the request. Suggestion generation has no apply or test step. The owner chooses whether to approve and test a new copy.

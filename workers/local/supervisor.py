@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 import agent_terminal as terminal
+import workspace_suggest
 import workspace_unittest
 from extract import model_slot
 from workspace_info import inspect_workspace
@@ -213,7 +214,8 @@ def dispatch(request):
     method = request.get("method")
     fields = {"create": {"goal","document","lifetime"}, "list": set(), "recall":{"query"},
               "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
-              "tools.list": set(), "workspace.inspect": {"path"}, "workspace.test": {"path"}}
+              "tools.list": set(), "workspace.inspect": {"path"}, "workspace.test": {"path"},
+              "workspace.suggest": {"path", "filename", "goal"}}
     if not isinstance(method,str) or method not in fields or set(request) - fields[method] - {"method","version"}:
         raise ValueError("Unknown method or argument.")
     if method == "tools.list":
@@ -227,10 +229,15 @@ def dispatch(request):
              "input": "absolute-workspace-path"},
             {"id": "workspace.test", "role": "owner", "scope": "owner", "effect": "execute",
              "description": "Run test_project.py in a temporary Python project using the local sandbox.",
-             "input": "absolute-temporary-project-path"}
+             "input": "absolute-temporary-project-path"},
+            {"id": "workspace.suggest", "role": "owner", "scope": "owner", "effect": "propose",
+             "description": "Ask the pinned local model for a diff to one selected Python source.",
+             "input": "temporary-project-path, python-basename, goal"}
         ]
     if method == "workspace.inspect":
         return inspect_workspace(request.get("path"))
+    if method == "workspace.suggest":
+        return workspace_suggest.suggest(request.get("path"), request.get("filename"), request.get("goal"))
     if method == "workspace.test":
         path = request.get("path")
         if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
