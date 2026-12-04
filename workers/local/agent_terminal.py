@@ -233,10 +233,18 @@ def recall(query):
 def command(action, text, model, port):
     if action == "recall":
         recall(text)
+    elif action == "run":
+        if port is None:
+            try:
+                port = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
+            except ValueError:
+                raise ValueError("NOGRA_AGENT_MODEL_PORT must be between 1 and 65535.") from None
+            if not 1 <= port <= 65535:
+                raise ValueError("NOGRA_AGENT_MODEL_PORT must be between 1 and 65535.")
+        with closing(open_history()) as db:
+            return run(db, text, model, port)
     else:
         with closing(open_history()) as db:
-            if action == "run":
-                return run(db, text, model, port)
             history(db)
     return 0
 
@@ -245,7 +253,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default=os.environ.get("NOGRA_AGENT_MODEL", "nogra-local"),
                         help="local llama.cpp alias (default: NOGRA_AGENT_MODEL or nogra-local)")
-    parser.add_argument("--model-port", type=int, default=os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"),
+    parser.add_argument("--model-port", type=int,
                         help="loopback llama.cpp port (default: NOGRA_AGENT_MODEL_PORT or 8080)")
     actions = parser.add_subparsers(dest="action")
     actions.add_parser("run").add_argument("request")
@@ -253,7 +261,7 @@ def main():
     actions.add_parser("recall", help="find up to 20 matching saved missions, newest first").add_argument(
         "query", nargs="+", help="literal text to find")
     args = parser.parse_args()
-    if not 1 <= args.model_port <= 65535:
+    if args.model_port is not None and not 1 <= args.model_port <= 65535:
         parser.error("model port must be between 1 and 65535")
     os.umask(0o077)
     if args.action:

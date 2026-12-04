@@ -169,6 +169,14 @@ class RecallTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(ROOT / "workers/local/agent_terminal.py"), *args],
                               input=stdin, text=True, capture_output=True, check=check, timeout=7)
 
+    def test_recall_works_when_the_session_planner_port_is_invalid(self):
+        with patch.dict(os.environ, {"NOGRA_AGENT_MODEL_PORT": "unconfigured"}):
+            self.assertIn("No missions recorded.", self.cli("recall", "disk").stdout)
+            failure = self.cli("run", "How much disk space is available?", check=False)
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("NOGRA_AGENT_MODEL_PORT must be between", failure.stderr)
+        self.assertFalse(self.state.exists())
+
     def test_missing_empty_and_invalid_queries_leave_no_history(self):
         self.assertIn("No missions recorded.", self.cli("recall", "دیسک").stdout)
         session = self.cli(stdin="/recall\n/recall دیسک\n/quit\n")

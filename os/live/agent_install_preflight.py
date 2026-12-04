@@ -88,6 +88,10 @@ def check_agent(root, *, check_local_model=False):
         assert 'Mission 2 · completed' in output and 'Root disk (/)' in output
         dbfile = state / 'nograos/agent-terminal/missions.sqlite3'
         assert dbfile.stat().st_mode & 0o077 == 0 and dbfile.parent.stat().st_mode & 0o077 == 0
+        before = (dbfile.read_bytes(), dbfile.stat().st_mtime_ns)
+        recalled = launch('unconfigured', '/recall completed')
+        assert 'Mission 2 · completed' in recalled and 'Mission 1 · failed' not in recalled
+        assert 'Root disk (/)' in recalled and (dbfile.read_bytes(), dbfile.stat().st_mtime_ns) == before
         with closing(sqlite3.connect(dbfile.as_uri() + '?mode=ro', uri=True)) as db:
             rows = db.execute('SELECT mission_id,tool,reading FROM subtasks').fetchall()
             assert len(rows) == 1 and rows[0][:2] == (2, 'disk') and json.loads(rows[0][2])['total_bytes'] > 0
