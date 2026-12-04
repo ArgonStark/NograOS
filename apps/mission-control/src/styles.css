@@ -1,61 +1,10 @@
+@import "./brand.css";
+
 @font-face {
   font-family: "Vazirmatn";
   src: url("/fonts/Vazirmatn-VF.woff2") format("woff2");
   font-weight: 100 900;
   font-display: swap;
-}
-
-:root {
-  --font: "Vazirmatn", system-ui, sans-serif;
-  --mono: ui-monospace, "Cascadia Mono", Menlo, monospace;
-  /* NograOS palette, light values. Blue is interaction, indigo is AI capability. */
-  --paper: #f1f5f9;
-  --card: #ffffff;
-  --line: #cbd5e1;
-  --field: #64748b;
-  --ink: #080c20;
-  --muted: #475569;
-  --accent: #1d4ed8;
-  --accent-hover: #1e40af;
-  --on-accent: #ffffff;
-  --ai: #4f46e5;
-  --ai-fill: #6366f1;
-  --wait: #92400e;
-  --wait-bg: #fef3c7;
-  --wait-line: #f2cf74;
-  --bad: #b91c1c;
-  --bad-bg: #fee2e2;
-  --bad-line: #f0b4b4;
-  --good: #15803d;
-  --good-bg: #dcfce7;
-  --neutral-bg: #e2e8f0;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #080c20;
-    --card: #151b35;
-    --line: #303b60;
-    --field: #64748b;
-    --ink: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: #3b82f6;
-    --accent-hover: #60a5fa;
-    --on-accent: #080c20;
-    --ai: #818cf8;
-    --ai-fill: #6366f1;
-    --wait: #f59e0b;
-    --wait-bg: #2c2615;
-    --wait-line: #5a4a1c;
-    --bad: #f87171;
-    --bad-bg: #331a26;
-    --bad-line: #6b2f3b;
-    --good: #22c55e;
-    --good-bg: #12302f;
-    --neutral-bg: #222a47;
-    color-scheme: dark;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -105,7 +54,7 @@ h1 { font-size: 32px; line-height: 1.2; }
 .badge-delivered { background: var(--good-bg); color: var(--good); }
 .badge-unknown { background: var(--neutral-bg); color: var(--ink); }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; display: grid; gap: 8px; align-content: start; min-width: 0; }
 .card h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .big { font-size: 24px; font-weight: 700; }
@@ -177,3 +126,16 @@ h1 { font-size: 32px; line-height: 1.2; }
 .card-ai { border-top: 3px solid var(--ai-fill); }
 .card-ai h3 { color: var(--ai); }
 .top-actions .market-link { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 4px; }
+
+.brand-home { display: inline-flex; flex: none; border-radius: 8px; }
+.brand > div { min-width: 0; overflow-wrap: anywhere; }
+.top .market-links a { display: inline-flex; align-items: center; min-height: 44px; }
+@media (max-width: 520px) {
+  .shell { padding: 18px 14px 36px; }
+  .card { padding: 16px; }
+  .brand { gap: 12px; }
+  .brand-mark { width: 44px; height: 44px; }
+  .top .market-links { gap: 0 16px; }
+  .steps li { grid-template-columns: 28px minmax(0, 1fr); gap: 4px 8px; }
+  .steps li time { grid-column: 2; }
+}

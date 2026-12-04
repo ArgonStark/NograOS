@@ -50,4 +50,43 @@ grep -qx 'system-db:local' "$root/etc/dconf/profile/user" || fail "uninstall rem
 ok "uninstall removes only our files"
 
 "$here/install-branding.sh" 2>/dev/null && fail "ran without --root" || ok "refuses to run without --root"
+
+# A stale manifest must never change which directories this installer owns.
+"$here/install-branding.sh" --root "$root" --no-update >/dev/null
+printf '/usr/share/backgrounds/their-own.png\n' >> "$root/usr/share/nogra-branding/manifest.txt"
+"$here/install-branding.sh" --root "$root" --uninstall >/dev/null
+[ "$(cat "$root/usr/share/backgrounds/their-own.png")" = keep ] || fail "stale manifest removed other artwork"
+ok "removal is limited to known branding files"
+
+# Preserve an existing administrator-owned profile line even after a reinstall.
+printf 'system-db:nogra\n' >> "$root/etc/dconf/profile/user"
+cp "$root/etc/dconf/profile/user" "$tmp/profile.before"
+"$here/install-branding.sh" --root "$root" --no-update >/dev/null
+"$here/install-branding.sh" --root "$root" --no-update >/dev/null
+"$here/install-branding.sh" --root "$root" --uninstall >/dev/null
+cmp "$tmp/profile.before" "$root/etc/dconf/profile/user" || fail "existing profile entry changed"
+ok "existing profile entry survives uninstall"
+
+# Only temporary directories and marker files are used for confinement checks.
+src="$tmp/linked-stage"; elsewhere="$tmp/other"; mkdir -p "$src/usr/share"
+printf 'keep' > "$elsewhere/marker"
+ln -s "$elsewhere" "$src/usr/share/backgrounds"
+if "$here/install-branding.sh" --root "$src" --no-update >/dev/null 2>&1; then fail "accepted linked directory"; fi
+[ ! -e "$src/usr/share/icons" ] && [ ! -e "$elsewhere/nogra" ] || fail "partial install"
+ok "linked directories refused before writes"
+
+src="$tmp/linked-file"; "$here/install-branding.sh" --root "$root" --no-update >/dev/null
+mv "$root" "$src"
+rm "$src/etc/dconf/db/nogra.d/00-nogra-branding"
+ln -s "$elsewhere/marker" "$src/etc/dconf/db/nogra.d/00-nogra-branding"
+for op in --no-update --uninstall; do
+  if "$here/install-branding.sh" --root "$src" "$op" >/dev/null 2>&1; then fail "accepted linked file"; fi
+done
+[ "$(cat "$elsewhere/marker")" = keep ] && [ -f "$src/usr/share/pixmaps/nogra-os-logo.svg" ] || fail "partial update"
+ok "linked files refused before install and removal"
+if "$here/install-branding.sh" --root "$src/usr/share/backgrounds/nogra/../../../.." --dry-run >/dev/null 2>&1; then fail "accepted ambiguous root"; fi
+fresh="$tmp/restrictive"; mkdir "$fresh"
+( umask 077; "$here/install-branding.sh" --root "$fresh" --no-update >/dev/null )
+[ "$(stat -c %a "$fresh/usr/share/pixmaps")" = 755 ] && [ "$(stat -c %a "$fresh/usr/share/pixmaps/nogra-os-logo.svg")" = 644 ] || fail "assets not readable by desktop user"
+ok "new desktop assets are readable under a restrictive build umask"
 echo "install tests passed"

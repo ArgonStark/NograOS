@@ -41,7 +41,7 @@ export default function Wallet({ config = deployment }: { config?: WalletConfig 
   return <div className="shell">
     <header className="top">
       <Brand eyebrow="Hedera mainnet" title="Wallet" />
-      <nav className="market-links" aria-label="Wallet navigation"><a href="?view=market">Market</a><a href="?">Mission Control</a></nav>
+      <nav className="market-links" aria-label="Wallet navigation"><a href="?view=market">Market</a><a href="?view=mission">Mission Control</a></nav>
     </header>
     <main>{config.kind === "configured" ? <AccountBalance key={config.account} account={config.account} /> :
       <section className="card market-card">

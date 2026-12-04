@@ -16,10 +16,8 @@ def stage(src, dist, target):
         public[Path("fonts") / font.name] = font
     # Brand files: the page logo and the favicon. They ship from the app's public/ folder.
     app_public = src / "apps/mission-control/public"
-    for name in ("favicon.svg", "favicon-32.png"):
+    for name in ("brand/nogra-mark.svg", "favicon.svg", "favicon-32.png"):
         public[Path(name)] = app_public / name
-    for logo in (app_public / "brand").glob("*.svg"):
-        public[Path("brand") / logo.name] = logo
     directories = {Path("assets"), *(parent for path in public for parent in path.parents)}
 
     files = []
