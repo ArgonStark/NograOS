@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -71,6 +72,20 @@ def description(reply):
     return header + '\n' + detail
 
 
+def generate(prompt, limit):
+    if not prompt.strip() or len(prompt.encode('utf-8')) > 8192:
+        return 'Enter a prompt of up to 8192 UTF-8 bytes.'
+    request = {'model': 'nogra-local', 'prompt': prompt, 'max_output_tokens': limit}
+    proc = subprocess.run([sys.executable, '-B', LIB/'text_inference.py'], input=json.dumps(request).encode(),
+                          capture_output=True, timeout=65)
+    if proc.returncode:
+        return 'Could not run this prompt. Check the local model profile, available slot and context length.'
+    result = json.loads(proc.stdout)
+    usage = result['usage']
+    return (f"{result['model_id']} · {result['elapsed_ms']} ms · {usage['prompt_tokens']} input / "
+            f"{usage['completion_tokens']} output tokens · {result['finish_reason']}\n\n{result['text']}")
+
+
 def create_window():
     import gi
     gi.require_version('Gtk', '3.0')
@@ -123,6 +138,21 @@ def create_window():
     form.pack_start(submit, False, False, 0)
     resume = Gtk.Button(label='Retry last saved request')
     form.pack_start(resume, False, False, 0)
+    inference = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    winbox.pack_start(inference, False, False, 0)
+    label(inference, 'Local prompt · Qwen3.5-2B')
+    label(inference, 'Your prompt runs on this device using its idle model slot.')
+    prompt = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+    prompt_scroll = Gtk.ScrolledWindow()
+    prompt_scroll.set_min_content_height(90)
+    prompt_scroll.add(prompt)
+    inference.pack_start(prompt_scroll, False, False, 0)
+    label(inference, 'Maximum output tokens')
+    tokens = Gtk.SpinButton.new_with_range(1, 256, 1)
+    tokens.set_value(64)
+    inference.pack_start(tokens, False, False, 0)
+    execute = Gtk.Button(label='Run on this device')
+    inference.pack_start(execute, False, False, 0)
     status = label(winbox, '')
     status.set_selectable(True)
     busy = False
@@ -137,6 +167,7 @@ def create_window():
                      and terms.get('url') == ORIGIN + '/api/quotes')
         details.set_text(service['description'] + ('\nLocal requirements: ' + ', '.join(service['local_requirements'])))
         form.set_visible(can_quote)
+        inference.set_visible(service['id'] == 'text-inference')
         status.set_text('' if can_quote else 'This service has no public quote or checkout.')
 
     def run(_button, retry=False):
@@ -152,26 +183,42 @@ def create_window():
         except (ValueError, OSError) as exc:
             status.set_text(str(exc))
             return
-        busy = True
         job = last
+        background('Requesting a price and checking worker capacity…', lambda: description(inquire(job)),
+                   'Could not verify the gateway response. You can retry the saved request.')
+
+    def run_prompt(_):
+        buf = prompt.get_buffer()
+        text = buf.get_text(*buf.get_bounds(), False)
+        limit = tokens.get_value_as_int()
+        background('Generating text on this device…', lambda: generate(text, limit),
+                   'Local inference did not complete. Check the local model and retry.')
+
+    def background(pending, action, error):
+        nonlocal busy
+        if busy:
+            return
+        busy = True
         form.set_sensitive(False)
+        inference.set_sensitive(False)
         selector.set_sensitive(False)
-        status.set_text('Requesting a price and checking worker capacity…')
+        status.set_text(pending)
 
         def complete(message):
             nonlocal busy
             busy = False
             status.set_text(message)
             form.set_sensitive(True)
+            inference.set_sensitive(True)
             selector.set_sensitive(True)
-            resume.set_sensitive(True)
+            resume.set_sensitive(last is not None)
             return False
 
         def work():
             try:
-                message = description(inquire(job))
+                message = action()
             except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-                message = 'Could not verify the gateway response. You can retry the saved request.'
+                message = error
             GLib.idle_add(complete, message)
         threading.Thread(target=work, daemon=True).start()
 
@@ -185,6 +232,7 @@ def create_window():
         except GLib.Error:
             status.set_text('Could not open the local Agent Terminal.')
 
+    execute.connect('clicked', run_prompt)
     submit.connect('clicked', run)
     resume.connect('clicked', run, True)
     local.connect('clicked', open_agent)

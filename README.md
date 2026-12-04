@@ -17,13 +17,14 @@ The sample produces a quote of 6,600 tinybar for a five-second estimate and stor
 
 ## Discover and run local services
 
-The Mission Control homepage advertises [the service catalog](contracts/services.json) through a `rel="service-desc"` link. It includes local requirements, input and output definitions, limits and sample paths. Both services run locally. Public invocation and purchase are disabled.
+The Mission Control homepage advertises [the service catalog](contracts/services.json) through a `rel="service-desc"` link. It includes local requirements, input and output definitions, limits and sample paths. The three service implementations run locally. Public invocation and purchase are disabled.
 
 From the repository root with Python 3.9 or later:
 
 ```sh
 python3 -m workers.local.services discover
 python3 -m workers.local.services invoke csv-to-records contracts/examples/observations.csv
+python3 -m workers.local.services invoke text-inference < contracts/examples/text-inference.json
 ```
 
 The converter also accepts `-` for standard input. It preserves empty fields, leading zeroes, decimals and integers as strings. Invalid input exits with an error before writing any records. To extract evidence from an admitted order, use the same registry with an existing local llama.cpp model and a current quote:

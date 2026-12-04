@@ -47,7 +47,7 @@ async function post(body, requestHeaders = headers) {
   return fetch(origin + '/a2a/v1', { method: 'POST', headers: requestHeaders, body: JSON.stringify(body) });
 }
 
-test('an independent SDK client discovers the skill and receives both canonical service entries', async () => {
+test('an independent SDK client discovers the skill and receives the canonical service entries', async () => {
   const client = await new ClientFactory().createFromUrl(origin);
   const card = await client.getAgentCard();
   assert.deepEqual(card.skills.map(skill => skill.id), ['list-available-services']);
@@ -61,7 +61,7 @@ test('an independent SDK client discovers the skill and receives both canonical 
   assert.equal(message.taskId, undefined);
   assert.deepEqual(message.parts, [{ data: catalog, mediaType: 'application/json' }]);
   const ids = message.parts[0].data.services.map(service => service.id);
-  assert.ok(ids.includes('evidence-extraction') && ids.includes('csv-to-records'));
+  assert.deepEqual(ids, ['evidence-extraction', 'csv-to-records', 'text-inference']);
   const buy = SendMessageRequest.fromJSON({ message: { ...query, messageId: 'buy-1', parts: [{ text: 'buy csv-to-records' }] } });
   await assert.rejects(client.sendMessage(buy), { envelopeCode: -32004 });
 });
