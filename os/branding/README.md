@@ -62,21 +62,24 @@ prints what it would do.
 
 ## Mission Control
 
-`apps/mission-control` uses the mark beside its titles, the same mark as favicon, and the
-palette above in light and dark (see its README). Its logo and favicon ship from
-`apps/mission-control/public/`; `os/live/stage-web-dist.py` accepts `brand/*.svg`,
-`favicon.svg` and `favicon-32.png` only when they are byte-identical to that folder, like the
-fonts, and `os/live/test-stage-web-dist.py` covers it.
+`apps/mission-control` carries the same mark and palette: the product home, the interactive
+desktop demo and the operational views (Mission Control, Market, Wallet, Agent identity). It
+starts dark; the user's explicit choice (the Theme button or `?theme=light`) wins. Its logo and
+favicon ship from `apps/mission-control/public/`; `os/live/stage-web-dist.py` accepts
+`brand/*.svg`, `favicon.svg` and `favicon-32.png` only when they are byte-identical to that
+folder, like the fonts, and `os/live/test-stage-web-dist.py` covers it.
 
 ## Preview
 
-`preview/desktop-{1366x768,1920x1080}-{light,dark}.png` show a Mission Control window over the
-wallpaper. They are a layout composition for review, not a capture of a running GNOME session.
-To rebuild them:
+`apps/mission-control/docs/brand/` holds captures of the current browser build at 1366x768 and
+1920x1080: the product home, the interactive desktop demo with its Applications launcher,
+Mission Control, Market and Wallet in the dark theme, and Mission Control and Market in the
+light one. They are captures of the web build, **not** of a booted GNOME session, and no
+wallpaper or icon is composed into them. A direct capture of the GNOME desktop with the
+wallpaper, icons and launcher comes from a real device. To rebuild the web captures:
 
 ```sh
 cd apps/mission-control && npm run build && node scripts/capture-ui.mjs docs/brand
-node ../../os/branding/tools/desktop-preview.mjs docs/brand ../../os/branding/preview
 ```
 
 ## Checks
