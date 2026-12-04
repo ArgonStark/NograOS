@@ -343,7 +343,12 @@ fn run() -> Result<i32> {
         }
         args => (0, args),
     };
-    let bound = args.first().is_some_and(|arg| arg == "--stdin-with-result");
+    let text_inference = args.first().is_some_and(|arg| {
+        arg == "--stdin-text-inference" || arg == "--stdin-text-inference-with-result"
+    });
+    let bound = args.first().is_some_and(|arg| {
+        arg == "--stdin-with-result" || arg == "--stdin-text-inference-with-result"
+    });
     let reader_digest = if bound && args.len() == 3 {
         let digest = args[2].to_str().ok_or("invalid result reader digest")?;
         if digest.len() != 64
@@ -357,9 +362,8 @@ fn run() -> Result<i32> {
     } else if !bound && args.len() == 2 {
         None
     } else {
-        return Err("usage: nogra-intake [--min-order-tinybar T] (DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256 | --stdin-text-inference DATABASE.sqlite3) or nogra-intake (--validate-stdin | --validate-text-inference-stdin)".into());
+        return Err("usage: nogra-intake [--min-order-tinybar T] (DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256 | --stdin-text-inference DATABASE.sqlite3 | --stdin-text-inference-with-result DATABASE.sqlite3 SHA256) or nogra-intake (--validate-stdin | --validate-text-inference-stdin)".into());
     };
-    let text_inference = args[0] == "--stdin-text-inference";
     let stdin = bound || text_inference || args[0] == "--stdin";
     let (database, parsed) = if stdin {
         (

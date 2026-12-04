@@ -19,6 +19,7 @@ import threading
 import time
 
 import context_channel
+import inference_queue
 from delivery import DEFAULT_INTAKE_BIN, SCHEMA, WorkerBusy, enqueue, infer, validate_recipient, verify_row, worker_slot
 
 MAX_BODY = 128 * 1024
@@ -38,7 +39,7 @@ def connect(path):
     return db
 
 
-def handoff_reservation(db, recipient, intake_bin, now):
+def handoff_reservation(db, recipient, intake_bin, now, *, inference=False):
     """Within the claim transaction, return the order to skip if its handoff fails."""
     slot = db.execute("""
         SELECT reserved_order, reserved_until_s FROM worker_capacity
@@ -55,22 +56,26 @@ def handoff_reservation(db, recipient, intake_bin, now):
     if tables != 3:
         return order_id
     bound = db.execute("""
-        SELECT 1 FROM checkout_bindings b JOIN payment_attempts p USING(order_id)
+        SELECT json_extract(a.snapshot_json,'$.service_id') FROM checkout_bindings b JOIN payment_attempts p USING(order_id)
         JOIN admissions a USING(order_id)
         WHERE b.order_id=? AND p.status='settled' AND
               CASE WHEN json_valid(a.snapshot_json)
                    THEN json_extract(a.snapshot_json,'$.quote.deadline_unix_s') END=?
     """, (order_id, expires)).fetchone()
-    if not bound:
+    if not bound or (bound[0] == inference_queue.SERVICE) != inference:
         return order_id
     try:
-        enqueue(db, order_id, recipient, intake_bin=intake_bin)
+        if inference:
+            inference_queue.enqueue_reserved(db, order_id, expires, recipient)
+        else:
+            enqueue(db, order_id, recipient, intake_bin=intake_bin)
     except (ValueError, KeyError, TypeError, IndexError, RecursionError, sqlite3.IntegrityError):
         return order_id
     return None
 
 
-def claim(path, db, owner, renewable=False, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN):
+def claim(path, db, owner, renewable=False, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN,
+          inference_profile=None):
     # The file lock prevents a local dispatcher and a remote claim selecting work together.
     with worker_slot(path), db:
         db.execute("BEGIN IMMEDIATE")
@@ -80,7 +85,7 @@ def claim(path, db, owner, renewable=False, *, settled_recipient=None, intake_bi
             return None
         blocked_order = None
         if settled_recipient:
-            blocked_order = handoff_reservation(db, settled_recipient, intake_bin, now)
+            blocked_order = handoff_reservation(db, settled_recipient, intake_bin, now, inference=inference_profile is not None)
             now = int(time.time())  # Validation can cross a delivery deadline.
         jobs = db.execute("""
             SELECT d.order_id, a.request_json, a.snapshot_json FROM deliveries d JOIN admissions a USING(order_id)
@@ -91,15 +96,27 @@ def claim(path, db, owner, renewable=False, *, settled_recipient=None, intake_bi
             if order_id == blocked_order:
                 continue
             order, snapshot = json.loads(raw), json.loads(snapshot_json)
-            if (order["version"] != 1 or order["order_id"] != order_id or snapshot["order_id"] != order_id
+            if (order.get("version") != (2 if inference_profile else 1)
+                    or order["order_id"] != order_id or snapshot["order_id"] != order_id
                     or snapshot["status"] != "quoted" or snapshot["guard"]["decision"] != "approved"):
                 continue
             deadline = snapshot["quote"]["deadline_unix_s"]
             if deadline <= now:
                 db.execute("UPDATE deliveries SET state='expired',ended_s=? WHERE order_id=?", (now, order_id))
                 continue
-            pos = db.execute("SELECT COUNT(*) FROM delivery_rows WHERE order_id=?", (order_id,)).fetchone()[0]
-            document = order["documents"][pos]
+            if inference_profile:
+                try:
+                    _, _, profile, prompt_tokens = inference_queue.reservation(db, order_id)
+                except ValueError:
+                    continue
+                if profile != inference_profile:
+                    continue
+                pos = 0
+                task = {"version": 2, "service_id": inference_queue.SERVICE, "request": inference_queue.execution_request(order),
+                        "profile_sha256": profile, "prompt_tokens": prompt_tokens}
+            else:
+                pos = db.execute("SELECT COUNT(*) FROM delivery_rows WHERE order_id=?", (order_id,)).fetchone()[0]
+                task = {"version": 1, "position": pos, "question": order["question"], "document": order["documents"][pos]}
             attempt_deadline = min(deadline, now + LEASE_SECONDS)
             expires = min(attempt_deadline, now + LIVENESS_SECONDS) if renewable else attempt_deadline
             lease = secrets.token_urlsafe(32)
@@ -110,15 +127,14 @@ def claim(path, db, owner, renewable=False, *, settled_recipient=None, intake_bi
                 db.execute("INSERT INTO renewable_worker_leases VALUES(?,?)", (token, attempt_deadline))
             db.execute("""UPDATE deliveries SET state='running', started_s=COALESCE(started_s,?),
                        last_attempt_ns=?,worker='private-worker' WHERE order_id=?""", (now, time.time_ns(), order_id))
-            task = {"version": 1, "lease": lease, "order_id": order_id, "position": pos,
-                    "expires_unix_s": expires, "question": order["question"], "document": document}
+            task.update(lease=lease, order_id=order_id, expires_unix_s=expires)
             if renewable:
                 task["attempt_deadline_unix_s"] = attempt_deadline
             return task
         return None
 
 
-def renew(db, owner, body):
+def renew(db, owner, body, *, inference=False):
     if set(body) != {"lease"} or not isinstance(body["lease"], str) or len(body["lease"]) != 43:
         raise ValueError("invalid renewal")
     token = digest(body["lease"])
@@ -131,14 +147,15 @@ def renew(db, owner, body):
             WHERE l.token_hash=? AND l.owner_hash=? AND l.completed=0 AND d.state='running'
         """, (token, owner)).fetchone()
         now = int(time.time())
-        if row is None or now >= row[0] or now >= row[1] or digest(row[3]) != row[2]:
+        if (row is None or now >= row[0] or now >= row[1] or digest(row[3]) != row[2]
+                or inference_queue.is_inference(json.loads(row[3])) != inference):
             return None
         expires = min(row[1], max(row[0], now + LIVENESS_SECONDS))
         db.execute("UPDATE worker_leases SET expires_s=? WHERE token_hash=?", (expires, token))
         return {"expires_unix_s": expires}
 
 
-def complete(db, owner, body):
+def complete(db, owner, body, *, inference=False):
     if (set(body) != {"lease", "output", "inference_ms"} or not isinstance(body["lease"], str)
             or len(body["lease"]) != 43 or type(body["inference_ms"]) is not int
             or not 0 <= body["inference_ms"] <= LEASE_SECONDS * 1000):
@@ -157,14 +174,21 @@ def complete(db, owner, body):
         if digest(raw) != job_digest or (not completed and (time.time() >= expires or state != "running")):
             return False
         order = json.loads(raw)
-        row = verify_row(order["documents"][pos], body["output"])
+        if inference != inference_queue.is_inference(order):
+            return False
+        row = inference_queue.result_for(db, order_id, body["output"]) if inference else verify_row(order["documents"][pos], body["output"])
         if completed:
             saved = db.execute("SELECT row_json FROM delivery_rows WHERE order_id=? AND position=?",
                                (order_id, pos)).fetchone()
             return bool(saved and json.loads(saved[0]) == row)
+        if inference and time.time() >= expires:
+            return False
         db.execute("INSERT INTO delivery_rows VALUES(?,?,?,?)", (order_id, pos, json.dumps(row), body["inference_ms"]))
         db.execute("UPDATE worker_leases SET completed=1 WHERE token_hash=?", (token,))
-        if pos + 1 == len(order["documents"]):
+        if inference:
+            db.execute("UPDATE deliveries SET state='delivered',ended_s=unixepoch(),result_json=? WHERE order_id=?",
+                       (json.dumps(row), order_id))
+        elif pos + 1 == len(order["documents"]):
             rows = db.execute("SELECT row_json FROM delivery_rows WHERE order_id=? ORDER BY position", (order_id,))
             result = {"order_id": order_id, "rows": [json.loads(r[0]) for r in rows]}
             db.execute("UPDATE deliveries SET state='delivered',ended_s=?,result_json=? WHERE order_id=?",
@@ -207,7 +231,9 @@ def publish_capacity(db, owner, profile, expected_profile, max_window):
 
 
 def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_INTAKE_BIN,
-                capacity_window=None, capacity_profile=None):
+                capacity_window=None, capacity_profile=None, text_inference=False):
+    if text_inference and (capacity_window is None or settled_recipient is None):
+        raise ValueError("text inference requires authenticated capacity and a configured recipient")
     if capacity_window is not None or capacity_profile is not None:
         if (type(capacity_window) is not int or not 1 <= capacity_window <= 300 or
                 not isinstance(capacity_profile, str) or not re.fullmatch(r"[a-f0-9]{64}", capacity_profile)):
@@ -215,12 +241,17 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
         with closing(connect(path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(OFFER_SCHEMA)
+            if text_inference:
+                db.execute(inference_queue.SCHEMA)
             db.execute("DELETE FROM worker_offer_heartbeat")
     if settled_recipient is not None:
         validate_recipient(settled_recipient)
         if not intake_bin.is_file() or not os.access(intake_bin, os.X_OK):
             raise ValueError("settled-order handoff requires an executable intake validator")
     owner = digest(credential)
+    inference_routes = ("/worker/inference/candidate", "/worker/inference/reserve",
+                        "/worker/inference/claim", "/worker/inference/renew",
+                        "/worker/inference/complete") if text_inference else ()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -266,7 +297,7 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
             if self.path == "/worker/capacity" and capacity_window is None:
                 return self.reply(404)
             if self.path not in ("/worker/capacity", "/worker/claim", "/worker/renew", "/worker/complete",
-                                 "/worker/context/claim", "/worker/context/complete", "/worker/context/release"):
+                                 "/worker/context/claim", "/worker/context/complete", "/worker/context/release") + inference_routes:
                 return self.reply(404)
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
@@ -287,6 +318,21 @@ def handler_for(path, credential, *, settled_recipient=None, intake_bin=DEFAULT_
                 if not isinstance(body, dict):
                     raise ValueError("invalid body")
                 with closing(connect(path)) as db:
+                    if self.path == "/worker/inference/candidate":
+                        return self.reply(200, inference_queue.candidate(db, body))
+                    if self.path == "/worker/inference/reserve":
+                        return self.reply(200 if inference_queue.reserve(db, owner, capacity_profile, body) else 409)
+                    if self.path == "/worker/inference/claim":
+                        if body:
+                            raise ValueError("invalid inference claim")
+                        result = claim(path, db, owner, renewable=True, settled_recipient=settled_recipient,
+                                       intake_bin=intake_bin, inference_profile=capacity_profile)
+                        return self.reply(200, result) if result else self.reply(204)
+                    if self.path == "/worker/inference/complete":
+                        return self.reply(200 if complete(db, owner, body, inference=True) else 409)
+                    if self.path == "/worker/inference/renew":
+                        renewed = renew(db, owner, body, inference=True)
+                        return self.reply(200, renewed) if renewed else self.reply(409)
                     if self.path == "/worker/capacity":
                         if set(body) != {"profile_sha256"} or (body["profile_sha256"] is not None and
                                 (not isinstance(body["profile_sha256"], str) or
@@ -390,12 +436,17 @@ def work_in_slot(port, credential, model, model_port, require_ready_slot, stoppi
     if stopping is not None and stopping():
         return "stopped"
     job = post(port, "claim", credential, {"renewable": True})
+    return execute_claim(port, credential, job, lambda task, remaining: infer(
+        task["question"], task["document"], model, model_port, remaining), inference=False)
+
+
+def execute_claim(port, credential, job, execute, *, inference):
     if job is None:
         return "idle"
     deadline = job["attempt_deadline_unix_s"]
     expires = job["expires_unix_s"]
     now = time.time()
-    if job["version"] != 1 or not now < expires <= deadline:
+    if job["version"] != (2 if inference else 1) or not now < expires <= deadline:
         raise ValueError("job expired or unsupported")
     stop = threading.Event()
     lost = threading.Event()
@@ -405,7 +456,7 @@ def work_in_slot(port, credential, model, model_port, require_ready_slot, stoppi
         nonlocal expires, credential_rejected
         while expires < deadline and not stop.wait(HEARTBEAT_SECONDS):
             try:
-                reply = post(port, "renew", credential, {"lease": job["lease"]})
+                reply = post(port, "inference/renew" if inference else "renew", credential, {"lease": job["lease"]})
                 until = reply.get("expires_unix_s") if isinstance(reply, dict) else None
                 if type(until) is not int or until < expires or not time.time() < until <= deadline:
                     raise ValueError("invalid renewal")
@@ -421,7 +472,7 @@ def work_in_slot(port, credential, model, model_port, require_ready_slot, stoppi
     thread.start()
     start = time.monotonic()
     try:
-        output = infer(job["question"], job["document"], model, model_port, deadline - now)
+        output = execute(job, deadline - now)
         elapsed = round((time.monotonic() - start) * 1000)
     finally:
         stop.set()
@@ -430,8 +481,46 @@ def work_in_slot(port, credential, model, model_port, require_ready_slot, stoppi
             raise PermissionError("worker credential rejected")
     if lost.is_set() or time.time() >= expires:
         raise ValueError("worker lease lost")
-    post(port, "complete", credential, {"lease": job["lease"], "output": output, "inference_ms": elapsed})
+    post(port, "inference/complete" if inference else "complete", credential,
+         {"lease": job["lease"], "output": output, "inference_ms": elapsed})
     return "checkpointed"
+
+
+def inference_child(request, model_port, seconds, *, measure=False, profile=None, prompt_tokens=None):
+    script = Path(__file__).resolve().parents[1] / "workers/local/text_inference.py"
+    args = [sys.executable, "-B", script, "--port", str(model_port)]
+    if measure:
+        args.append("--measure-only")
+    else:
+        args += ["--expected-profile", profile, "--expected-prompt-tokens", str(prompt_tokens)]
+    try:
+        response = subprocess.run(args, input=json.dumps(request).encode(), env={}, capture_output=True,
+                                  check=True, timeout=min(60, seconds))
+        return json.loads(response.stdout)
+    except (subprocess.SubprocessError, ValueError, OSError):
+        raise ValueError("text inference unavailable") from None
+
+
+def reserve_inference(port, credential, order_id, model_port):
+    job = post(port, "inference/candidate", credential, {"order_id": order_id})
+    if not isinstance(job, dict) or job.get("order_id") != order_id:
+        raise ValueError("unexpected inference candidate")
+    proof = inference_child(job["request"], model_port, 30, measure=True)
+    readiness = post(port, "capacity", credential, {"profile_sha256": proof["profile_sha256"]})
+    if not readiness or readiness.get("available") is not True:
+        raise ValueError("inference capacity unavailable")
+    post(port, "inference/reserve", credential, {
+        "order_id": order_id, "request_sha256": job["request_sha256"], "snapshot_sha256": job["snapshot_sha256"],
+        "profile_sha256": proof["profile_sha256"], "prompt_tokens": proof["prompt_tokens"],
+    })
+    return "reserved"
+
+
+def work_inference_once(port, credential, model_port):
+    job = post(port, "inference/claim", credential, {})
+    return execute_claim(port, credential, job, lambda task, remaining: inference_child(
+        task["request"], model_port, remaining, profile=task["profile_sha256"],
+        prompt_tokens=task["prompt_tokens"]), inference=True)
 
 
 def check_once(port, credential, model, model_port, intake_bin):
@@ -523,12 +612,18 @@ def main():
     serve.add_argument("--capacity-window-seconds", type=int, help="maximum renewable order window (1-300 seconds)")
     serve.add_argument("--capacity-profile-sha256", help="operator-pinned worker profile for renewable offers")
     serve.add_argument("--settled-recipient", help="hand off the current settled reservation for this merchant on claim")
+    serve.add_argument("--text-inference", action="store_true", help="enable the private text-inference worker endpoints")
     serve.add_argument("--intake-bin", type=Path, default=DEFAULT_INTAKE_BIN,
                        help="trusted order validator for settled reservation handoff")
     work = sub.add_parser("work-once")
     loop = sub.add_parser("work-loop", help="poll a private queue while the local model is ready")
     loop.add_argument("--publish-capacity", action="store_true", help="publish the actual idle profile to an opted-in queue")
     check = sub.add_parser("check-once", help="measure one requested order on the local model")
+    reserve = sub.add_parser("reserve-inference", help="measure one admitted text order and reserve capacity")
+    reserve.add_argument("order_id")
+    infer_job = sub.add_parser("work-inference-once", help="run one settled private text order")
+    for action in (reserve, infer_job):
+        action.add_argument("--model-port", type=int, default=8080)
     for action in (work, loop, check):
         action.add_argument("--model", required=True)
         action.add_argument("--model-port", type=int, default=8080)
@@ -555,7 +650,7 @@ def run_command(args, credential):
             db.executescript(SCHEMA + context_channel.SCHEMA)
         handler = handler_for(args.database, credential, settled_recipient=args.settled_recipient,
                               intake_bin=args.intake_bin.resolve(), capacity_window=args.capacity_window_seconds,
-                              capacity_profile=args.capacity_profile_sha256)
+                              capacity_profile=args.capacity_profile_sha256, text_inference=args.text_inference)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     elif args.action == "work-loop":
@@ -570,6 +665,10 @@ def run_command(args, credential):
         work_loop(args.port, credential, args.model, args.model_port, lambda: stop_requested,
                   context_intake_bin=args.context_intake_bin.resolve(strict=True) if args.context_intake_bin else None,
                   publish=args.publish_capacity)
+    elif args.action == "reserve-inference":
+        print(reserve_inference(args.port, credential, args.order_id, args.model_port))
+    elif args.action == "work-inference-once":
+        print(work_inference_once(args.port, credential, args.model_port))
     elif args.action == "check-once":
         outcome = check_once(args.port, credential, args.model, args.model_port, args.intake_bin.resolve(strict=True))
         print(outcome)
