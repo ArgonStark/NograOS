@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
 import { fields, readJsonFields } from './json-response.ts';
-import { readBuyerChallenge } from './buyer-draft.ts';
+import { readBuyerChallenge } from './buyer-challenge.ts';
 import { positiveTinybar } from './tinybar.ts';
 
 const MAX_JSON = 256 * 1024;

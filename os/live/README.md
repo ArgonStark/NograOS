@@ -78,3 +78,11 @@ To check a provisioned release host as well, add `--check-local-agent-model` to
 the same command. This submits one disk-space question to the configured
 loopback alias and port and checks the resulting measurement. The preflight
 uses temporary owner state for both the fixture and the optional model check.
+
+## Native inference market
+
+Open **NograOS Inference Market** from GNOME Applications. It reads the service catalog packaged with the image and offers a link to the installed Agent Terminal. For evidence extraction, enter your question, document, tinybar ceiling and delivery window, then choose **Request price** to send that workload to the HTTPS buyer gateway. A quote shows its order ID and price in tinybar and HBAR. An unsigned 402 confirms capacity for the quoted terms. A 409 leaves the price visible and offers a retry. The pilot performs no payment or model execution. The public Market webpage provides API instructions; the GNOME application submits your request.
+
+The shared buyer client generates the order ID and a fresh per-order bearer. It keeps the session and workload in owner-only files under `$XDG_STATE_HOME/nograos/market-orders` (default `~/.local/state/nograos/market-orders`). **Retry last saved request** reuses the saved workload, ID and credential, including after reopening the application.
+
+The image installs Debian's `nodejs` runtime. The image build compiles the unsigned client from its original source. For an offline builder, prepare both artifacts with `npm ci`, `npm run build` and `npm run build:native-buyer` in `apps/mission-control`, then pass `dist` and `native-dist` as the second and third arguments to `os/live/build.sh`. To exercise only the installed market, run `os/live/install-inference-market.sh SOURCE_ROOT TEMP_STAGE NATIVE_BUYER_DIST` and `xvfb-run -a python3 os/live/test-inference-market.py TEMP_STAGE` on Debian with GTK 3 and Node 20 or later. Adding `--live-quote` submits the documented synthetic question once to the public quote pilot.

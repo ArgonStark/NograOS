@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build && node scripts/copy-public-contracts.mjs",
     "preview": "vite preview",
     "test": "vitest run",
+    "build:native-buyer": "node scripts/build-native-buyer.mjs",
     "typecheck": "tsc --noEmit",
     "smoke:runtime": "node scripts/smoke-runtime.mjs"
   },
@@ -23,6 +24,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "0.25.12",
     "jsdom": "^26.0.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.0",

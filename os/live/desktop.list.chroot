@@ -13,3 +13,4 @@ libgl1-mesa-dri
 xserver-xorg
 live-config-systemd
 firmware-iwlwifi
+nodejs
