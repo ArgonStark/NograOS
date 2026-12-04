@@ -18,6 +18,7 @@
 		reverse_proxy 127.0.0.1:8767
 	}
 
+	# Optional buyer routes are installed separately (see buyer-gateway.md).
 	@api path /api /api/*
 	handle @api {
 		header Content-Type application/json

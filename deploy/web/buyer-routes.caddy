@@ -1,0 +1,11 @@
+# Opt-in import inside the site block, before the catch-all @api handler.
+@publicBuyer path_regexp publicBuyer ^/api/(quotes|orders/[A-Za-z0-9_-]{1,64}/(payment|result))$
+handle @publicBuyer {
+	skip_log
+	request_body {
+		max_size 256KiB
+	}
+	reverse_proxy 127.0.0.1:18769 {
+		header_up X-Nogra-Peer {remote_host}
+	}
+}

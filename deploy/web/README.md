@@ -58,3 +58,5 @@ To roll back the route change, restore the saved Caddyfile, validate it and relo
 To roll back an upgrade, restore the previous directory release symlink and restart the
 unit. On a first installation with the routes rolled back, disable and stop only the
 `nogra-a2a-directory` unit.
+
+The [buyer gateway rollout](buyer-gateway.md) describes the separately enabled buyer pilot, public routes, durable quota and rollback.

@@ -48,7 +48,7 @@ def result_digest(value):
     return hashlib.sha256(bytes.fromhex(value)).hexdigest()
 
 
-def read_buyer_result(database, order_id, digest):
+def read_buyer_result(database, order_id, digest, *, binding_only=False):
     missing = (404, b'{"error":"result_unavailable"}')
     if not Path(database).is_file():
         return missing
@@ -60,6 +60,8 @@ def read_buyer_result(database, order_id, digest):
                                WHERE order_id=?""", (order_id,)).fetchone()
         if not reader or not hmac.compare_digest(reader[0], digest):
             return missing
+        if binding_only:
+            return 204, b""
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='paid_deliveries' AND type='table'").fetchone():
             return missing
         if not db.execute("SELECT 1 FROM paid_deliveries WHERE order_id=?", (order_id,)).fetchone():
@@ -128,7 +130,13 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             # The standard HTML error page can echo parts of the request line.
             self.reply(code, b'{"error":"http_error"}')
 
+        def do_HEAD(self):
+            self.get_result(binding_only=True)
+
         def do_GET(self):
+            self.get_result(binding_only=False)
+
+        def get_result(self, *, binding_only):
             route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/result", self.path)
             if not buyer_results or not route:
                 return self.reply(404, b'{"error":"not_found"}')
@@ -137,7 +145,7 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             if not match:
                 return self.reply(401, b'{"error":"unauthorized"}')
             try:
-                status, data = read_buyer_result(database, route[1], result_digest(match[1]))
+                status, data = read_buyer_result(database, route[1], result_digest(match[1]), binding_only=binding_only)
                 return self.reply(status, data)
             except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
                 return self.reply(503, b'{"error":"result_unavailable"}')
