@@ -86,8 +86,10 @@ if (!valid) {
     const proof = await buildExplorerProof({ name, session, cardUrl, fetchCard, agentId, inspectRegistration: inspect });
     if (replayMode) {
       const differences = replayDifferences(saved!, proof);
-      console.log(JSON.stringify({ replay: differences.length === 0 ? 'match' : 'differs', block: proof.onchain.block.number, block_hash: proof.onchain.block.hash, differences }, null, 2));
-      process.exitCode = differences.length === 0 ? 0 : 1;
+      // Unknown evidence is not a match and not a plain difference: exit 4 like a build that cannot be proven.
+      const result = differences.length === 0 ? 'match' : differences.includes('replay.proof_unknown') ? 'unknown' : 'differs';
+      console.log(JSON.stringify({ replay: result, block: proof.onchain.block.number, block_hash: proof.onchain.block.hash, differences }, null, 2));
+      process.exitCode = result === 'match' ? 0 : result === 'unknown' ? 4 : 1;
     } else {
       const output = { ...proof, input };
       const text = JSON.stringify(output, null, 2);

@@ -13,7 +13,8 @@ const hash = '0x' + 'ab'.repeat(32);
 const account = '0xdC848f8Ce25BFAdD7105DD902BcB162f656Cf044';
 const resolverAddress = '0x1111111111111111111111111111111111111111';
 const evidence = {universal_resolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe', implementation: '0x2222222222222222222222222222222222222222', universal_resolver_version: 'v2'};
-const cardJson = JSON.stringify({name: 'NograOS service directory', version: '1.1.0', supportedInterfaces: [{url: 'https://nograos.com/a2a/v1'}], skills: [{id: 'list-available-services'}]});
+// The reference card as published at https://nograos.com/.well-known/agent-card.json (read 2026-12-05).
+const cardJson = JSON.stringify({"name": "NograOS service directory", "description": "Discover local services and the public evidence-extraction price quote. The pilot offers an unsigned x402 challenge when worker capacity is available. Purchases and payment signatures are disabled.", "version": "1.1.0", "supportedInterfaces": [{"url": "https://nograos.com/a2a/v1", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}], "capabilities": {"streaming": false, "pushNotifications": false, "extendedAgentCard": false}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["application/json"], "skills": [{"id": "list-available-services", "name": "List available services", "description": "Return the catalog with the evidence-extraction HTTP quote contract, per-order bearer format and unsigned challenge requirements.", "tags": ["catalog", "discovery"], "examples": ["list available services"]}]});
 const cardBytes = new TextEncoder().encode(cardJson);
 const goodCard = async (): Promise<CardResponse> => ({status: 200, contentType: 'application/json', body: cardBytes});
 const instant = async () => {};
@@ -117,6 +118,32 @@ test('the card is a separate observation: unavailable, oversized or invalid leav
   assert.equal(thrown.offchain.agent_card.http_status, 0);
 });
 
+test('the card content is validated before a link is called complete: empty JSON and broken structure are invalid', async () => {
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const real = JSON.parse(cardJson);
+  const broken: Array<[string, unknown, string]> = [
+    ['empty object', {}, 'name must be'],
+    ['no interfaces', {...real, supportedInterfaces: []}, 'supportedInterfaces'],
+    ['interface without binding', {...real, supportedInterfaces: [{url: 'https://nograos.com/a2a/v1', protocolVersion: '1.0'}]}, 'protocolBinding'],
+    ['http interface', {...real, supportedInterfaces: [{...real.supportedInterfaces[0], url: 'http://nograos.com/a2a/v1'}]}, 'https'],
+    ['no input modes', {...real, defaultInputModes: []}, 'defaultInputModes'],
+    ['skill without tags', {...real, skills: [{id: 'x', name: 'x', description: 'x'}]}, 'tags'],
+    ['array', [], 'not a JSON object'],
+  ];
+  for (const [name, value, word] of broken) {
+    const proof = await build(session(full), {fetchCard: async () => ({status: 200, contentType: 'application/json', body: bytes(value)})});
+    assert.equal(proof.offchain.agent_card.state, 'invalid', name);
+    assert.ok(proof.offchain.agent_card.validation_errors.some(line => line.includes(word)), `${name}: ${proof.offchain.agent_card.validation_errors}`);
+    assert.equal(proof.offchain.endpoint_card_match.state, 'card_invalid', name);
+    assert.equal(proof.status, 'incomplete', name);
+    assert.ok(proof.missing_fields.includes('agent_card'), name);
+  }
+  const good = await build(session(full));
+  assert.equal(good.offchain.agent_card.state, 'present');
+  assert.deepEqual(good.offchain.agent_card.validation_errors, []);
+  assert.equal(good.status, 'complete');
+});
+
 test('a block that stops being canonical during the reads makes the proof unknown', async () => {
   const changed = await build(session(full, {readCanonicalBlockHash: async () => '0x' + 'cd'.repeat(32)}));
   assert.equal(changed.onchain.block.still_canonical, false);
@@ -147,7 +174,8 @@ test('replay: the same block gives the same chain section even when the clock an
   assert.deepEqual(replayDifferences(first, again), []);
   const moved = await build(session({...full, 'agent-context': 'changed'}));
   assert.deepEqual(replayDifferences(first, moved), ['onchain.agent_context']);
-  const otherBlock = await build({...session(full), block: {number: 21_000_001n, hash: '0x' + 'ee'.repeat(32), timestamp: 1_796_400_012n}});
+  const newHash = '0x' + 'ee'.repeat(32);
+  const otherBlock = await build({...session(full), block: {number: 21_000_001n, hash: newHash, timestamp: 1_796_400_012n}, readCanonicalBlockHash: async () => newHash});
   assert.deepEqual(replayDifferences(first, otherBlock).sort(), ['onchain.block.hash', 'onchain.block.number', 'onchain.block.timestamp_unix_s']);
 });
 
@@ -186,6 +214,13 @@ test('the real command: complete proof exits 0, an incomplete name exits 3, a co
   const conflict = cli('nograos.eth', '--chain-file', chain({...full, 'agent-endpoint[a2a]': 'https://example.org/c.json'}), '--card-file', cardFile);
   assert.equal(conflict.status, 1);
 
+  const emptyCard = cli('nograos.eth', '--chain-file', chain(full), '--card-file', save('empty-card.json', {status: 200, content_type: 'application/json', body: '{}'}));
+  assert.equal(emptyCard.status, 3);
+  assert.equal(emptyCard.json.status, 'incomplete');
+  assert.equal(emptyCard.json.offchain.agent_card.state, 'invalid');
+  assert.ok(emptyCard.json.offchain.agent_card.validation_errors.length > 0);
+  assert.equal(emptyCard.json.offchain.endpoint_card_match.state, 'card_invalid');
+
   const wrongChain = cli('nograos.eth', '--chain-file', chain(full, {chain_id: 5}), '--card-file', cardFile);
   assert.equal(wrongChain.status, 4);
 });
@@ -201,6 +236,45 @@ test('the real command: --out writes the proof and --replay matches it, then dif
   const changed = cli('--replay', out, '--chain-file', chain({...full, 'agent-context': 'edited'}), '--card-file', cardFile);
   assert.equal(changed.status, 1);
   assert.deepEqual(changed.json.differences, ['onchain.agent_context']);
+});
+
+test('replay is refused after the canonical hash changed: the build is unknown/exit 4 and the replay of the same data fails too', () => {
+  const out = join(dir, 'proof-canon.json');
+  const stable = ['--chain-file', chain(full), '--card-file', cardFile];
+  assert.equal(cli('nograos.eth', ...stable, '--out', out).status, 0);
+
+  // control: the hash did not change, the replay matches
+  const control = cli('--replay', out, ...stable);
+  assert.equal(control.status, 0);
+  assert.equal(control.json.replay, 'match');
+
+  // step 1: the canonical hash changed, building the proof ends as unknown with exit 4
+  const moved = chain(full, {canonical_hash: '0x' + 'cd'.repeat(32)});
+  const build = cli('nograos.eth', '--chain-file', moved, '--card-file', cardFile);
+  assert.equal(build.status, 4);
+  assert.equal(build.json.status, 'unknown');
+  assert.equal(build.json.onchain.block.still_canonical, false);
+
+  // step 2: the same data replayed against the saved valid proof must not match
+  const replay = cli('--replay', out, '--chain-file', moved, '--card-file', cardFile);
+  assert.equal(replay.status, 4);
+  assert.equal(replay.json.replay, 'unknown');
+  assert.ok(replay.json.differences.includes('replay.proof_unknown'));
+
+  // a saved proof that was never canonical cannot be replayed to a match either
+  const notCanonical = join(dir, 'proof-unknown.json');
+  assert.equal(cli('nograos.eth', '--chain-file', moved, '--card-file', cardFile, '--out', notCanonical).status, 4);
+  const stale = cli('--replay', notCanonical, ...stable);
+  assert.equal(stale.status, 1);
+  assert.ok(stale.json.differences.includes('saved.proof_not_canonical'));
+});
+
+test('replayDifferences refuses a match when either proof is not canonical', async () => {
+  const good = await build(session(full));
+  const moved = await build(session(full, {readCanonicalBlockHash: async () => '0x' + 'cd'.repeat(32)}));
+  assert.deepEqual(replayDifferences(good, good), []);
+  assert.deepEqual(replayDifferences(good, moved), ['replay.proof_unknown']);
+  assert.deepEqual(replayDifferences(moved, good), ['saved.proof_not_canonical']);
 });
 
 test('the real command: an unreachable RPC exits 4 without echoing the RPC address', () => {

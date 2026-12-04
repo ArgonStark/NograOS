@@ -39,17 +39,45 @@ export interface ProofOptions {
 const hex32 = /^0x[0-9a-fA-F]{64}$/;
 const utc = (seconds: bigint | number) => new Date(Number(seconds) * 1000).toISOString();
 
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+const isTextList = (v: unknown, nonEmpty: boolean): v is string[] =>
+  Array.isArray(v) && (!nonEmpty || v.length > 0) && v.every(isText);
+
+/** Structure required by A2A v1.0 for an Agent Card. Returns every problem found; empty means valid. */
+export function agentCardProblems(card: any): string[] {
+  const out: string[] = [];
+  if (card === null || typeof card !== 'object' || Array.isArray(card)) return ['card is not a JSON object'];
+  for (const field of ['name', 'description', 'version']) if (!isText(card[field])) out.push(`${field} must be a non-empty string`);
+  if (!Array.isArray(card.supportedInterfaces) || card.supportedInterfaces.length === 0) out.push('supportedInterfaces must be a non-empty array');
+  else card.supportedInterfaces.forEach((i: any, n: number) => {
+    if (i === null || typeof i !== 'object' || httpsEndpoint(String(i.url)) === null) out.push(`supportedInterfaces[${n}].url must be an https URL`);
+    if (!isText(i?.protocolBinding)) out.push(`supportedInterfaces[${n}].protocolBinding must be a non-empty string`);
+    if (!isText(i?.protocolVersion)) out.push(`supportedInterfaces[${n}].protocolVersion must be a non-empty string`);
+  });
+  if (card.capabilities === null || typeof card.capabilities !== 'object' || Array.isArray(card.capabilities)) out.push('capabilities must be an object');
+  if (!isTextList(card.defaultInputModes, true)) out.push('defaultInputModes must be a non-empty list of media types');
+  if (!isTextList(card.defaultOutputModes, true)) out.push('defaultOutputModes must be a non-empty list of media types');
+  if (!Array.isArray(card.skills)) out.push('skills must be an array');
+  else card.skills.forEach((s: any, n: number) => {
+    for (const field of ['id', 'name', 'description']) if (!isText(s?.[field])) out.push(`skills[${n}].${field} must be a non-empty string`);
+    if (!isTextList(s?.tags, false)) out.push(`skills[${n}].tags must be a list of strings`);
+  });
+  return out;
+}
+
 function summarizeCard(bytes: Uint8Array) {
   let card: any;
-  try { card = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return null; }
-  if (card === null || typeof card !== 'object' || Array.isArray(card)) return null;
-  const interfaces: string[] = Array.isArray(card.supportedInterfaces)
-    ? card.supportedInterfaces.map((i: any) => i?.url).filter((u: unknown): u is string => typeof u === 'string') : [];
+  try { card = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return { summary: null, problems: ['body is not UTF-8 JSON'] }; }
+  const problems = agentCardProblems(card);
+  if (problems.length > 0) return { summary: null, problems };
   return {
-    name: typeof card.name === 'string' ? card.name : null,
-    version: typeof card.version === 'string' ? card.version : null,
-    interfaces: interfaces.map(u => httpsEndpoint(u) ?? u),
-    skills: Array.isArray(card.skills) ? card.skills.map((s: any) => s?.id).filter((id: unknown) => typeof id === 'string') : [],
+    problems,
+    summary: {
+      name: card.name as string,
+      version: card.version as string,
+      interfaces: (card.supportedInterfaces as any[]).map(i => httpsEndpoint(i.url) ?? i.url as string),
+      skills: (card.skills as any[]).map(s => s.id as string),
+    },
   };
 }
 
@@ -95,12 +123,14 @@ export async function buildExplorerProof(options: ProofOptions) {
   const fetchedAt = now();
   let http: CardResponse;
   try { http = await fetchCard(normalizedCard); } catch { http = { status: 0, contentType: null, body: null, error: 'request failed' }; }
-  const summary = http.status === 200 && http.body ? summarizeCard(http.body) : null;
+  const checked = http.status === 200 && http.body ? summarizeCard(http.body) : null;
+  const summary = checked?.summary ?? null;
   const sha256 = http.body ? createHash('sha256').update(http.body).digest('hex') : null;
   const card = {
     url: normalizedCard, fetched_at: new Date(fetchedAt).toISOString(), fetched_at_unix_s: Math.floor(fetchedAt / 1000),
     http_status: http.status, content_type: http.contentType, bytes: http.body?.length ?? null, sha256,
     state: summary ? 'present' : http.status === 200 ? 'invalid' : 'unavailable', summary,
+    validation_errors: checked?.problems ?? [] as string[],
   } as const;
 
   // ENS endpoint against the card: the record must be the card URL itself or one of its declared interfaces.
@@ -161,6 +191,9 @@ export type ExplorerProof = Awaited<ReturnType<typeof buildExplorerProof>>;
 /** Compare the chain-derived sections of two proofs. Returns the list of differing fields. */
 export function replayDifferences(saved: ExplorerProof, again: ExplorerProof): string[] {
   const out: string[] = [];
+  // A replay may only claim a match between two proofs whose block was still canonical after all reads.
+  if (saved.onchain.block.still_canonical !== true || saved.status === 'unknown') out.push('saved.proof_not_canonical');
+  if (again.onchain.block.still_canonical !== true || again.status === 'unknown') out.push('replay.proof_unknown');
   const same = (path: string, a: unknown, b: unknown) => { if (JSON.stringify(a) !== JSON.stringify(b)) out.push(path); };
   same('onchain.block.number', saved.onchain.block.number, again.onchain.block.number);
   same('onchain.block.hash', saved.onchain.block.hash, again.onchain.block.hash);
