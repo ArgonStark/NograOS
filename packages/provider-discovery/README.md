@@ -31,3 +31,28 @@ Exit 0 is `consistent`, 1 `inconsistent`, 3 `address_only` or `no_records`, 4 `p
 Observed on 2026-12-04 at 18:47 UTC against Ethereum mainnet through a public RPC: `nograos.eth` resolves to the address `0xdC848f8Ce25BFAdD7105DD902BcB162f656Cf044`, and `agent-context` and all three `agent-endpoint` records are `absent`. The summary is `address_only`. On Sepolia the name has no address and no records. With `--a2a` given, the same read exits 5 and lists `agent-endpoint[a2a]` under `missing`. The name therefore does not yet advertise an A2A, MCP or web endpoint, and this adapter reports no endpoint as advertisable. Setting those records is a write on the name owner's side and is handed to Argon; this package does not perform it.
 
 Tests use an injected reader with synthetic values, a saved-records replay through the real command, and a local JSON-RPC server that reports chain 5 to prove the command stops after `eth_chainId`. They do not call the public network.
+
+## Explorer proof
+
+`explorer-cli.ts` builds a public, reproducible JSON proof of what Ethereum mainnet says about a name at one fixed block. It is read-only with a budget of 0. It reuses the checks in `packages/identity` (chain ID 1, block pinning with a canonical-hash recheck, Universal Resolver implementation evidence and the ENSIP-25 registration verifier) and the record states above. The identity package needs its own dependencies: run `npm ci --prefix packages/identity` first.
+
+```sh
+node explorer-cli.ts nograos.eth --out samples/nograos-eth-proof.json
+node explorer-cli.ts nograos.eth --block 26559157
+node explorer-cli.ts --replay samples/nograos-eth-proof.json
+```
+
+The RPC comes from `ENS_RPC_URL` (default: a public RPC). Its address is never printed, so a proof is safe to publish. The contract is `schema: "nograos.ens-explorer-proof/v1"`:
+
+| Section | Content |
+|---|---|
+| `status` | `complete`, `incomplete` (something required is missing), `conflict` (a record disagrees with the card or the registry), `unknown` (unreadable, wrong chain or the block stopped being canonical). |
+| `onchain` | `chain`; `block` with `number`, `hash`, `timestamp_unix_s`, `timestamp_utc`, `still_canonical`; `resolver` (address, Universal Resolver version and implementation); `address`, `agent_context` and `endpoints` with a state per field; `ensip25`. It depends only on the name and the block. |
+| `offchain` | One dated HTTP observation of the Agent Card: `url`, `fetched_at`, `http_status`, `bytes`, `sha256`, a short `summary`, and `endpoint_card_match`: `matches_card_url`, `matches_interface`, `mismatch`, `no_record` or `card_unavailable`/`card_invalid`. The card is fetched over HTTPS without redirects, credentials or more than 256 KiB. |
+| `missing_fields` | Every field that is not present, sorted. |
+
+`ensip25` is `verified` only when an independent registry check passes for the `--agent-id` you give (the canonical Ethereum Identity Registry used by `packages/identity`): the registry's registration file must name the ENS name and the name must carry the `agent-registration[registry][agentId]` record. Without an agent ID it is `missing`; unreadable evidence is `unknown`; disagreement is `mismatch`.
+
+Exit 0 `complete`, 3 `incomplete`, 1 `conflict` or a replay that differs, 4 `unknown` or unavailable, 2 usage. `--replay` re-reads the saved block and compares `onchain` only, so a changed card does not break it. `--chain-file` and `--card-file` replay saved data with no network for QA; the proof is then marked `input: saved_files`.
+
+[`samples/nograos-eth-proof.json`](samples/nograos-eth-proof.json) was produced against Ethereum mainnet on 2026-12-04 at 20:23 UTC (block 26559157). It is `incomplete`: `nograos.eth` has an address and a Universal Resolver v2 resolver, but `agent-context` and every `agent-endpoint` record are absent, so there is nothing to match against the card, which itself loads and has a stable `sha256`. `--replay` of that file reports `match`. The sample holds public data only.
