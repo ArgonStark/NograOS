@@ -114,6 +114,7 @@ class SettledDispatchTests(unittest.TestCase):
         with loopback_server(worker_handler_for(self.file, token)) as port:
             with patch("worker_channel.infer", return_value=outputs[0]) as model:
                 self.assertEqual(work_once(port, token, "fixture", 0), "checkpointed")
+            model.assert_called_once()
             self.assertEqual(model.call_args.args[1], first)
 
         rows = self.db.execute("SELECT position,row_json FROM delivery_rows WHERE order_id=?", (self.order_id,)).fetchall()
