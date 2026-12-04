@@ -1,28 +1,31 @@
 #!/usr/bin/env python3
 """Exercise the v2 quote pilot and its rollback against disposable loopback services."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import sys
+from threading import Event
 import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "runtime"))
+import delivery
 import quote_http
 import worker_channel
+from extract import ModelSlotBusy, model_slot
 from test_inference_dispatch import BUYER, INTAKE, ROOT, TOKEN, InferenceDispatchFixture
 from test_settled_dispatch import loopback_server
 
 
-class InferenceQuoteRolloutSmoke(InferenceDispatchFixture):
+class QuoteSmokeFixture(InferenceDispatchFixture):
     @contextmanager
-    def gateway_at(self, *, enabled):
-        # Restart the gateway against a new copy of the intake configuration. Both
-        # runs use the same buyer ledger and the same admissions database.
-        handler = quote_http.handler_for(self.path, self.intake, INTAKE,
+    def gateway_at(self, *, enabled, path=None):
+        # Reuse the fixture buyer ledger while selecting the intake database.
+        handler = quote_http.handler_for(path or self.path, self.intake, INTAKE,
                                          buyer_results=True, request_context_check=True, text_inference=enabled)
         with loopback_server(handler) as intake_port:
             with self.running_gateway(intake_port) as gateway:
@@ -50,11 +53,18 @@ worker_channel.main()
 """
         command = [sys.executable, "-B", "-c", bootstrap, "--port", str(worker_port),
                    "check-inference-quotes", "--model-port", str(self.model), "--watch"]
-        with subprocess.Popen(command, cwd=ROOT / "runtime", env={"NOGRA_WORKER_TOKEN": TOKEN},
+        with self.run_worker(command, TOKEN) as worker:
+            yield worker
+
+    @contextmanager
+    def run_worker(self, command, token, release=None):
+        with subprocess.Popen(command, cwd=ROOT / "runtime", env={"NOGRA_WORKER_TOKEN": token},
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as worker:
             try:
                 yield worker
             finally:
+                if release is not None:
+                    release.set()
                 if worker.poll() is None:
                     worker.terminate()
                 try:
@@ -62,8 +72,8 @@ worker_channel.main()
                 except subprocess.TimeoutExpired:
                     worker.kill()
                     worker.communicate(timeout=5)
-                    raise AssertionError("quote worker did not stop") from None
-                for private in (BUYER, INTAKE, TOKEN, "Summarize this sentence"):
+                    raise AssertionError("fixture worker did not stop") from None
+                for private in (BUYER, INTAKE, token, "Summarize this sentence"):
                     self.assertNotIn(private.encode(), stderr)
 
     def wait_for(self, condition, seconds, failure, worker=None):
@@ -77,14 +87,17 @@ worker_channel.main()
             time.sleep(0.1)
         self.fail(failure)
 
-    def live_offer(self, order_id):
-        row = self.db.execute("""
+    def live_offer(self, order_id, db=None):
+        db = self.db if db is None else db
+        row = db.execute("""
             SELECT h.fresh_until_s FROM worker_offer_heartbeat h
             JOIN inference_quote_checks c ON c.owner=h.owner AND c.profile=h.profile
             WHERE c.order_id=? AND c.fresh_until>unixepoch('subsec') AND h.fresh_until_s>unixepoch('subsec')
         """, (order_id,)).fetchone()
         return row[0] if row else None
 
+
+class InferenceQuoteRolloutSmoke(QuoteSmokeFixture):
     def seed_v1_delivery(self, order_id):
         result = json.loads((ROOT / "contracts/examples/result.json").read_text())
         self.assertEqual(result["order_id"], order_id)
@@ -174,5 +187,131 @@ worker_channel.main()
         }), flush=True)
 
 
+class ParallelModelSlotSmoke(QuoteSmokeFixture):
+    def extraction_model(self, rows, release, entered):
+        class ExtractionModel(self.model_handler()):
+            def do_POST(self):
+                if self.path != "/v1/chat/completions":
+                    return super().do_POST()
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                answer = rows[json.loads(body["messages"][-1]["content"])["document"]]
+                entered.set()
+                if not release.wait(25):
+                    return self.send_error(503)
+                self.reply({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer)}}]})
+
+        return self.start_server(ExtractionModel)
+
+    def exercise_layout(self, *, isolated):
+        extraction = json.loads((ROOT / "contracts/examples/order.json").read_text())
+        expected = json.loads((ROOT / "contracts/examples/result.json").read_text())
+        answers = {doc["text"]: {"answer": row["answer"], "evidence": row["evidence"]}
+                   for doc, row in zip(extraction["documents"], expected["rows"], strict=True)}
+        entered, release = Event(), Event()
+        extraction_model = self.extraction_model(answers, release, entered)
+        self.assertNotEqual(extraction_model, self.model)
+        extraction_token = "offlineExtractionWorkerCredentialOnly"
+        extraction_worker = self.start_server(worker_channel.handler_for(self.path, extraction_token))
+        inference_order = json.loads((ROOT / "contracts/examples/text-inference-quote.json").read_text())
+        v1_id, v2_id = extraction["order_id"], inference_order["order_id"]
+        buyer = secrets.token_hex(32)
+        v1_result = f"/api/orders/{v1_id}/result"
+        payment = f"/api/orders/{v2_id}/payment"
+        command = [sys.executable, "-B", "worker_channel.py", "--port", str(extraction_worker),
+                   "work-loop", "--model", "nogra-local", "--model-port", str(extraction_model)]
+
+        with ExitStack() as stack:
+            path = self.path.with_name("inference.sqlite3") if isolated else self.path
+            db = stack.enter_context(closing(sqlite3.connect(path))) if isolated else self.db
+            if isolated:
+                db.executescript(delivery.SCHEMA)
+            inference_worker = self.start_server(worker_channel.handler_for(path, TOKEN, text_inference=True,
+                capacity_window=120, capacity_profile=self.profile))
+            v2_gateway, checkout = stack.enter_context(self.gateway_at(enabled=True, path=path))
+            v1_gateway = stack.enter_context(self.gateway_at(enabled=False))[0] if isolated else v2_gateway
+
+            def v1_quote():
+                return self.public_request(v1_gateway, "/api/quotes", order=extraction, buyer=buyer, peer="192.0.2.2")
+
+            def v2_quote():
+                return self.public_request(v2_gateway, "/api/quotes", order=inference_order)
+
+            status, original_v1 = v1_quote()
+            self.assertEqual((status, original_v1["status"]), (200, "quoted"))
+            status, original_v2 = v2_quote()
+            self.assertEqual((status, original_v2["inference_capacity"]), (200, {"state": "unavailable"}))
+            self.assertEqual(delivery.enqueue(self.db, v1_id), "queued")
+            # A local fixture link allows the real buyer result guard to be exercised.
+            with self.db:
+                self.db.execute("INSERT INTO paid_deliveries VALUES (?,?,?)",
+                                (v1_id, "fixture-parallel-v1", json.dumps({"order_id": v1_id})))
+
+            worker = stack.enter_context(self.run_worker(command, extraction_token, release))
+            self.wait_for(entered.is_set, 8, "v1 worker did not start extraction", worker)
+            with self.assertRaises(ModelSlotBusy), model_slot(extraction_model, exclusive=True):
+                self.fail("v1 worker must retain its model lock while running")
+            cutoff = None
+            with self.watch(inference_worker) as sampler:
+                def measured():
+                    fresh = db.execute("SELECT 1 FROM inference_quote_checks WHERE order_id=? AND fresh_until>unixepoch('subsec')",
+                                       (v2_id,)).fetchone()
+                    return fresh and (not isolated or self.live_offer(v2_id, db))
+
+                self.wait_for(measured, 12, "v2 worker did not measure the quote on its separate model port", sampler)
+                self.assertEqual(self.db.execute("SELECT state FROM deliveries WHERE order_id=?", (v1_id,)).fetchone(),
+                                 ("running",))
+                self.assertEqual(self.db.execute("""
+                    SELECT COUNT(*) FROM worker_leases WHERE order_id=? AND completed=0 AND expires_s>unixepoch('subsec')
+                """, (v1_id,)).fetchone(), (1,))
+                status, concurrent = v2_quote()
+                self.assertEqual((status, concurrent["quote"]), (200, original_v2["quote"]))
+                concurrent_state = concurrent["inference_capacity"]["state"]
+                self.assertEqual(concurrent_state, "available" if isolated else "unavailable")
+                self.assertEqual(v1_quote(), (200, original_v1))
+                self.assertEqual(self.public_request(v2_gateway, payment), (503, {"error": "payments_disabled"}))
+
+                if not isolated:
+                    release.set()
+                    self.wait_for(lambda: self.live_offer(v2_id, db), 12, "shared slot did not recover after v1 delivery", sampler)
+                    status, recovered = v2_quote()
+                    self.assertEqual((status, recovered["quote"], recovered["inference_capacity"]["state"]),
+                                     (200, original_v2["quote"], "available"))
+
+            if isolated:
+                cutoff, = db.execute("SELECT fresh_until_s FROM worker_offer_heartbeat WHERE slot=1").fetchone()
+            release.set()
+            self.wait_for(lambda: self.db.execute("SELECT 1 FROM deliveries WHERE order_id=? AND state='delivered'",
+                                                  (v1_id,)).fetchone(), 8, "v1 worker did not deliver", worker)
+            if cutoff is not None:
+                self.wait_for(lambda: time.time() >= cutoff, worker_channel.OFFER_FRESH_SECONDS + 2,
+                              "v2 heartbeat did not expire after stopping its sampler")
+                self.assertTrue(db.execute("""
+                    SELECT fresh_until>unixepoch('subsec') FROM inference_quote_checks WHERE order_id=?
+                """, (v2_id,)).fetchone()[0])
+                status, expired = v2_quote()
+                self.assertEqual((status, expired["quote"], expired["inference_capacity"]),
+                                 (200, original_v2["quote"], {"state": "unavailable"}))
+            self.assertEqual(v1_quote(), (200, original_v1))
+            self.assertEqual(self.public_request(v1_gateway, v1_result, method="GET", buyer=buyer), (200, expected))
+            self.assertEqual(self.public_request(v1_gateway, v1_result, method="GET"), (404, None))
+            self.assertEqual(self.public_request(v2_gateway, payment), (503, {"error": "payments_disabled"}))
+            self.assertEqual(checkout, [])
+            self.assertIsNone(self.db.execute("SELECT 1 FROM payment_attempts").fetchone())
+            self.assertFalse(self.generation_calls)
+            print(json.dumps({
+                "queue_layout": "separate" if isolated else "shared", "v1_active_lease": True,
+                "v2_capacity_during_v1_work": concurrent_state,
+                "v2_capacity_after_heartbeat": "unavailable" if isolated else None,
+                "v2_capacity_after_v1_delivery": "available" if not isolated else None,
+                "v1_quote_and_result_preserved": True, "v2_checkout_http_status": 503,
+            }), flush=True)
+
+    def test_a_shared_queue_blocks_capacity_despite_two_model_ports(self):
+        self.exercise_layout(isolated=False)
+
+    def test_separate_queues_keep_v1_delivery_and_v2_offers_live(self):
+        self.exercise_layout(isolated=True)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(defaultTest="InferenceQuoteRolloutSmoke")
