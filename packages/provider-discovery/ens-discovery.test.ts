@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { httpsEndpoint, readEnsDiscovery, registrationKey, type EnsReader } from './ens-discovery.ts';
@@ -14,7 +18,8 @@ const records: Record<string, string | null> = {
   'agent-endpoint[a2a]': 'https://nograos.com/.well-known/agent-card.json',
   'agent-endpoint[mcp]': null, 'agent-endpoint[web]': 'https://nograos.com/',
 };
-const reader = (over: Record<string, string | null | Error> = {}, addr: string | null | Error = account): EnsReader => ({
+const reader = (over: Record<string, string | null | Error> = {}, addr: string | null | Error = account, chain = 1): EnsReader => ({
+  chainId: async () => chain,
   address: async () => { if (addr instanceof Error) throw addr; return addr; },
   text: async (_name, key) => {
     const value = key in over ? over[key] : records[key] ?? null;
@@ -90,7 +95,7 @@ test('failed lookups retry with doubling backoff and then become unreadable', as
   const c = clock();
   const delays: number[] = [];
   let calls = 0;
-  const failing: EnsReader = {address: async () => { calls++; throw new Error('x'); }, text: async () => null};
+  const failing: EnsReader = {chainId: async () => 1, address: async () => { calls++; throw new Error('x'); }, text: async () => null};
   const report = await readEnsDiscovery({
     name: 'nograos.eth', reader: failing, deployment, now: c.now, retryDelayMs: 100,
     sleep: async ms => { delays.push(ms); await c.sleep(ms); },
@@ -103,7 +108,7 @@ test('failed lookups retry with doubling backoff and then become unreadable', as
 
 test('a lookup that stalls is cut off by the timeout and retried within the bound', async () => {
   let calls = 0;
-  const slow: EnsReader = {address: () => { calls++; return new Promise(() => {}); }, text: async () => null};
+  const slow: EnsReader = {chainId: async () => 1, address: () => { calls++; return new Promise(() => {}); }, text: async () => null};
   const report = await readEnsDiscovery({
     name: 'nograos.eth', reader: slow, deployment, timeoutMs: 5, maxAttempts: 2, retryDelayMs: 0,
   });
@@ -113,7 +118,7 @@ test('a lookup that stalls is cut off by the timeout and retried within the boun
 
 test('a transient failure recovers on the next attempt', async () => {
   let calls = 0;
-  const flaky: EnsReader = {address: async () => { if (++calls === 1) throw new Error('once'); return account; }, text: async () => null};
+  const flaky: EnsReader = {chainId: async () => 1, address: async () => { if (++calls === 1) throw new Error('once'); return account; }, text: async () => null};
   const report = await run(flaky);
   assert.equal(report.address.state, 'present');
 });
@@ -134,7 +139,7 @@ test('ENSIP-25 registration keys are built only from a valid registry and agent 
 
 test('names, attempts and timeouts are validated before any lookup', async () => {
   let calls = 0;
-  const counting: EnsReader = {address: async () => { calls++; return null; }, text: async () => { calls++; return null; }};
+  const counting: EnsReader = {chainId: async () => 1, address: async () => { calls++; return null; }, text: async () => { calls++; return null; }};
   for (const name of ['nograos', 'NOGRAOS.eth', 'a b.eth', '.eth', 'nograos.com']) {
     await assert.rejects(readEnsDiscovery({name, reader: counting, deployment}), RangeError, name);
   }
@@ -149,5 +154,120 @@ test('the report command rejects bad arguments before any network call', () => {
     const result = spawnSync(process.execPath, [script, ...args], {encoding: 'utf8'});
     assert.equal(result.status, 2, args.join(' '));
     assert.match(result.stderr, /Usage/);
+  }
+});
+
+test('a wrong chain stops every record read and reports wrong_network', async () => {
+  let reads = 0;
+  const counted: EnsReader = {
+    chainId: async () => 5, address: async () => { reads++; return account; }, text: async () => { reads++; return 'x'; },
+  };
+  const report = await run(counted);
+  assert.equal(reads, 0);
+  assert.equal(report.summary, 'wrong_network');
+  assert.deepEqual(report.network, {expected_chain_id: 1, observed_chain_id: 5, state: 'wrong_network'});
+  assert.equal(report.address.state, 'unreadable');
+});
+
+test('an unreadable chain ID reads nothing and is partial, not a match', async () => {
+  let reads = 0;
+  const down: EnsReader = {
+    chainId: async () => { throw new Error('rpc down'); }, address: async () => { reads++; return account; }, text: async () => { reads++; return null; },
+  };
+  const report = await run(down);
+  assert.equal(reads, 0);
+  assert.equal(report.summary, 'partial');
+  assert.equal(report.network.state, 'unreadable');
+  const odd = await run({...reader(), chainId: async () => Number.NaN});
+  assert.equal(odd.network.state, 'unreadable');
+});
+
+test('chain 1 is asked once and matches before any record is read', async () => {
+  const order: string[] = [];
+  const traced: EnsReader = {
+    chainId: async () => { order.push('chain'); return 1; },
+    address: async () => { order.push('address'); return account; }, text: async (_n, key) => { order.push(key); return null; },
+  };
+  const report = await run(traced);
+  assert.equal(order[0], 'chain');
+  assert.equal(order.filter(x => x === 'chain').length, 1);
+  assert.equal(report.network.state, 'matched');
+});
+
+test('a requested endpoint that is absent is missing even when another record is present', async () => {
+  const expect = {a2a: 'https://nograos.com/.well-known/agent-card.json'};
+  const report = await run(reader({'agent-endpoint[a2a]': null, 'agent-endpoint[web]': 'https://nograos.com/'}), {expect});
+  assert.equal(report.summary, 'missing');
+  assert.deepEqual(report.missing, ['agent-endpoint[a2a]']);
+  assert.deepEqual(report.required, ['agent-endpoint[a2a]']);
+  assert.equal(report.endpoints.web.state, 'present');
+  // Nothing was requested: the same data is consistent and lists no missing record.
+  const plain = await run(reader({'agent-endpoint[a2a]': null, 'agent-endpoint[web]': 'https://nograos.com/'}));
+  assert.equal(plain.summary, 'consistent');
+  assert.deepEqual(plain.missing, []);
+});
+
+test('required address and registrations are checked the same way', async () => {
+  const registry = '0x00010000010114d8da6bf26964af9d7eed9e03e53415d37aa96045';
+  const report = await run(reader({}, null), {expect: {address: account, registrations: [{registry, agentId: '42'}]}});
+  assert.deepEqual(report.missing.sort(), ['address', `agent-registration[${registry}][42]`].sort());
+  assert.equal(report.summary, 'missing');
+});
+
+test('the real command: a saved-records replay exits 5 for a missing requested A2A record and 0 when it is present', () => {
+  const script = fileURLToPath(new URL('./ens-report.ts', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'ens-'));
+  const save = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
+  const card = 'https://nograos.com/.well-known/agent-card.json';
+  const webOnly = save('web.json', {chainId: 1, address: account, text: {'agent-endpoint[web]': 'https://nograos.com/'}});
+  const withA2a = save('a2a.json', {chainId: 1, address: account, text: {'agent-endpoint[a2a]': card, 'agent-endpoint[web]': 'https://nograos.com/'}});
+  const go = (file: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [script, 'nograos.eth', '--records-file', file, ...args], {encoding: 'utf8'});
+    return {status: result.status, report: JSON.parse(result.stdout)};
+  };
+
+  const missing = go(webOnly, '--a2a', card);
+  assert.equal(missing.status, 5);
+  assert.deepEqual(missing.report.missing, ['agent-endpoint[a2a]']);
+  assert.equal(missing.report.endpoints.web.state, 'present');
+  assert.match(missing.report.deployment.source, /not a live read/);
+
+  const found = go(withA2a, '--a2a', card);
+  assert.equal(found.status, 0);
+  assert.deepEqual(found.report.missing, []);
+
+  assert.equal(go(webOnly).status, 0);
+  const mismatch = go(withA2a, '--a2a', 'https://example.org/agent-card.json');
+  assert.equal(mismatch.status, 1);
+  assert.equal(go(save('chain.json', {chainId: 5, address: account, text: {}}), '--a2a', card).status, 6);
+});
+
+test('the real command against an RPC that reports another chain stops after eth_chainId', async () => {
+  const methods: string[] = [];
+  const server = createServer((request, response) => {
+    let data = '';
+    request.on('data', chunk => { data += chunk; });
+    request.on('end', () => {
+      const call = JSON.parse(data);
+      methods.push(call.method);
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({jsonrpc: '2.0', id: call.id, result: call.method === 'eth_chainId' ? '0x5' : '0x0'}));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const script = fileURLToPath(new URL('./ens-report.ts', import.meta.url));
+  try {
+    const child = spawn(process.execPath, [script, 'nograos.eth', '--rpc', `http://127.0.0.1:${port}`, '--a2a', 'https://nograos.com/.well-known/agent-card.json'], {stdio: ['ignore', 'pipe', 'pipe']});
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    const status = await new Promise<number | null>(resolve => child.on('close', resolve));
+    const report = JSON.parse(out);
+    assert.equal(status, 6);
+    assert.equal(report.summary, 'wrong_network');
+    assert.equal(report.network.observed_chain_id, 5);
+    assert.deepEqual(methods, ['eth_chainId']);
+  } finally {
+    server.close();
   }
 });

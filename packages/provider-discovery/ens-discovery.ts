@@ -10,6 +10,8 @@
 export type RecordState = 'present' | 'absent' | 'inconsistent' | 'unreadable';
 
 export interface EnsReader {
+  /** The chain ID the endpoint reports. Asked before any record is read. */
+  chainId(): Promise<number>;
   address(name: string): Promise<string | null>;
   text(name: string, key: string): Promise<string | null>;
 }
@@ -69,6 +71,12 @@ export async function readEnsDiscovery(options: EnsOptions) {
   let lookups = 0;
 
   async function lookup(read: () => Promise<string | null>): Promise<{ ok: true; value: string | null } | { ok: false }> {
+    const found = await attempt(read);
+    if (!found.ok) return found;
+    return { ok: true, value: typeof found.value === 'string' && found.value !== '' ? found.value : null };
+  }
+
+  async function attempt<T>(read: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
     for (let n = 1; n <= maxAttempts; n++) {
       lookups++;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,7 +84,7 @@ export async function readEnsDiscovery(options: EnsOptions) {
         const value = await Promise.race([
           read(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); }),
         ]);
-        return { ok: true, value: typeof value === 'string' && value !== '' ? value : null };
+        return { ok: true, value };
       } catch {
         if (n < maxAttempts) await sleep(retryDelayMs * 2 ** (n - 1));
       } finally {
@@ -99,6 +107,26 @@ export async function readEnsDiscovery(options: EnsOptions) {
     return null;
   };
 
+  // Identify the network before any record read: a wrong or unreadable chain stops everything.
+  const chain = await attempt(() => reader.chainId());
+  const network = {
+    expected_chain_id: deployment.chain_id,
+    observed_chain_id: chain.ok && Number.isSafeInteger(chain.value) ? chain.value : null,
+    state: !chain.ok || !Number.isSafeInteger(chain.value) ? 'unreadable'
+      : chain.value === deployment.chain_id ? 'matched' : 'wrong_network',
+  } as const;
+  if (network.state !== 'matched') {
+    const skipped: EnsRecord = { state: 'unreadable', value: null, reason: 'not read: network check ' + network.state };
+    return {
+      name, checked_at: new Date(started).toISOString(), checked_at_unix_s: Math.floor(started / 1000),
+      duration_ms: now() - started, lookups, deployment, network,
+      summary: network.state === 'wrong_network' ? 'wrong_network' : 'partial',
+      address: skipped, agent_context: skipped, endpoints: { a2a: skipped, mcp: skipped, web: skipped },
+      registrations: [] as Array<EnsRecord & { key: string }>, required: [] as string[], missing: [] as string[],
+      writes: { performed: false, note: 'read-only; no record was read' },
+    };
+  }
+
   const address = classify(await lookup(() => reader.address(name)), value => {
     if (!/^0x[0-9a-fA-F]{40}$/.test(value)) return 'not an EVM address';
     if (expect.address !== undefined && value.toLowerCase() !== expect.address.toLowerCase()) return 'differs from the expected account';
@@ -119,15 +147,24 @@ export async function readEnsDiscovery(options: EnsOptions) {
 
   const agentRecords = [context, ...Object.values(endpoints), ...registrations];
   const everything = [address, ...agentRecords];
+  // A record named by an expectation (--a2a, --mcp, --web, --address) is required: absent means missing.
+  const wanted: Array<[string, EnsRecord, unknown]> = [
+    ['address', address, expect.address], ['agent-endpoint[a2a]', endpoints.a2a, expect.a2a],
+    ['agent-endpoint[mcp]', endpoints.mcp, expect.mcp], ['agent-endpoint[web]', endpoints.web, expect.web],
+    ...registrations.map((r): [string, EnsRecord, unknown] => [r.key, r, true]),
+  ];
+  const required = wanted.filter(([, , want]) => want !== undefined).map(([key]) => key);
+  const missing = wanted.filter(([, record, want]) => want !== undefined && record.state === 'absent').map(([key]) => key);
   // `consistent` needs at least one agent record that is present; an address alone is not discoverable.
   const summary = everything.some(r => r.state === 'unreadable') ? 'partial'
     : everything.some(r => r.state === 'inconsistent') ? 'inconsistent'
+    : missing.length > 0 ? 'missing'
     : agentRecords.some(r => r.state === 'present') ? 'consistent'
     : address.state === 'present' ? 'address_only' : 'no_records';
   return {
     name, checked_at: new Date(started).toISOString(), checked_at_unix_s: Math.floor(started / 1000),
-    duration_ms: now() - started, lookups, deployment,
-    summary, address, agent_context: context, endpoints, registrations,
+    duration_ms: now() - started, lookups, deployment, network,
+    summary, required, missing, address, agent_context: context, endpoints, registrations,
     writes: { performed: false, note: 'read-only; registration and record writes are not part of this adapter' },
   };
 }

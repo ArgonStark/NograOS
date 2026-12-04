@@ -14,6 +14,7 @@ export function viemEnsReader(network: EnsNetwork, rpcUrl = defaultRpc[network])
   const client = createPublicClient({ chain, transport: http(rpcUrl, { timeout: 8000, retryCount: 0 }) });
   const resolver = chain.contracts.ensUniversalResolver.address;
   const reader: EnsReader = {
+    chainId: () => client.getChainId(),
     address: name => client.getEnsAddress({ name }),
     text: (name, key) => client.getEnsText({ name, key }),
   };
