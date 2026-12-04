@@ -1,65 +1,91 @@
-import type { MissionStatus, Receipt, Snapshot } from "./types";
+import type { Receipt, Snapshot } from "./types";
 
 const TINYBAR_PER_HBAR = 100_000_000n;
 
-/** "4200" -> "4,200 tinybar" (+ HBAR for the native Hedera asset). */
-export function formatAmount(receipt: Pick<Receipt, "asset" | "amount_atomic">): string {
-  const atomic = BigInt(receipt.amount_atomic);
-  const grouped = atomic.toLocaleString("en-US");
-  if (receipt.asset !== "0.0.0") return `${grouped} (smallest unit of ${receipt.asset})`;
+/** `4200` -> `4,200`. Uses BigInt, so amounts above 2^53 stay exact. */
+export function groupDigits(amount: string): string {
+  return BigInt(amount).toLocaleString("en-US");
+}
+
+/** Smallest-unit amount, with an HBAR equivalent for the native Hedera asset. */
+export function formatAmount(asset: string, amount: string): string {
+  const grouped = groupDigits(amount);
+  if (asset !== "0.0.0") return `${grouped} (smallest unit of ${asset})`;
+  const atomic = BigInt(amount);
   const whole = atomic / TINYBAR_PER_HBAR;
   const frac = (atomic % TINYBAR_PER_HBAR).toString().padStart(8, "0").replace(/0+$/, "");
-  const hbar = frac ? `${whole}.${frac}` : `${whole}`;
-  return `${grouped} tinybar (${hbar} HBAR)`;
+  return `${grouped} tinybar (${frac ? `${whole}.${frac}` : `${whole}`} HBAR)`;
 }
 
-/** UTC clock time, so the same snapshot reads the same on every machine. */
-export function formatTime(iso: string | null): string {
-  if (iso === null) return "not yet";
-  const d = new Date(iso);
+/** Unix seconds -> `2026-12-03 18:32:55 UTC`. The zone is always stated. */
+export function formatUnix(seconds: number): string {
+  const d = new Date(seconds * 1000);
   if (Number.isNaN(d.getTime())) return "invalid time";
-  return `${d.toISOString().slice(11, 19)} UTC`;
+  return `${d.toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 
-export function formatDate(iso: string): string {
-  return new Date(iso).toISOString().slice(0, 10);
-}
-
-/** Seconds from the first step to this step, or null when either is missing. */
-export function offsetSeconds(first: string | null, at: string | null): number | null {
-  if (first === null || at === null) return null;
-  return Math.round((Date.parse(at) - Date.parse(first)) / 1000);
-}
-
-export const STATUS_LABEL: Record<MissionStatus, string> = {
+const STATUS_LABEL: Record<string, string> = {
   quoted: "Quoted",
   awaiting_approval: "Awaiting approval",
   rejected: "Rejected",
   delivered: "Delivered",
 };
 
-export interface DeliveryInfo {
-  label: string;
-  detail: string;
+/** Known statuses get a label; anything else stays neutral and shows its raw value. */
+export function statusLabel(status: string): string {
+  return STATUS_LABEL[status] ?? `Unrecognised status "${status}"`;
 }
 
-/** Delivery state shown to the owner, derived from the snapshot status. */
-export function deliveryOf(s: Snapshot): DeliveryInfo {
+export function isKnownStatus(status: string): boolean {
+  return status in STATUS_LABEL;
+}
+
+const REASON_TEXT: Record<string, string> = {
+  within_budget_and_deadline: "The quote fits the buyer's ceiling and the delivery window.",
+  over_budget: "The quote is higher than the buyer's ceiling.",
+  deadline_too_short: "The estimated work time is longer than the delivery window.",
+  awaiting_spending_approval: "Waiting for the owner to approve the spend.",
+};
+
+/** Plain-language reason for a guard code, or null when the code is unknown. */
+export function reasonText(code: string): string | null {
+  return REASON_TEXT[code] ?? null;
+}
+
+export const DECISION_LABEL: Record<string, string> = {
+  approved: "Approved",
+  denied: "Denied",
+  pending: "Pending",
+};
+
+export type PaymentState =
+  | { kind: "none" }
+  | { kind: "mismatch"; receipt: Receipt }
+  | { kind: "pending"; receipt: Receipt }
+  | { kind: "settled"; receipt: Receipt }
+  | { kind: "unknown"; receipt: Receipt };
+
+/** Payment is judged from the receipt alone, and only if it belongs to this order. */
+export function paymentOf(s: Snapshot): PaymentState {
+  const r = s.receipt;
+  if (r === null) return { kind: "none" };
+  if (r.order_id !== s.order_id) return { kind: "mismatch", receipt: r };
+  if (r.status === "pending_reconciliation") return { kind: "pending", receipt: r };
+  if (r.status === "settled") return { kind: "settled", receipt: r };
+  return { kind: "unknown", receipt: r };
+}
+
+/** Delivery follows the mission status only. A settled payment never implies delivery. */
+export function deliveryOf(s: Snapshot): { label: string; note: string; delivered: boolean } {
   switch (s.status) {
     case "delivered":
-      return { label: "Delivered", detail: "The worker returned its result." };
+      return { label: "Delivered", note: "The mission reports that the result was delivered.", delivered: true };
     case "rejected":
-      return { label: "Not delivered", detail: "The order was rejected, so no work ran." };
-    case "awaiting_approval":
-      return { label: "Not started", detail: "Work starts after the spend is approved." };
+      return { label: "Not delivered", note: "The order was rejected, so no work ran.", delivered: false };
     case "quoted":
-      return { label: "Not started", detail: "Quoted. No worker or payment yet." };
+    case "awaiting_approval":
+      return { label: "Not delivered yet", note: "Delivery has not happened.", delivered: false };
+    default:
+      return { label: "Not confirmed", note: `Status "${s.status}" is not one this page knows, so delivery is not claimed.`, delivered: false };
   }
-}
-
-export function receiptStatus(s: Snapshot): string {
-  if (s.receipt) return "Receipt on file";
-  if (s.status === "rejected") return "No receipt. Nothing was paid because the order was rejected.";
-  if (s.status === "delivered") return "No receipt in this snapshot, although the order is marked delivered.";
-  return "No receipt yet. Payment has not happened.";
 }

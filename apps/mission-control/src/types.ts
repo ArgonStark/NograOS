@@ -1,51 +1,56 @@
-// Mirrors the mission snapshot described in contracts/order-v1.md.
-
-export type MissionStatus =
-  | "quoted"
-  | "awaiting_approval"
-  | "rejected"
-  | "delivered";
-
-export type GuardDecision = "pending" | "approved" | "rejected";
-
-export type StepOutcome = "done" | "failed" | "skipped" | "pending";
+// Shape of the JSON that `nogra-intake` prints (see contracts/order-v1.md and
+// crates/nogra-intake/src/main.rs), plus the receipt from the payment adapter
+// (packages/payments/adapter.ts). Status strings are kept as plain strings
+// because later stages add values this page does not know yet.
 
 export interface Guard {
-  decision: GuardDecision;
+  decision: string;
+  /** Machine-readable reason code, e.g. `over_budget`. */
   reason: string;
 }
 
 export interface Step {
-  name: string;
-  /** ISO 8601 timestamp; null when the step has not happened. */
-  at: string | null;
-  outcome: StepOutcome;
-  detail?: string;
+  status: string;
+  /** Unix time in seconds. */
+  at_unix_s: number;
+}
+
+export interface Quote {
+  network: string;
+  asset: string;
+  /** Unsigned base-10 integer string in the asset's smallest unit. */
+  amount_atomic: string;
+  estimated_cost_atomic: string;
+  estimated_seconds: number;
+  /** Unix time in seconds. */
+  deadline_unix_s: number;
 }
 
 export interface Receipt {
+  order_id: string;
   network: string;
   asset: string;
-  /** Unsigned base-10 integer string, in the asset's smallest unit. */
   amount_atomic: string;
   recipient: string;
+  /** `pending_reconciliation` or `settled`; other values are shown raw. */
+  status: string;
   transaction_id: string;
 }
 
 export interface Snapshot {
   order_id: string;
   mission_id: string;
-  worker: string | null;
-  status: MissionStatus;
+  status: string;
   guard: Guard;
   steps: Step[];
+  worker: string | null;
   receipt: Receipt | null;
+  quote: Quote | null;
 }
 
-/** Where a snapshot came from. Demo entries are never shown as live orders. */
-export type SnapshotKind = "demo" | "provided";
-
-export interface SnapshotEntry {
-  kind: SnapshotKind;
-  snapshot: Snapshot;
+/** Where the snapshot on screen came from. */
+export interface Source {
+  kind: "demo" | "imported";
+  /** Sample title for demo data, file name for an imported file. */
+  label: string;
 }

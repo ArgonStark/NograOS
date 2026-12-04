@@ -1,0 +1,25 @@
+{
+  "order_id": "demo-large",
+  "mission_id": "mission-demo-large",
+  "status": "quoted",
+  "guard": {
+    "decision": "approved",
+    "reason": "within_budget_and_deadline"
+  },
+  "steps": [
+    {
+      "status": "quoted",
+      "at_unix_s": 1796324875
+    }
+  ],
+  "worker": null,
+  "receipt": null,
+  "quote": {
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "9223372036854775807",
+    "estimated_cost_atomic": "7686143364045646505",
+    "estimated_seconds": 3,
+    "deadline_unix_s": 1796324935
+  }
+}

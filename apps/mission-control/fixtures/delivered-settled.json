@@ -1,0 +1,41 @@
+{
+  "order_id": "demo-delivered",
+  "mission_id": "mission-demo-delivered",
+  "status": "delivered",
+  "guard": {
+    "decision": "approved",
+    "reason": "within_budget_and_deadline"
+  },
+  "steps": [
+    {
+      "status": "quoted",
+      "at_unix_s": 1796324275
+    },
+    {
+      "status": "awaiting_approval",
+      "at_unix_s": 1796324279
+    },
+    {
+      "status": "delivered",
+      "at_unix_s": 1796324295
+    }
+  ],
+  "worker": "acer",
+  "receipt": {
+    "order_id": "demo-delivered",
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "recipient": "0.0.1000001",
+    "status": "settled",
+    "transaction_id": "0.0.1000003@1796324290.000000000"
+  },
+  "quote": {
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "estimated_cost_atomic": "3500",
+    "estimated_seconds": 3,
+    "deadline_unix_s": 1796324335
+  }
+}

@@ -1,93 +1,122 @@
-import type {
-  Guard,
-  GuardDecision,
-  MissionStatus,
-  Receipt,
-  Snapshot,
-  Step,
-  StepOutcome,
-} from "./types";
+import type { Guard, Quote, Receipt, Snapshot, Step } from "./types";
 
-const STATUSES: MissionStatus[] = [
-  "quoted",
-  "awaiting_approval",
-  "rejected",
-  "delivered",
-];
-const DECISIONS: GuardDecision[] = ["pending", "approved", "rejected"];
-const OUTCOMES: StepOutcome[] = ["done", "failed", "skipped", "pending"];
+export type ParseResult =
+  | { ok: true; snapshot: Snapshot }
+  | { ok: false; errors: string[] };
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+const AMOUNT = /^(0|[1-9][0-9]*)$/;
 
-function str(v: unknown, field: string): string {
-  if (typeof v !== "string") throw new Error(`${field} must be a string`);
-  return v;
-}
-
-function oneOf<T extends string>(v: unknown, allowed: T[], field: string): T {
-  if (typeof v === "string" && (allowed as string[]).includes(v)) return v as T;
-  throw new Error(`${field} must be one of ${allowed.join(", ")}`);
-}
-
-function parseGuard(v: unknown): Guard {
-  if (!isRecord(v)) throw new Error("guard must be an object");
-  return {
-    decision: oneOf(v.decision, DECISIONS, "guard.decision"),
-    reason: str(v.reason, "guard.reason"),
-  };
-}
-
-function parseStep(v: unknown, i: number): Step {
-  if (!isRecord(v)) throw new Error(`steps[${i}] must be an object`);
-  const at = v.at ?? null;
-  if (at !== null && Number.isNaN(Date.parse(str(at, `steps[${i}].at`)))) {
-    throw new Error(`steps[${i}].at must be an ISO timestamp`);
+class Collector {
+  errors: string[] = [];
+  fail(path: string, why: string): void {
+    this.errors.push(`${path}: ${why}`);
   }
-  const step: Step = {
-    name: str(v.name, `steps[${i}].name`),
-    at: at as string | null,
-    outcome: oneOf(v.outcome, OUTCOMES, `steps[${i}].outcome`),
-  };
-  if (v.detail !== undefined) step.detail = str(v.detail, `steps[${i}].detail`);
-  return step;
+  str(o: Obj, key: string, path: string): string {
+    const v = o[key];
+    if (typeof v === "string" && v.length > 0) return v;
+    this.fail(`${path}${key}`, typeof v === "string" ? "must not be empty" : "must be a string");
+    return "";
+  }
+  amount(o: Obj, key: string, path: string): string {
+    const v = o[key];
+    if (typeof v === "string" && AMOUNT.test(v)) return v;
+    this.fail(`${path}${key}`, "must be a base-10 integer written as a string, such as \"4200\"");
+    return "0";
+  }
+  seconds(o: Obj, key: string, path: string): number {
+    const v = o[key];
+    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
+    this.fail(`${path}${key}`, "must be a whole number of seconds");
+    return 0;
+  }
 }
 
-function parseReceipt(v: unknown): Receipt {
-  if (!isRecord(v)) throw new Error("receipt must be an object or null");
-  const amount = str(v.amount_atomic, "receipt.amount_atomic");
-  if (!/^(0|[1-9][0-9]*)$/.test(amount)) {
-    throw new Error("receipt.amount_atomic must be a base-10 integer string");
+function guard(c: Collector, v: unknown): Guard {
+  if (!isObj(v)) {
+    c.fail("guard", "must be an object");
+    return { decision: "", reason: "" };
+  }
+  return { decision: c.str(v, "decision", "guard."), reason: c.str(v, "reason", "guard.") };
+}
+
+function steps(c: Collector, v: unknown): Step[] {
+  if (!Array.isArray(v)) {
+    c.fail("steps", "must be a list");
+    return [];
+  }
+  return v.map((s, i) => {
+    const path = `steps[${i}].`;
+    if (!isObj(s)) {
+      c.fail(`steps[${i}]`, "must be an object");
+      return { status: "", at_unix_s: 0 };
+    }
+    return { status: c.str(s, "status", path), at_unix_s: c.seconds(s, "at_unix_s", path) };
+  });
+}
+
+function quote(c: Collector, v: unknown): Quote | null {
+  if (v === null || v === undefined) return null;
+  if (!isObj(v)) {
+    c.fail("quote", "must be an object or null");
+    return null;
   }
   return {
-    network: str(v.network, "receipt.network"),
-    asset: str(v.asset, "receipt.asset"),
-    amount_atomic: amount,
-    recipient: str(v.recipient, "receipt.recipient"),
-    transaction_id: str(v.transaction_id, "receipt.transaction_id"),
+    network: c.str(v, "network", "quote."),
+    asset: c.str(v, "asset", "quote."),
+    amount_atomic: c.amount(v, "amount_atomic", "quote."),
+    estimated_cost_atomic: c.amount(v, "estimated_cost_atomic", "quote."),
+    estimated_seconds: c.seconds(v, "estimated_seconds", "quote."),
+    deadline_unix_s: c.seconds(v, "deadline_unix_s", "quote."),
   };
 }
 
-/** Validates untrusted JSON. Throws an Error naming the first bad field. */
-export function parseSnapshot(input: unknown): Snapshot {
-  if (!isRecord(input)) throw new Error("snapshot must be an object");
-  if (!Array.isArray(input.steps ?? [])) {
-    throw new Error("steps must be an array");
+function receipt(c: Collector, v: unknown): Receipt | null {
+  if (v === null || v === undefined) return null;
+  if (!isObj(v)) {
+    c.fail("receipt", "must be an object or null");
+    return null;
   }
-  const steps = ((input.steps as unknown[]) ?? []).map(parseStep);
-  const receipt =
-    input.receipt === null || input.receipt === undefined
-      ? null
-      : parseReceipt(input.receipt);
-  const worker = input.worker ?? null;
   return {
-    order_id: str(input.order_id, "order_id"),
-    mission_id: str(input.mission_id, "mission_id"),
-    worker: worker === null ? null : str(worker, "worker"),
-    status: oneOf(input.status, STATUSES, "status"),
-    guard: parseGuard(input.guard),
-    steps,
-    receipt,
+    order_id: c.str(v, "order_id", "receipt."),
+    network: c.str(v, "network", "receipt."),
+    asset: c.str(v, "asset", "receipt."),
+    amount_atomic: c.amount(v, "amount_atomic", "receipt."),
+    recipient: c.str(v, "recipient", "receipt."),
+    status: c.str(v, "status", "receipt."),
+    transaction_id: c.str(v, "transaction_id", "receipt."),
   };
+}
+
+/** Validates an already-parsed JSON value. Lists every problem it finds. */
+export function validateSnapshot(input: unknown): ParseResult {
+  if (!isObj(input)) return { ok: false, errors: ["The file must hold one JSON object."] };
+  const c = new Collector();
+  const w = input.worker;
+  if (w !== null && w !== undefined && typeof w !== "string") c.fail("worker", "must be a string or null");
+  const snapshot: Snapshot = {
+    order_id: c.str(input, "order_id", ""),
+    mission_id: c.str(input, "mission_id", ""),
+    status: c.str(input, "status", ""),
+    guard: guard(c, input.guard),
+    steps: steps(c, input.steps),
+    worker: typeof w === "string" && w.length > 0 ? w : null,
+    receipt: receipt(c, input.receipt),
+    quote: quote(c, input.quote),
+  };
+  return c.errors.length === 0 ? { ok: true, snapshot } : { ok: false, errors: c.errors };
+}
+
+/** Parses the text of a snapshot file. Never throws. */
+export function parseSnapshotText(text: string): ParseResult {
+  let json: unknown;
+  try {
+    // A UTF-8 byte order mark would make JSON.parse fail on an otherwise good file.
+    json = JSON.parse(text.replace(/^﻿/, ""));
+  } catch (err) {
+    const why = err instanceof Error ? err.message : "unreadable";
+    return { ok: false, errors: [`This is not valid JSON (${why}).`] };
+  }
+  return validateSnapshot(json);
 }

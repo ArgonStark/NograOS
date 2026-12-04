@@ -1,128 +1,36 @@
-import type { SnapshotEntry } from "./types";
+import awaiting from "../fixtures/awaiting-approval.json";
+import delivered from "../fixtures/delivered-settled.json";
+import large from "../fixtures/large-amount.json";
+import pending from "../fixtures/payment-pending.json";
+import quoted from "../fixtures/quoted.json";
+import mismatch from "../fixtures/receipt-mismatch.json";
+import deadline from "../fixtures/rejected-deadline-too-short.json";
+import overBudget from "../fixtures/rejected-over-budget.json";
+import { validateSnapshot } from "./snapshot";
+import type { Snapshot } from "./types";
 
-// Sample data for local development. Every value here is made up,
-// including the receipt: no payment was ever made.
+export interface DemoSample {
+  id: string;
+  title: string;
+  /** One line saying what the sample shows. */
+  blurb: string;
+  snapshot: Snapshot;
+}
 
-export const DEMO_ENTRIES: SnapshotEntry[] = [
-  {
-    kind: "demo",
-    snapshot: {
-      order_id: "demo-001",
-      mission_id: "mission-001",
-      worker: "acer",
-      status: "awaiting_approval",
-      guard: { decision: "pending", reason: "Awaiting spending approval" },
-      steps: [
-        {
-          name: "Order received",
-          at: "2026-05-01T09:00:00Z",
-          outcome: "done",
-          detail: "Evidence extraction, 2 documents",
-        },
-        {
-          name: "Quote prepared",
-          at: "2026-05-01T09:00:01Z",
-          outcome: "done",
-          detail: "4200 tinybar quoted, within the 10000 ceiling",
-        },
-        {
-          name: "Spending approval",
-          at: null,
-          outcome: "pending",
-          detail: "The owner has not approved this spend yet",
-        },
-        { name: "Worker execution", at: null, outcome: "pending" },
-        { name: "Payment receipt", at: null, outcome: "pending" },
-      ],
-      receipt: null,
-    },
-  },
-  {
-    kind: "demo",
-    snapshot: {
-      order_id: "demo-002",
-      mission_id: "mission-002",
-      worker: null,
-      status: "rejected",
-      guard: {
-        decision: "rejected",
-        reason: "Quote of 4200 tinybar exceeds the buyer ceiling of 4199",
-      },
-      steps: [
-        {
-          name: "Order received",
-          at: "2026-05-01T09:05:00Z",
-          outcome: "done",
-          detail: "Evidence extraction, 2 documents",
-        },
-        {
-          name: "Quote prepared",
-          at: "2026-05-01T09:05:01Z",
-          outcome: "done",
-          detail: "4200 tinybar quoted",
-        },
-        {
-          name: "Budget check",
-          at: "2026-05-01T09:05:01Z",
-          outcome: "failed",
-          detail: "Quote is over the buyer ceiling",
-        },
-        { name: "Worker execution", at: null, outcome: "skipped" },
-        { name: "Payment receipt", at: null, outcome: "skipped" },
-      ],
-      receipt: null,
-    },
-  },
-  {
-    kind: "demo",
-    snapshot: {
-      order_id: "demo-003",
-      mission_id: "mission-003",
-      worker: "acer",
-      status: "delivered",
-      guard: {
-        decision: "approved",
-        reason: "Quote of 4200 tinybar is within the ceiling of 10000",
-      },
-      steps: [
-        {
-          name: "Order received",
-          at: "2026-05-01T09:10:00Z",
-          outcome: "done",
-          detail: "Evidence extraction, 2 documents",
-        },
-        {
-          name: "Quote prepared",
-          at: "2026-05-01T09:10:01Z",
-          outcome: "done",
-          detail: "4200 tinybar quoted",
-        },
-        {
-          name: "Spending approval",
-          at: "2026-05-01T09:10:09Z",
-          outcome: "done",
-          detail: "Approved by the owner",
-        },
-        {
-          name: "Worker execution",
-          at: "2026-05-01T09:10:12Z",
-          outcome: "done",
-          detail: "2 rows returned in 3 seconds",
-        },
-        {
-          name: "Payment receipt",
-          at: "2026-05-01T09:10:20Z",
-          outcome: "done",
-          detail: "Sample receipt, not a real transaction",
-        },
-      ],
-      receipt: {
-        network: "hedera:mainnet",
-        asset: "0.0.0",
-        amount_atomic: "4200",
-        recipient: "0.0.1000001",
-        transaction_id: "0.0.1000002@1777626620.000000000",
-      },
-    },
-  },
+function sample(id: string, title: string, blurb: string, raw: unknown): DemoSample {
+  const result = validateSnapshot(raw);
+  if (!result.ok) throw new Error(`Demo fixture "${id}" is invalid: ${result.errors.join("; ")}`);
+  return { id, title, blurb, snapshot: result.snapshot };
+}
+
+// The JSON files live in fixtures/ so they can also be opened with "Open snapshot".
+export const DEMO_SAMPLES: DemoSample[] = [
+  sample("quoted", "Quoted", "Approved quote, no worker, no receipt", quoted),
+  sample("over-budget", "Rejected: over budget", "Quote above the buyer's ceiling", overBudget),
+  sample("deadline", "Rejected: deadline too short", "Work cannot finish in the window", deadline),
+  sample("awaiting", "Awaiting approval", "Owner has not approved the spend", awaiting),
+  sample("pending", "Payment pending", "Receipt waiting for confirmation", pending),
+  sample("delivered", "Delivered and settled", "Payment confirmed, result delivered", delivered),
+  sample("mismatch", "Receipt for another order", "Receipt order_id does not match", mismatch),
+  sample("large", "Very large amount", "Amount beyond JavaScript's safe integers", large),
 ];

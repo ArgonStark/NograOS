@@ -1,0 +1,33 @@
+{
+  "order_id": "demo-pending",
+  "mission_id": "mission-demo-pending",
+  "status": "quoted",
+  "guard": {
+    "decision": "approved",
+    "reason": "within_budget_and_deadline"
+  },
+  "steps": [
+    {
+      "status": "quoted",
+      "at_unix_s": 1796323975
+    }
+  ],
+  "worker": null,
+  "receipt": {
+    "order_id": "demo-pending",
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "recipient": "0.0.1000001",
+    "status": "pending_reconciliation",
+    "transaction_id": "0.0.1000002@1796323980.000000000"
+  },
+  "quote": {
+    "network": "hedera:mainnet",
+    "asset": "0.0.0",
+    "amount_atomic": "4200",
+    "estimated_cost_atomic": "3500",
+    "estimated_seconds": 3,
+    "deadline_unix_s": 1796324035
+  }
+}
