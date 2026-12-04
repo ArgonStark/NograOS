@@ -91,7 +91,8 @@ function hostedFacilitator(
       // claim and reconciles ambiguous outcomes by this same transaction ID.
       verifiedRequests.delete(payment);
       const result = await post('settle', verified.body);
-      if ((provider === 'AMNT' && result.get('payer')?.value !== verified.payer) ||
+      const checkPayer = provider === 'AMNT' || result.has('payer');
+      if ((checkPayer && result.get('payer')?.value !== verified.payer) ||
           result.get('success')?.value !== true || result.get('network')?.value !== 'hedera:mainnet' ||
           result.get('transaction')?.value !== verified.transactionId) {
         throw new Error(`${provider} settlement unconfirmed`);

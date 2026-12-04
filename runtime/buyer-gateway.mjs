@@ -152,6 +152,11 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
         // A queue restored independently from this ledger can revoke or change a binding.
         const binding = await upstream(intakePort, `/api/orders/${id}/result-binding`, 'HEAD', { authorization: `Bearer ${reader}` });
         if (binding.status !== 204) return reply(res, binding.status === 404 ? 404 : 503);
+        // The text-inference pilot offers only quote, capacity and private result reads.
+        // Treat every typed binding as gated until checkout supports that contract.
+        if (binding.headers['nogra-order-service'] !== undefined) {
+          return reply(res, 503, Buffer.from('{"error":"payments_disabled"}'));
+        }
       }
       const result = await upstream(port, req.url, method, headers, body);
       if (kind === 'quote' && access === 201 && [400, 409, 413, 415].includes(result.status)) {

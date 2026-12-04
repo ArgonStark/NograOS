@@ -16,6 +16,7 @@ import threading
 import time
 
 import context_channel
+import inference_quotes
 from serve import read_delivery
 
 MAX_BODY = 256 * 1024
@@ -48,20 +49,24 @@ def result_digest(value):
     return hashlib.sha256(bytes.fromhex(value)).hexdigest()
 
 
-def read_buyer_result(database, order_id, digest, *, binding_only=False):
-    missing = (404, b'{"error":"result_unavailable"}')
+def read_buyer_result(database, order_id, digest, *, binding_only=False, text_inference=False):
+    missing = (404, b'{"error":"result_unavailable"}', None)
     if not Path(database).is_file():
         return missing
     with closing(sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='result_readers' AND type='table'").fetchone():
             return missing
-        reader = db.execute("""SELECT token_digest FROM result_readers JOIN admissions USING(order_id)
+        reader = db.execute("""SELECT token_digest,snapshot_json FROM result_readers JOIN admissions USING(order_id)
                                WHERE order_id=?""", (order_id,)).fetchone()
         if not reader or not hmac.compare_digest(reader[0], digest):
             return missing
+        snapshot = json.loads(reader[1])
+        is_inference = isinstance(snapshot, dict) and snapshot.get("service_id") == "text-inference"
+        if is_inference and not text_inference:
+            return missing
         if binding_only:
-            return 204, b""
+            return 204, b"", "text-inference" if is_inference else None
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='paid_deliveries' AND type='table'").fetchone():
             return missing
         if not db.execute("SELECT 1 FROM paid_deliveries WHERE order_id=?", (order_id,)).fetchone():
@@ -72,12 +77,18 @@ def read_buyer_result(database, order_id, digest, *, binding_only=False):
         result = json.loads(delivery[5])
         if not isinstance(result, dict) or result.get("order_id") != order_id:
             raise ValueError("stored result does not match the admission")
-        return 200, delivery[5].encode("utf-8")
+        if is_inference:
+            from inference_queue import check_delivered
+            check_delivered(db, order_id, result)
+        return 200, delivery[5].encode("utf-8"), None
 
 
-def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False, min_order_tinybar=None):
+def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False,
+                min_order_tinybar=None, text_inference=False):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
         raise ValueError("Set NOGRA_INTAKE_TOKEN to a dedicated random alphanumeric token of at least 32 characters.")
+    if text_inference and not buyer_results:
+        raise ValueError("text-inference quotes require private buyer results")
     command = [binary]
     if min_order_tinybar is not None:
         if (not isinstance(min_order_tinybar, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", min_order_tinybar)
@@ -111,7 +122,7 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
         def log_message(self, fmt, *args):
             pass
 
-        def reply(self, status, data, *, result_link=None, allow=None):
+        def reply(self, status, data, *, result_link=None, allow=None, order_service=None):
             self.close_connection = True
             try:
                 self.send_response(status)
@@ -123,6 +134,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                     self.send_header("Allow", allow)
                 if result_link:
                     self.send_header("Link", f'<{result_link}>; rel="result"')
+                if order_service:
+                    self.send_header("Nogra-Order-Service", order_service)
                 self.end_headers()
                 if self.command != "HEAD" and status != 204:
                     self.wfile.write(data)
@@ -150,9 +163,10 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             if not match:
                 return self.reply(401, b'{"error":"unauthorized"}')
             try:
-                status, data = read_buyer_result(database, route[1], result_digest(match[1]),
-                                                     binding_only=route[2] == "result-binding")
-                return self.reply(status, data)
+                status, data, service = read_buyer_result(database, route[1], result_digest(match[1]),
+                                                          binding_only=route[2] == "result-binding",
+                                                          text_inference=text_inference)
+                return self.reply(status, data, order_service=service)
             except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
                 return self.reply(503, b'{"error":"result_unavailable"}')
 
@@ -189,8 +203,18 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
             if time.monotonic() >= self.deadline or len(raw) != size:
                 return self.reply(400, b'{"error":"incomplete_request"}')
 
+            inference_order = False
+            if text_inference:
+                try:
+                    supplied = json.loads(raw.decode("utf-8"))
+                    inference_order = isinstance(supplied, dict) and supplied.get("service_id") == "text-inference"
+                except (ValueError, RecursionError):
+                    return self.reply(400, b'{"error":"invalid_order"}')
+                if inference_order and reader is None:
+                    return self.reply(400, b'{"error":"result_token_required"}')
             try:
-                args = [*command, "--stdin-with-result", database, reader] if reader else [*command, "--stdin", database]
+                bound_flag = "--stdin-text-inference-with-result" if inference_order else "--stdin-with-result"
+                args = [*command, bound_flag, database, reader] if reader else [*command, "--stdin", database]
                 proc = subprocess.run(args, input=raw, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env={}, timeout=10)
             except (OSError, subprocess.TimeoutExpired):
@@ -201,18 +225,29 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 return self.reply(409, b'{"error":"order_id_conflict"}')
             if proc.returncode != 0:
                 return self.reply(503, b'{"error":"intake_unavailable"}')
-            if request_context_check:
+            if request_context_check and not inference_order:
                 try:
                     request_quoted_check(database, raw, proc.stdout)
                 except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
                     return self.reply(503, b'{"error":"context_check_unavailable"}')
+            response = proc.stdout
             link = None
             if reader:
                 # The buyer already holds the token; the response carries only the authorized result path.
                 order = json.loads(proc.stdout)
                 if order["status"] == "quoted":
                     link = "/api/orders/" + order["order_id"] + "/result"
-            self.reply(200, proc.stdout, result_link=link)
+                    if inference_order:
+                        try:
+                            uri = Path(database).resolve().as_uri() + "?mode=rw"
+                            with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+                                db.execute("PRAGMA foreign_keys=ON")
+                                order["inference_capacity"] = inference_quotes.request_status(
+                                    db, order["order_id"], reader, time.time_ns())
+                        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
+                            order["inference_capacity"] = inference_quotes.UNAVAILABLE
+                        response = json.dumps(order).encode("utf-8")
+            self.reply(200, response, result_link=link)
 
     return Handler
 
@@ -227,12 +262,13 @@ if __name__ == "__main__":
                         help="request a private worker context check for each approved quote")
     parser.add_argument("--buyer-results", action="store_true",
                         help="bind a buyer-supplied result token to a new order and enable private result reads")
+    parser.add_argument("--text-inference", action="store_true", help="also accept v2 text-inference quotes")
     args = parser.parse_args()
     try:
         binary = args.intake_bin.resolve(strict=True)
         handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""),
                               request_context_check=args.request_context_check, buyer_results=args.buyer_results,
-                              min_order_tinybar=args.min_order_tinybar)
+                              min_order_tinybar=args.min_order_tinybar, text_inference=args.text_inference)
         with HTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     except (OSError, ValueError) as error:

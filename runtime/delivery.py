@@ -266,6 +266,8 @@ def dispatch_in_slot(db, worker, model, port):
             SELECT d.order_id, a.request_json, a.snapshot_json
             FROM deliveries d JOIN admissions a USING(order_id)
             WHERE d.state IN ('running','queued')
+              AND COALESCE(CASE WHEN json_valid(a.request_json)
+                  THEN json_extract(a.request_json,'$.version') END,1) = 1
             ORDER BY COALESCE(d.last_attempt_ns, d.queued_s * 1000000000), d.rowid LIMIT 1
         """).fetchone()
         if job is None:
