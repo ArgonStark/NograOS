@@ -26,9 +26,15 @@ A delivered result follows the [version 2 result schema](text-inference-result-v
 
 ## Private dispatch
 
-Start the private intake on loopback with `--buyer-results --text-inference` and its dedicated operator token. Send the v2 order to `POST /api/quotes`, with the buyer's independent 64-hex capability in `Nogra-Result-Token`. The priced admission and buyer binding commit together. The original CLI quote without a buyer token remains a local estimate.
+Start the private intake on loopback with `--buyer-results --text-inference` and its dedicated operator token. Send the v2 order to `POST /api/quotes`, with the buyer's independent 64-hex capability in `Nogra-Result-Token`. The priced admission and buyer binding commit together. The original CLI quote without a buyer token remains a local estimate. `--request-context-check` can still schedule v1 extraction checks on the same intake.
 
-On the queue host serve the same orders database with the existing private worker credential. Configure the checkout recipient, pinned worker profile and authenticated capacity window.
+For the [public quote pilot](order-v1.md#text-inference-quotes), start the worker listener with `--text-inference`, a pinned profile and a capacity window. Leave the settled recipient unset for quote-only operation. Run the authenticated worker on the dedicated model port to measure pending prompts and publish idle offers.
+
+```sh
+python3 runtime/worker_channel.py check-inference-quotes --model-port 8080 --watch
+```
+
+For settlement handoff, serve the same database with the private worker credential and the configured recipient.
 
 ```sh
 python3 runtime/worker_channel.py serve orders.sqlite3 --text-inference \

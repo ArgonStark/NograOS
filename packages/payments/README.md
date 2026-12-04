@@ -45,6 +45,18 @@ node packages/payments/market-buyer.ts result "$session_dir/session.json"
 
 The CLI checks the quote against the ceiling and checks a 402 challenge against the quote amount, resource URL and order ID. It shows the advertised `checkout_mode` and terms. `challenge-only` means the gateway is offering an unsigned preview. `result` checks once per invocation. Its 404 covers a missing, pending or inaccessible result. Exit 0 means a valid challenge or delivered result, exit 1 means an unavailable or rejected operation, and exit 2 means invalid command usage. The client uses unsigned requests throughout. [Buyer gateway contract](../../deploy/web/buyer-gateway.md)
 
+### Quote a text-inference order
+
+Use the [version 2 quote example](../../contracts/examples/text-inference-quote.json) with the same CLI. Replace its prompt and tinybar ceiling with your own. The example uses `nogra-local` and a cap of 32 output tokens.
+
+```sh
+session_dir=$(mktemp -d)
+node packages/payments/market-buyer.ts inquire https://nograos.com contracts/examples/text-inference-quote.json "$session_dir/session.json"
+node packages/payments/market-buyer.ts result "$session_dir/session.json"
+```
+
+In v2, `inquire` returns the price and `inference_capacity` without requesting checkout. A quote within budget exits 0 even when capacity is unavailable. Retry with the same input bytes, origin and session file. `result` verifies the typed output, reported usage and UTF-8 SHA-256 before printing them. [Public inference quote contract](../../contracts/order-v1.md#text-inference-quotes)
+
 ### Prepare an unsigned payment draft
 
 Use `prepareBuyerPaymentDraft` from `buyer-draft.ts` with the actual HTTP 402 response. It reads the base64 x402 v2 `PAYMENT-REQUIRED` header. The caller must independently obtain the exact resource URL and order ID from its admission, the merchant recipient and facilitator fee-payer account IDs from trusted configuration, the buyer's own numeric debit account, a positive tinybar spending ceiling as a decimal string, and the intended mainnet node account IDs. Copying these expectations from the challenge would let the sender choose both sides of the comparison.
