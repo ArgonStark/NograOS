@@ -23,10 +23,9 @@ MERCHANT = "0.0.1234"
 FACILITATOR_FIXTURE = """
 import { DatabaseSync } from 'node:sqlite';
 import { createPaymentEndpoint } from './packages/payments/adapter.ts';
-const [file, orderId, amountAtomic, mode] = process.argv.slice(1);
+const [file, orderId, amountAtomic, mode, transaction] = process.argv.slice(1);
 const db = new DatabaseSync(file);
 const resourceUrl = 'https://worker.example/jobs/' + orderId;
-const transaction = '0.0.5678@1700000000.000000001';
 const quote = {orderId, amountAtomic, resourceUrl, asset:'0.0.0', recipient:'0.0.1234', feePayer:'0.0.5678'};
 let settleCalls = 0;
 const handle = createPaymentEndpoint(quote, {
@@ -73,9 +72,9 @@ class PaidAdmissionFixture(unittest.TestCase):
         self.db = sqlite3.connect(self.file)
         self.addCleanup(self.db.close)
 
-    def pay(self, mode="settled", amount=None):
+    def pay(self, mode="settled", amount=None, *, order_id=None, transaction="0.0.5678@1700000000.000000001"):
         data = subprocess.check_output(["node", "--input-type=module", "-e", FACILITATOR_FIXTURE,
-                                       self.file, self.order_id, amount or self.amount, mode], cwd=ROOT)
+                                       self.file, order_id or self.order_id, amount or self.amount, mode, transaction], cwd=ROOT)
         return json.loads(data)
 
 
@@ -173,9 +172,15 @@ class SettledDispatchTests(PaidAdmissionFixture):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paid_deliveries").fetchone()[0], 0)
 
 class SettlementRecoveryTests(PaidAdmissionFixture):
+    @classmethod
+    def setUpClass(cls):
+        metadata = subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--no-deps",
+                                            "--format-version", "1"], cwd=ROOT)
+        cls.intake_bin = Path(json.loads(metadata)["target_directory"]) / "debug/nogra-intake"
+
     def recover(self, status=0):
         proc = subprocess.run([sys.executable, ROOT / "runtime/delivery.py", self.file, "recover-settled",
-                               "--recipient", MERCHANT], capture_output=True, text=True)
+                               "--recipient", MERCHANT, "--intake-bin", self.intake_bin], capture_output=True, text=True)
         self.assertEqual(proc.returncode, status, proc.stderr)
         return json.loads(proc.stdout)
 
@@ -230,6 +235,41 @@ class SettlementRecoveryTests(PaidAdmissionFixture):
         self.assertEqual(self.db.execute("SELECT order_id FROM deliveries ORDER BY order_id").fetchall(),
                          [("d-demo",), (self.order_id,)])
         self.assertEqual(self.db.execute("SELECT * FROM payment_attempts ORDER BY order_id").fetchall(), attempts)
+
+    def test_non_executable_stored_request_skips_only_that_order(self):
+        self.pay()
+        healthy = dict(self.order, order_id="z-healthy")
+        snapshot = json.loads(subprocess.check_output(
+            ["cargo", "run", "--quiet", "--offline", "--locked", "-p", "nogra-intake", "--", "--stdin", self.file],
+            input=json.dumps(healthy).encode(), cwd=ROOT))
+        self.pay(amount=snapshot["quote"]["amount_atomic"], order_id=healthy["order_id"],
+                 transaction="0.0.5678@1700000000.000000002")
+        damaged = dict(self.order)
+        del damaged["documents"]
+        with self.db:
+            self.db.execute("UPDATE admissions SET request_json=? WHERE order_id=?",
+                            (json.dumps(damaged), self.order_id))
+        self.assertEqual(self.recover(status=2), {"queued": [healthy["order_id"]], "missing_tables": [],
+                                                 "needs_review": [{"order_id": self.order_id, "reason": "invalid"}]})
+        with patch("delivery.infer", return_value={"answer": None, "evidence": None}):
+            self.assertEqual(dispatch(self.db, "local", "fixture", 0)["order_id"], healthy["order_id"])
+        self.assertEqual(self.db.execute("SELECT order_id,state FROM deliveries").fetchall(),
+                         [(healthy["order_id"], "delivered")])
+
+    def test_same_transaction_with_altered_stored_receipt_is_reported_without_repair(self):
+        receipt = self.pay()
+        self.assertEqual(self.recover()["queued"], [self.order_id])
+        with patch("delivery.infer", return_value={"answer": None, "evidence": None}):
+            self.assertEqual(dispatch(self.db, "local", "fixture", 0)["status"], "delivered")
+        damaged = json.dumps(dict(receipt, amount_atomic="1"))
+        with self.db:
+            self.db.execute("UPDATE paid_deliveries SET receipt_json=? WHERE order_id=?", (damaged, self.order_id))
+        before = self.db.execute("SELECT * FROM deliveries").fetchall()
+        self.assertEqual(self.recover(status=2), {"queued": [], "missing_tables": [],
+                                                 "needs_review": [{"order_id": self.order_id, "reason": "conflict"}]})
+        self.assertEqual(self.db.execute("SELECT transaction_id,receipt_json FROM paid_deliveries").fetchall(),
+                         [(receipt["transaction_id"], damaged)])
+        self.assertEqual(self.db.execute("SELECT * FROM deliveries").fetchall(), before)
 
     def test_transaction_already_linked_elsewhere_rolls_back_the_new_delivery(self):
         receipt = self.pay()

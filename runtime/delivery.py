@@ -8,12 +8,15 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workers/local"))
 from extract import infer, verify_row
 
+
+DEFAULT_INTAKE_BIN = Path(__file__).resolve().parents[1] / "target/debug/nogra-intake"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deliveries (
@@ -84,7 +87,18 @@ def settled_receipt(db, order_id, quote, recipient):
             "transaction_id": row[1]}
 
 
-def enqueue(db, order_id, recipient=None):
+def validate_stored_request(raw, intake_bin):
+    if not isinstance(raw, str):
+        raise ValueError("invalid stored request")
+    result = subprocess.run([intake_bin, "--validate-stdin"], input=raw.encode("utf-8"),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode == 2:
+        raise ValueError("stored request violates the order contract")
+    if result.returncode:
+        raise OSError("intake validator failed")
+
+
+def enqueue(db, order_id, recipient=None, *, intake_bin=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT snapshot_json,request_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
@@ -102,11 +116,21 @@ def enqueue(db, order_id, recipient=None):
                 raise ValueError("invalid admission deadline")
             receipt = settled_receipt(db, order_id, snapshot["quote"], recipient)
         if existing:
-            prior = db.execute("SELECT receipt_json FROM paid_deliveries WHERE order_id=?",
+            prior = db.execute("SELECT transaction_id,receipt_json FROM paid_deliveries WHERE order_id=?",
                                (order_id,)).fetchone()
-            if (json.loads(prior[0]) if prior else None) != receipt:
+            if prior is not None:
+                try:
+                    matches = (receipt is not None and prior[0] == receipt["transaction_id"]
+                               and json.loads(prior[1]) == receipt)
+                except (ValueError, TypeError, RecursionError):
+                    matches = False
+            else:
+                matches = receipt is None
+            if not matches:
                 raise PaymentConflict("order already queued with different payment terms")
             return existing[0]
+        if intake_bin is not None:
+            validate_stored_request(row[1], intake_bin)
         now = int(time.time())
         if now >= snapshot["quote"]["deadline_unix_s"]:
             raise DeliveryExpired("delivery deadline elapsed")
@@ -117,7 +141,7 @@ def enqueue(db, order_id, recipient=None):
     return "queued"
 
 
-def recover_settled(db, recipient):
+def recover_settled(db, recipient, intake_bin=DEFAULT_INTAKE_BIN):
     validate_recipient(recipient)
     tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     missing = sorted({"admissions", "payment_orders", "payment_attempts"} - tables)
@@ -126,23 +150,14 @@ def recover_settled(db, recipient):
         return report
     # The first delivery command may run after the payment process has already exited.
     db.executescript(SCHEMA)
-    candidates = db.execute("""
-        SELECT a.order_id, d.order_id IS NOT NULL
-        FROM payment_attempts a
-        LEFT JOIN deliveries d ON d.order_id = a.order_id
-        LEFT JOIN paid_deliveries p ON p.order_id = a.order_id
-        WHERE a.status = 'settled' AND (d.order_id IS NULL OR p.transaction_id IS NOT a.transaction_id)
-        ORDER BY a.order_id
-    """).fetchall()
-    for order_id, existing in candidates:
+    candidates = db.execute("SELECT order_id FROM payment_attempts WHERE status='settled' ORDER BY order_id").fetchall()
+    for (order_id,) in candidates:
         try:
             if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", order_id):
                 order_id = None
                 raise ValueError("invalid order ID")
-            if existing:
-                raise PaymentConflict("existing delivery has no matching paid link")
             before = db.total_changes
-            enqueue(db, order_id, recipient)
+            enqueue(db, order_id, recipient, intake_bin=intake_bin)
             if db.total_changes > before:  # Another enqueue may have won since discovery.
                 report["queued"].append(order_id)
             continue
@@ -250,6 +265,8 @@ def main():
     paid.add_argument("--recipient", required=True, help="configured merchant account")
     recover = sub.add_parser("recover-settled", help="queue missing deliveries for settled payments")
     recover.add_argument("--recipient", required=True, help="configured merchant account")
+    recover.add_argument("--intake-bin", type=Path, default=DEFAULT_INTAKE_BIN,
+                         help="nogra-intake binary used to validate stored requests")
     run = sub.add_parser("work")
     run.add_argument("--model", required=True)
     run.add_argument("--port", type=int, default=8080)
@@ -258,7 +275,7 @@ def main():
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=rw", uri=True)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         if args.action == "recover-settled":
-            report = recover_settled(db, args.recipient)
+            report = recover_settled(db, args.recipient, args.intake_bin.resolve())
             print(json.dumps(report))
             return 2 if report["needs_review"] or report["missing_tables"] else 0
         db.executescript(SCHEMA)
