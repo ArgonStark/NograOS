@@ -53,6 +53,31 @@ class ChannelTests(unittest.TestCase):
             self.assertNotIn(self.token.encode(), body)
             return response.status, body
 
+    def test_warm_worker_checks_model_before_contacting_queue(self):
+        models = {"data": [{"id": "fixture"}]}
+        cases = [
+            ([ConnectionRefusedError()], "model_unavailable"),
+            ([{"data": [{"id": "other"}]}], "model_mismatch"),
+            ([models, []], "model_unavailable"),
+            ([models, [{"is_processing": False, "n_ctx": 2048}]], "model_context_mismatch"),
+            ([models, [{"is_processing": "false", "n_ctx": 4096}]], "model_unavailable"),
+            ([models, [{"is_processing": True, "n_ctx": 4096}]], "model_busy"),
+        ]
+        for replies, expected in cases:
+            with self.subTest(expected=expected), patch("worker_channel.model_status", side_effect=replies), \
+                    patch("worker_channel.post") as contact:
+                self.assertEqual(work_once(0, self.token, "fixture", 0, require_ready_slot=True), expected)
+                contact.assert_not_called()
+
+    def test_warm_idle_slot_continues_to_normal_claim(self):
+        responses = [{"data": [{"id": "fixture"}]}, [{"is_processing": False, "n_ctx": 4096}]]
+        with patch("worker_channel.model_status", side_effect=responses) as status, \
+                patch("worker_channel.post", return_value=None) as contact:
+            self.assertEqual(work_once(8766, self.token, "fixture", 8080, require_ready_slot=True), "idle")
+            self.assertEqual([call.args for call in status.call_args_list],
+                             [(8080, "/v1/models"), (8080, "/slots")])
+            contact.assert_called_once_with(8766, "claim", self.token, {"renewable": True})
+
     def test_auth_private_routes_and_queue_admission(self):
         with self.server() as port:
             self.assertEqual(self.request(port)[0], 204)  # admitted but not enqueued
