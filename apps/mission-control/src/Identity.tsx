@@ -20,7 +20,7 @@ export default function Identity() {
   return <div className="shell">
     <header className="top">
       <Brand eyebrow="Ethereum mainnet · Chain ID 1" title={NAME} />
-      <nav className="market-links" aria-label="Identity navigation"><a href="?view=market">Market</a><a href="?">Mission Control</a></nav>
+      <nav className="market-links" aria-label="Identity navigation"><a href="?view=market">Market</a><a href="?view=mission">Mission Control</a></nav>
     </header>
     <main>
       <div className="market-links identity-actions">

@@ -14,6 +14,7 @@ it("opens the wallet route", async () => {
   window.history.replaceState({}, "", "/?view=wallet");
   render(<MissionControlRouter />);
   expect(await screen.findByRole("heading", {name: "Wallet"})).toBeVisible();
+  expect(screen.getByRole("link", { name: "Mission Control" })).toHaveAttribute("href", "?view=mission");
   expect(screen.getByRole("link", {name: "Market"})).toHaveAttribute("href", "?view=market");
 });
 

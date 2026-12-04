@@ -10,15 +10,20 @@ import { walletConfig } from "./walletBalance";
 // A Windows checkout may have CRLF line endings; the checks below do not depend on them.
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 const css = read("src/styles.css");
+const palette = read("src/brand.css");
 const html = read("index.html");
 const SHEETS = ["src/styles.css", "src/market.css", "src/components/LocalToolEvents.css"];
 
-function tokens(block: string): Record<string, string> {
-  return Object.fromEntries([...block.matchAll(/--([a-z-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
+function tokens(block: string, inherited: Record<string, string> = {}): Record<string, string> {
+  const values = { ...inherited };
+  for (const match of block.matchAll(/--([a-z-]+):\s*(?:(#[0-9a-f]{6})|var\(--([a-z-]+)\));/g)) {
+    values[match[1]] = match[2] ?? values[match[3]];
+  }
+  return values;
 }
-const light = tokens(css.slice(css.indexOf(":root {"), css.indexOf("@media (prefers-color-scheme: dark)")));
-const darkMatch = css.match(/@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{([^}]*)\}/);
-const dark = { ...light, ...tokens(darkMatch?.[1] ?? "") };
+const light = tokens(palette.slice(palette.indexOf(":root {"), palette.indexOf("@media (prefers-color-scheme: dark)")));
+const darkMatch = palette.match(/@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{([^}]*)\}/);
+const dark = tokens(darkMatch?.[1] ?? "", light);
 
 const lin = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const lum = (hex: string) => {
@@ -55,6 +60,10 @@ describe("brand palette", () => {
   });
 
   it("uses the reference colours for the dark theme", () => {
+    expect(css).toContain('@import "./brand.css"');
+    expect(light["nogra-midnight"]).toBe("#080c20");
+    expect(light["nogra-blue"]).toBe("#3b82f6");
+    expect(light["nogra-indigo"]).toBe("#6366f1");
     expect(dark.paper).toBe("#080c20");
     expect(dark.card).toBe("#151b35");
     expect(dark.line).toBe("#303b60");
@@ -87,6 +96,7 @@ describe("brand in the page", () => {
     const { container } = render(<App />);
     expect(screen.getByRole("heading", { level: 1, name: "Mission Control" })).toBeInTheDocument();
     const mark = container.querySelector("img.brand-mark");
+    expect(screen.getByRole("link", { name: "NograOS home" })).toContainElement(mark as HTMLElement);
     expect(mark).not.toBeNull();
     expect(mark).toHaveAttribute("alt", "");
     expect(mark?.getAttribute("src")).toMatch(/brand\/nogra-mark\.svg$/);

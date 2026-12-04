@@ -44,12 +44,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with tempfile.TemporaryDirectory() as tmp:
     src, dist, target = build(Path(tmp) / "stray", extra="brand/other.svg")
+    write(src / "apps/mission-control/public/brand/other.svg", "stray")
     try:
         stage_web_dist.stage(src, dist, target)
     except ValueError as error:
         assert "other.svg" in str(error), str(error)
     else:
-        raise AssertionError("a brand file that is not in public/brand was staged")
+        raise AssertionError("an unlisted brand file was staged")
 
 with tempfile.TemporaryDirectory() as tmp:
     src, dist, target = build(Path(tmp) / "changed")
