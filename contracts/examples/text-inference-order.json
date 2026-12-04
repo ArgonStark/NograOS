@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "service_id": "text-inference",
+  "order_id": "inference-example-001",
+  "network": "hedera:mainnet",
+  "asset": "0.0.0",
+  "max_amount_atomic": "10000",
+  "delivery_window_secs": 60,
+  "model": "nogra-local",
+  "prompt": "Describe how a sundial works in one sentence.",
+  "max_output_tokens": 64
+}

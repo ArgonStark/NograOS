@@ -157,11 +157,16 @@ def enqueue(db, order_id, recipient=None, *, intake_bin=None):
             raise ValueError("unknown admission")
         existing = db.execute("SELECT state FROM deliveries WHERE order_id=?", (order_id,)).fetchone()
         snapshot = json.loads(row[0])
+        order = json.loads(row[1])
+        # This queue leases extraction documents and persists extraction rows only.
+        if (not isinstance(order, dict) or order.get("version", 1) != 1 or "service_id" in order
+                or snapshot.get("version", 1) != 1 or "service_id" in snapshot):
+            raise ValueError("order service is unsupported by the extraction queue")
         if snapshot["status"] != "quoted" or snapshot["guard"]["decision"] != "approved":
             raise ValueError("admission was declined")
         receipt = None
         if recipient is not None:
-            if snapshot["order_id"] != order_id or json.loads(row[1])["order_id"] != order_id:
+            if snapshot["order_id"] != order_id or order["order_id"] != order_id:
                 raise PaymentConflict("stored admission belongs to another order")
             if type(snapshot["quote"]["deadline_unix_s"]) is not int:
                 raise ValueError("invalid admission deadline")

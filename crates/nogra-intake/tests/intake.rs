@@ -53,6 +53,172 @@ fn example() -> Value {
     serde_json::from_str(include_str!("../../../contracts/examples/order.json")).unwrap()
 }
 
+fn inference_example() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../contracts/examples/text-inference-order.json"
+    ))
+    .unwrap()
+}
+
+fn run_with_order(dir: &Fixture, flags: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nogra-intake"))
+        .args(flags)
+        .current_dir(&dir.0)
+        .stdin(fs::File::open(dir.0.join("order.json")).unwrap())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn text_inference_is_local_and_replays_its_quote_without_cross_service_reuse() {
+    let dir = Fixture::new();
+    let mut order = inference_example();
+    dir.set_request(&order);
+    for flags in [
+        vec!["--stdin", "db.sqlite3"],
+        vec!["--stdin-with-result", "db.sqlite3", &"f".repeat(64)],
+        vec!["--validate-stdin"],
+    ] {
+        assert_eq!(run_with_order(&dir, &flags).status.code(), Some(2));
+    }
+    assert!(run_with_order(&dir, &["--validate-text-inference-stdin"])
+        .status
+        .success());
+    assert!(!dir.0.join("db.sqlite3").exists());
+    let flags = ["--stdin-text-inference", "db.sqlite3"];
+    let first = read(run_with_order(&dir, &flags));
+    assert_eq!(first["status"], "quoted");
+    for field in [
+        "version",
+        "service_id",
+        "order_id",
+        "model",
+        "max_output_tokens",
+    ] {
+        assert_eq!(first[field], order[field]);
+    }
+    assert_eq!(first["quote"]["estimated_seconds"], 5);
+    assert_eq!(first["quote"]["amount_atomic"], "6600");
+    for field in ["prompt", "question", "documents", "rows", "usage"] {
+        assert!(first.get(field).is_none());
+    }
+    assert_eq!(
+        read(run_with_order(
+            &dir,
+            &["--min-order-tinybar", "8000", flags[0], flags[1]]
+        )),
+        first
+    );
+    let mut extraction = example();
+    extraction["order_id"] = order["order_id"].clone();
+    dir.set_request(&extraction);
+    assert_eq!(
+        run_with_order(&dir, &["--stdin", "db.sqlite3"])
+            .status
+            .code(),
+        Some(3)
+    );
+    for (field, changed) in [
+        ("prompt", json!("A different prompt")),
+        ("model", json!("another-model")),
+        ("max_output_tokens", json!(65)),
+    ] {
+        let before = std::mem::replace(&mut order[field], changed);
+        dir.set_request(&order);
+        assert_eq!(
+            run_with_order(&dir, &flags).status.code(),
+            Some(3),
+            "{field}"
+        );
+        order[field] = before;
+    }
+}
+
+#[test]
+fn text_inference_uses_exact_limits_and_estimates_generation_headroom() {
+    let dir = Fixture::new();
+    for (id, cap, window, output, reason, price) in [
+        ("over-budget", "6599", 5, 64, "over_budget", "6600"),
+        ("too-short", "6600", 4, 64, "deadline_too_short", "6600"),
+        ("fits", "6600", 5, 64, "within_budget_and_deadline", "6600"),
+        ("more-tokens", "6600", 5, 65, "over_budget", "7800"),
+    ] {
+        let mut order = inference_example();
+        order["order_id"] = json!(id);
+        order["max_amount_atomic"] = json!(cap);
+        order["delivery_window_secs"] = json!(window);
+        order["max_output_tokens"] = json!(output);
+        dir.set_request(&order);
+        let snapshot = read(run_with_order(
+            &dir,
+            &["--stdin-text-inference", "db.sqlite3"],
+        ));
+        assert_eq!(snapshot["guard"]["reason"], reason);
+        assert_eq!(snapshot["quote"]["amount_atomic"], price);
+    }
+}
+
+#[test]
+fn text_inference_rejects_mixed_and_invalid_requests_before_creating_database() {
+    let dir = Fixture::new();
+    let flags = ["--stdin-text-inference", "db.sqlite3"];
+    for (field, bad) in [
+        ("version", json!(1)),
+        ("service_id", json!("evidence-extraction")),
+        ("model", json!(" ")),
+        ("prompt", json!("\n")),
+        ("prompt", json!("é".repeat(4097))),
+        ("max_output_tokens", json!(0)),
+        ("max_output_tokens", json!(257)),
+        ("max_output_tokens", json!("64")),
+        ("max_amount_atomic", json!("0100")),
+        ("delivery_window_secs", json!(0)),
+        ("network", json!("hedera:testnet")),
+        ("documents", json!([])),
+        ("rows", json!([])),
+        ("usage", json!({})),
+    ] {
+        let mut order = inference_example();
+        order[field] = bad;
+        dir.set_request(&order);
+        assert_eq!(
+            run_with_order(&dir, &flags).status.code(),
+            Some(2),
+            "{field}"
+        );
+    }
+    for field in [
+        "model",
+        "prompt",
+        "max_output_tokens",
+        "max_amount_atomic",
+        "delivery_window_secs",
+        "service_id",
+    ] {
+        let mut order = inference_example();
+        order.as_object_mut().unwrap().remove(field);
+        dir.set_request(&order);
+        assert_eq!(
+            run_with_order(&dir, &flags).status.code(),
+            Some(2),
+            "{field}"
+        );
+    }
+    let raw = inference_example()
+        .to_string()
+        .replacen('{', "{\"model\":\"duplicate\",", 1);
+    fs::write(dir.0.join("order.json"), raw).unwrap();
+    assert_eq!(run_with_order(&dir, &flags).status.code(), Some(2));
+    assert!(!dir.0.join("db.sqlite3").exists());
+
+    let mut order = inference_example();
+    order["prompt"] = json!("é".repeat(4096));
+    dir.set_request(&order);
+    assert!(run_with_order(&dir, &["--validate-text-inference-stdin"])
+        .status
+        .success());
+}
+
 #[test]
 fn service_profile_sample_is_accepted_for_a_demo_quote() {
     let profile_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/service-profile");

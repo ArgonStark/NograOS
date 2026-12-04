@@ -2,6 +2,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import time
 import unittest
@@ -9,6 +10,9 @@ from unittest.mock import patch
 
 from delivery import SCHEMA, dispatch, enqueue, worker_slot
 from serve import add_delivery, read_delivery
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class DeliveryTests(unittest.TestCase):
@@ -26,6 +30,26 @@ class DeliveryTests(unittest.TestCase):
                          "quote":{"deadline_unix_s": int(time.time())+60}, "receipt":None}
         self.db.execute("INSERT INTO admissions VALUES (?,?,?)", ("job",json.dumps(self.order),json.dumps(self.snapshot)))
         self.db.commit()
+
+    def test_text_inference_quote_stays_out_of_both_extraction_enqueue_paths(self):
+        raw = (ROOT / "contracts/examples/text-inference-order.json").read_bytes()
+        result = subprocess.run(
+            ["cargo", "run", "--quiet", "--offline", "--locked", "-p", "nogra-intake",
+             "--", "--stdin-text-inference", self.path],
+            input=raw, capture_output=True, check=True, cwd=ROOT, timeout=30,
+        )
+        snapshot = json.loads(result.stdout)
+        order_id = snapshot["order_id"]
+        self.assertEqual((snapshot["status"], snapshot["service_id"]), ("quoted", "text-inference"))
+        for recipient in (None, "0.0.999"):
+            with self.subTest(recipient=recipient), self.assertRaisesRegex(ValueError, "unsupported by the extraction queue"):
+                enqueue(self.db, order_id, recipient)
+        self.assertIsNone(read_delivery(self.db, order_id))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paid_deliveries").fetchone()[0], 0)
+        with patch("delivery.infer") as model:
+            self.assertEqual(dispatch(self.db, "local", "fixture", 0), {"status": "idle"})
+            model.assert_not_called()
+        self.assertEqual(enqueue(self.db, "job"), "queued")
 
     def test_disconnect_resume_and_replay(self):
         self.assertEqual(enqueue(self.db, "job"), "queued")
