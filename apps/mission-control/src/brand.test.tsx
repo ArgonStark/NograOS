@@ -5,16 +5,18 @@ import { App } from "./App";
 import { Market } from "./Market";
 
 // Vitest runs from the app folder, and its CSS handling empties a ?raw import, so read the files directly.
-const css = readFileSync("src/styles.css", "utf8");
-const html = readFileSync("index.html", "utf8");
+// A Windows checkout may have CRLF line endings; the checks below do not depend on them.
+const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+const css = read("src/styles.css");
+const html = read("index.html");
 const SHEETS = ["src/styles.css", "src/market.css", "src/components/LocalToolEvents.css"];
 
 function tokens(block: string): Record<string, string> {
   return Object.fromEntries([...block.matchAll(/--([a-z-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
 }
 const light = tokens(css.slice(css.indexOf(":root {"), css.indexOf("@media (prefers-color-scheme: dark)")));
-const darkBlock = css.slice(css.indexOf("@media (prefers-color-scheme: dark)"));
-const dark = { ...light, ...tokens(darkBlock.slice(0, darkBlock.indexOf("\n}\n") + 3)) };
+const darkMatch = css.match(/@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{([^}]*)\}/);
+const dark = { ...light, ...tokens(darkMatch?.[1] ?? "") };
 
 const lin = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const lum = (hex: string) => {
@@ -44,6 +46,12 @@ describe("brand palette", () => {
     });
   }
 
+  it("reads a dark scheme that differs from the light one", () => {
+    expect(darkMatch, "dark block not found").not.toBeNull();
+    expect(dark.paper).not.toBe(light.paper);
+    expect(dark.ink).not.toBe(light.ink);
+  });
+
   it("uses the reference colours for the dark theme", () => {
     expect(dark.paper).toBe("#080c20");
     expect(dark.card).toBe("#151b35");
@@ -59,13 +67,13 @@ describe("brand palette", () => {
   it("leaves no hard-coded colour in a rule", () => {
     const rules = css.slice(css.indexOf("* { box-sizing"));
     expect(rules.match(/#[0-9a-fA-F]{3,6}\b/g)).toBeNull();
-    for (const sheet of SHEETS.slice(1)) expect(readFileSync(sheet, "utf8").match(/#[0-9a-fA-F]{3,6}\b/g), sheet).toBeNull();
+    for (const sheet of SHEETS.slice(1)) expect(read(sheet).match(/#[0-9a-fA-F]{3,6}\b/g), sheet).toBeNull();
   });
 
   it("defines every colour variable any stylesheet uses", () => {
     const defined = new Set(Object.keys(light));
     for (const sheet of SHEETS) {
-      for (const m of readFileSync(sheet, "utf8").matchAll(/var\(--([a-z-]+)/g)) {
+      for (const m of read(sheet).matchAll(/var\(--([a-z-]+)/g)) {
         expect(defined.has(m[1]) || ["font", "mono"].includes(m[1]), `${sheet} uses undefined --${m[1]}`).toBe(true);
       }
     }

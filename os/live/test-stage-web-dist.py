@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         stage_web_dist.stage(src, dist, target)
     except ValueError as error:
-        assert "brand/other.svg" in str(error)
+        assert "other.svg" in str(error), str(error)
     else:
         raise AssertionError("a brand file that is not in public/brand was staged")
 
