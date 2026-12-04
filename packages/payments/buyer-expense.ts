@@ -3,7 +3,8 @@ import { mirrorTransactionId, readNativeHbarPayment, type MirrorNodeReader } fro
 import { positiveTinybar } from './tinybar.ts';
 import type { prepareBuyerPaymentDraft } from './buyer-draft.ts';
 
-type BuyerReview = ReturnType<typeof prepareBuyerPaymentDraft>['review'];
+type BuyerReview = Pick<ReturnType<typeof prepareBuyerPaymentDraft>['review'],
+  'network' | 'asset' | 'orderId' | 'memo' | 'buyerAccount' | 'payTo' | 'feePayer' | 'amountAtomic' | 'maxTinybar' | 'transactionId'>;
 const unverified = Object.freeze({ status: 'unverified', evidence: null } as const);
 
 export async function verifyBuyerExpense(review: BuyerReview, transactionId: string, read: MirrorNodeReader = fetch) {

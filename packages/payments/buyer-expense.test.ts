@@ -97,13 +97,24 @@ for (const account of [review.buyerAccount, review.payTo, review.feePayer, '0.0.
   });
 }
 
-for (const field of ['assessed_custom_fees', 'staking_reward_transfers']) {
-  test(`missing ${field} leaves the purchase unverified`, async () => {
-    const incomplete = row.replace(`"${field}":[],`, '');
-    assert.notEqual(incomplete, row);
-    assert.deepEqual(await verifyBuyerExpense(review, review.transactionId, async () => response(incomplete)), unverified);
-  });
-}
+test('accepts omitted assessed fees only in the official transaction-detail shape', async () => {
+  const absent = row.replace('"assessed_custom_fees":[],', '');
+  assert.notEqual(absent, row);
+  const detail = (body: string) => async () => new Response(body);
+  const verify = (body: string) => verifyBuyerExpense(review, review.transactionId, detail(body));
+  assert.equal((await verify('{"transactions":[' + absent + ']}')).status, 'confirmed');
+  for (const body of [
+    '{"links":{"next":null},"transactions":[' + absent + ']}',
+    '{"transactions":[' + row.replace('"assessed_custom_fees":[]', '"assessed_custom_fees":null') + ']}',
+    '{"transactions":[' + absent.replace('"token_transfers":[]', '"token_transfers":[{}]') + ']}',
+  ]) assert.deepEqual(await verify(body), unverified);
+});
+
+test('a missing staking reward field is unknown even with explicit empty assessed fees', async () => {
+  const absent = row.replace('"staking_reward_transfers":[],', '');
+  assert.notEqual(absent, row);
+  assert.deepEqual(await verifyBuyerExpense(review, review.transactionId, async () => response(absent)), unverified);
+});
 
 test('ambiguous records, pagination and unavailable proof produce no ledger evidence', async () => {
   for (const read of [
