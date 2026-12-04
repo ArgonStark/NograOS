@@ -1,77 +1,91 @@
-import { readBoundedText } from './json-response.ts';
+import { parseTree, type Node, type ParseError } from 'jsonc-parser';
+import { fields, readBoundedText } from './json-response.ts';
 
 export type MirrorNodeReader = (request: Request) => Promise<Response>;
 
 export const mainnetMirror = 'https://mainnet-public.mirrornode.hedera.com';
 const entityId = '(?:0|[1-9]\\d*)';
 
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export function mirrorTransactionId(transactionId: string): string | undefined {
-  const match = new RegExp(
-    `^(${entityId}\\.${entityId}\\.${entityId})@([1-9]\\d*)\\.(\\d{9})$`,
-  ).exec(transactionId);
+  const match = new RegExp(`^(${entityId}\\.${entityId}\\.${entityId})@([1-9]\\d*)\\.(\\d{9})$`).exec(transactionId);
   return match && match[0] === transactionId ? `${match[1]}-${match[2]}-${match[3]}` : undefined;
 }
 
-export async function confirmsNativeHbarPayment(
-  read: MirrorNodeReader,
-  transactionId: string,
-  orderId: string,
-  recipient: string,
-  amountAtomic: string,
-): Promise<boolean> {
-  const mirrorId = mirrorTransactionId(transactionId);
-  if (!mirrorId) return false;
+function int64(node: Node | undefined, text: string) {
+  if (node?.type !== 'number' || node.length > 20) return null;
+  const token = text.slice(node.offset, node.offset + node.length);
+  if (!/^-?\d{1,19}$/.test(token)) return null;
+  const value = BigInt(token);
+  return BigInt.asIntN(64, value) === value ? value : null;
+}
 
-  let body: unknown;
+function emptyArray(node?: Node) {
+  return node?.type === 'array' && node.children?.length === 0;
+}
+
+// Both directions use the same parent selection, order binding and exact int64 parsing.
+export async function readNativeHbarPayment(read: MirrorNodeReader, transactionId: string, orderId: string) {
+  const mirrorId = mirrorTransactionId(transactionId);
+  if (!mirrorId) return null;
+  const url = `${mainnetMirror}/api/v1/transactions/${mirrorId}?nonce=0&scheduled=false`;
   try {
-    const url = `${mainnetMirror}/api/v1/transactions/${mirrorId}?nonce=0&scheduled=false`;
     const response = await read(new Request(url, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5_000),
+      method: 'GET', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(5_000),
     }));
     if (response.status !== 200 || response.redirected || !response.body ||
-        (response.url && response.url !== url)) return false;
+        (response.url && response.url !== url)) return null;
     const text = await readBoundedText(response.body, 256 * 1024);
-    if (text === null) return false;
-    // OpenAPI amounts are JSON int64. Use the original token before a JS
-    // number can round it. Strings and non-integer JSON numbers stay invalid.
-    body = JSON.parse(text, (key, value, context?: { source?: string }) => {
-      const source = context?.source ?? '';
-      if (key !== 'amount' || typeof value !== 'number' || !/^-?\d{1,19}$/.test(source)) {
-        return value;
-      }
-      return BigInt(source);
-    });
+    if (text === null) return null;
+    const errors: ParseError[] = [];
+    const root = fields(parseTree(text, errors, { disallowComments: true }));
+    const rows = root?.get('transactions');
+    if (errors.length || rows?.type !== 'array') return null;
+    if (root?.has('links') && fields(root.get('links'))?.get('next')?.type !== 'null') return null;
+
+    let record: Map<string, Node> | undefined;
+    for (const row of rows.children ?? []) {
+      const entry = fields(row);
+      const id = entry?.get('transaction_id')?.value;
+      const nonce = int64(entry?.get('nonce'), text);
+      const scheduled = entry?.get('scheduled')?.value;
+      if (!entry || typeof id !== 'string' || nonce === null || nonce < 0n || typeof scheduled !== 'boolean') return null;
+      if (id !== mirrorId || nonce !== 0n || scheduled || entry.get('result')?.value === 'DUPLICATE_TRANSACTION') continue;
+      if (record) return null;
+      record = entry;
+    }
+    const timestamp = record?.get('consensus_timestamp')?.value;
+    if (!record || record.get('result')?.value !== 'SUCCESS' || record.get('name')?.value !== 'CRYPTOTRANSFER' ||
+        typeof timestamp !== 'string' || !/^\d+\.\d{9}$/.test(timestamp) ||
+        (record.has('parent_consensus_timestamp') && record.get('parent_consensus_timestamp')?.type !== 'null') ||
+        record.get('memo_base64')?.value !== Buffer.from(orderId).toString('base64') ||
+        !emptyArray(record.get('token_transfers')) || !emptyArray(record.get('nft_transfers'))) return null;
+    const list = record.get('transfers');
+    if (list?.type !== 'array') return null;
+    const transfers = [];
+    for (const row of list.children ?? []) {
+      const entry = fields(row);
+      const account = entry?.get('account')?.value;
+      const amount = int64(entry?.get('amount'), text);
+      if (!entry || typeof account !== 'string' || amount === null) return null;
+      transfers.push({ account, amount, direct: !entry.has('is_approval') || entry.get('is_approval')?.value === false });
+    }
+    return {
+      url, timestamp, transfers, fee: int64(record.get('charged_tx_fee'), text),
+      hasOtherFeesOrRewards: ['assessed_custom_fees', 'staking_reward_transfers'].some(
+        key => record.has(key) && !emptyArray(record.get(key))),
+    };
   } catch {
-    return false;
+    return null;
   }
+}
 
-  if (!object(body) || !Array.isArray(body.transactions) || !body.transactions.every(object)) return false;
-  const parents = body.transactions.filter(row =>
-    row.transaction_id === mirrorId && row.nonce === 0 && row.scheduled === false,
-  );
-  // Duplicate submissions may have their own fee records. Ignore those
-  // explicit duplicates, and require exactly one other parent record.
-  const finalRecords = parents.filter(row => row.result !== 'DUPLICATE_TRANSACTION');
-  if (finalRecords.length !== 1) return false;
-  const record = finalRecords[0];
-  if (record.result !== 'SUCCESS' || record.name !== 'CRYPTOTRANSFER' ||
-      typeof record.consensus_timestamp !== 'string' || !/^\d+\.\d{9}$/.test(record.consensus_timestamp) ||
-      record.parent_consensus_timestamp != null ||
-      record.memo_base64 !== Buffer.from(orderId).toString('base64') ||
-      !Array.isArray(record.transfers) ||
-      !Array.isArray(record.token_transfers) || record.token_transfers.length ||
-      !Array.isArray(record.nft_transfers) || record.nft_transfers.length) return false;
-
+export async function confirmsNativeHbarPayment(
+  read: MirrorNodeReader, transactionId: string, orderId: string, recipient: string, amountAtomic: string,
+): Promise<boolean> {
+  const record = await readNativeHbarPayment(read, transactionId, orderId);
+  if (!record) return false;
   let credit = 0n;
   for (const transfer of record.transfers) {
-    if (!object(transfer) || typeof transfer.account !== 'string' ||
-        typeof transfer.amount !== 'bigint' ||
-        transfer.amount < -9_223_372_036_854_775_808n ||
-        transfer.amount > 9_223_372_036_854_775_807n) return false;
     if (transfer.account === recipient) credit += transfer.amount;
   }
   return credit === BigInt(amountAtomic);
