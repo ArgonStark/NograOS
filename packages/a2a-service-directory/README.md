@@ -39,17 +39,10 @@ The card declares the `JSONRPC` binding and protocol version `1.0`. POST to `/a2
 
 Read `result.message.parts[0].data.services` for the entries. A purchase command returns `error.code: -32004`. Push notification requests return `-32003`. The listener implements these calls using the official A2A SDK. [A2A 1.0 Agent Card and JSON-RPC binding](https://a2a-protocol.org/v1.0.0/specification/) · [TypeScript SDK](https://github.com/a2aproject/a2a-js)
 
-## Caddy handoff
+## Deploy the directory
 
-For deployment, set `NOGRA_PUBLIC_ORIGIN` to the HTTPS origin clients will use. Start the service from this package with `npm start -- --public-origin "$NOGRA_PUBLIC_ORIGIN"`. The process listens on `127.0.0.1:8767` and the card advertises the configured origin plus `/a2a/v1`.
-
-Inside the Mission Control site block, add this handler before the static file fallback. Its two exact paths preserve the URI forwarded upstream. [Existing site configuration](../../deploy/web/Caddyfile) · [Caddy path matchers](https://caddyserver.com/docs/caddyfile/matchers#path)
-
-```caddyfile
-@a2aDirectory path /.well-known/agent-card.json /a2a/v1
-handle @a2aDirectory {
-    reverse_proxy 127.0.0.1:8767
-}
-```
-
-After deployment, run `npm run smoke -- "$NOGRA_PUBLIC_ORIGIN"` from an external client with the package installed. This checks both published URLs before the address is used for discovery.
+The [public site configuration](../../deploy/web/Caddyfile) forwards exactly the Agent Card
+and JSON-RPC paths to the loopback listener. The [deployment instructions](../../deploy/web/README.md#read-only-a2a-directory)
+cover the independent service, verification and rollback. `npm run smoke -- https://nograos.com`
+checks the SDK reply against the checked-in catalog, both availability flags, purchase rejection
+and Agent Card cache revalidation.

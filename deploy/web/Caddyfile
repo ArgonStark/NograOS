@@ -13,6 +13,11 @@
 		respond `{"service":"nograos-web","status":"ok","mode":"demo"}` 200
 	}
 
+	@directory path /.well-known/agent-card.json /a2a/v1
+	handle @directory {
+		reverse_proxy 127.0.0.1:8767
+	}
+
 	@api path /api /api/*
 	handle @api {
 		header Content-Type application/json

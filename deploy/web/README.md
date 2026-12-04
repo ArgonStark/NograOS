@@ -15,3 +15,46 @@ After building, run `python3 deploy/web/test_public_contracts.py` from the repos
 The production hostname is `nograos.com`. Caddy obtains and renews its certificate and redirects HTTP to HTTPS. For local testing, set `NOGRA_SITE=http://127.0.0.1:8080` and `NOGRA_WEB_ROOT` to the absolute path of the frontend build before running Caddy.
 
 `GET /healthz` reports the status of the web demo. The public order API returns HTTP 503 until the public runtime is deployed. The built-in samples work offline after the page loads.
+
+## Read-only A2A directory
+
+The Agent Card is published at `/.well-known/agent-card.json`. Its JSON-RPC endpoint at
+`/a2a/v1` supports the catalog query. Caddy forwards these exact paths to a separate
+process on `127.0.0.1:8767`. The process reads the catalog bundled with its release.
+The card can be cached for 60 seconds with ETag revalidation. RPC replies are marked
+`no-store`. The frontend release and the directory release can be updated independently.
+
+Use a Linux service host with systemd and Node 24 LTS. Make an official Node distribution
+available at `/opt/nogra-a2a/node`; verify its archive against the official Node release
+checksum before extracting it. Build an immutable release from the reviewed commit:
+
+```sh
+sha=$(git rev-parse HEAD)
+base=/opt/nogra-a2a
+release="$base/releases/$sha"
+install -d -m 755 "$base/releases"
+mkdir -m 755 "$release"
+git archive "$sha" contracts/services.json packages/a2a-service-directory deploy/web |
+    tar -x -C "$release"
+export PATH="$base/node/bin:$PATH"
+(cd "$release/packages/a2a-service-directory" && npm ci --omit=dev --ignore-scripts && npm test)
+```
+
+Record the previous `current` symlink target before upgrading. Switch releases with
+`ln -s "$release" "$base/next" && mv -Tf "$base/next" "$base/current"`. Install
+`deploy/web/nogra-a2a-directory.service` in `/etc/systemd/system`, run
+`systemctl daemon-reload` and `systemctl enable --now nogra-a2a-directory`. Restart
+the unit after updating an existing target. Check the Agent Card with
+`curl --fail http://127.0.0.1:8767/.well-known/agent-card.json` before exposing the routes.
+
+Back up the active Caddyfile, add the two-path handler from this repository's Caddyfile
+and keep the site's other handlers. Run `caddy validate --config /etc/caddy/Caddyfile`
+before `systemctl reload caddy`. From an external client with the directory package
+installed, run `npm run smoke -- https://nograos.com`. It checks both exact catalog
+rows, rejects a purchase instruction, and checks the card's ETag. Confirm that `/healthz`
+still answers 200 and `/api` still answers 503.
+
+To roll back the route change, restore the saved Caddyfile, validate it and reload Caddy.
+To roll back an upgrade, restore the previous directory release symlink and restart the
+unit. On a first installation with the routes rolled back, disable and stop only the
+`nogra-a2a-directory` unit.
