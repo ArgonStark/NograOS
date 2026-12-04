@@ -12,11 +12,12 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const catalog = JSON.parse(await readFile(new URL('../../contracts/services.json', import.meta.url), 'utf8'));
 const mcpEntry = fileURLToPath(new URL('./server.mjs', import.meta.url));
 const a2aEntry = fileURLToPath(new URL('../a2a-service-directory/server.mjs', import.meta.url));
+const allowedOrigin = 'https://buyer.example';
 const cleanups = [];
 let mcpOrigin, a2aOrigin;
 
-async function launch(entry) {
-  const child = spawn(process.execPath, [entry, '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+async function launch(entry, extra = []) {
+  const child = spawn(process.execPath, [entry, '--port', '0', ...extra], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
   cleanups.push(async () => {
     if (child.exitCode === null && child.signalCode === null) { const closed = once(child, 'close'); child.kill(); await closed; }
   });
@@ -25,7 +26,7 @@ async function launch(entry) {
 }
 
 before(async () => {
-  mcpOrigin = (await launch(mcpEntry)).origin;
+  mcpOrigin = (await launch(mcpEntry, ['--allow-origin', allowedOrigin])).origin;
   a2aOrigin = (await launch(a2aEntry)).origin;
 }, { timeout: 15000 });
 after(async () => { for (const stop of cleanups) await stop(); });
@@ -99,6 +100,32 @@ test('an unknown id or a malformed id is an error, never a file read', async () 
     assert.equal(missing.isError, true);
     assert.match(missing.content[0].text, /not found/i);
   });
+});
+
+test('Origin: an invalid or null origin is 403 before dispatch; no Origin and the allowed HTTPS origin still handshake', async () => {
+  const init = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+  const withOrigin = value => raw('/mcp', { headers: { ...json, Origin: value }, body: init });
+  for (const bad of ['null', 'https://evil.example', 'http://buyer.example', 'https://buyer.example:8443', 'https://buyer.example/', 'https://BUYER.example', '']) {
+    const response = await withOrigin(bad);
+    assert.equal(response.status, 403, JSON.stringify(bad));
+    assert.equal(response.body, '', 'rejected before any MCP answer');
+  }
+  const noOrigin = await raw('/mcp', { headers: json, body: init });
+  assert.equal(noOrigin.status, 200);
+  assert.match(noOrigin.body, /"protocolVersion"/);
+  const allowed = await withOrigin(allowedOrigin);
+  assert.equal(allowed.status, 200);
+  assert.match(allowed.body, /"protocolVersion"/);
+  // Host is still checked first, and an allowed Origin does not rescue a foreign Host.
+  assert.equal((await raw('/mcp', { headers: { ...json, Origin: allowedOrigin, Host: 'evil.example' }, body: init })).status, 403);
+});
+
+test('the server refuses to start with a malformed or non-HTTPS --allow-origin', async () => {
+  for (const bad of ['http://buyer.example', 'buyer.example', 'https://buyer.example/path', 'null']) {
+    const child = spawn(process.execPath, [mcpEntry, '--port', '0', '--allow-origin', bad], { stdio: 'ignore', windowsHide: true });
+    const [code] = await once(child, 'close');
+    assert.notEqual(code, 0, bad);
+  }
 });
 
 test('the transport is stateless, POST-only, JSON-only and bounded', async () => {

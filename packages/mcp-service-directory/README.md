@@ -36,3 +36,6 @@ A client discovers it with the standard handshake:
 ## Not covered
 
 No purchase, quote request or result tool. A buyer takes the quote terms from `get_service_details` to the HTTP endpoint it names. HOL registration and the ENS `agent-endpoint[mcp]` record are separate: the record is written by the name owner and must not be set until this server is deployed at a public HTTPS URL.
+
+Origin: a request that carries an Origin header must match an explicit --allow-origin https://host[:port] (repeatable, exact string match). A different, malformed or 
+ull origin gets HTTP 403 before any MCP dispatch. Requests without Origin (agents, CLIs) and the allowed HTTPS origin still work. Host is checked first. With no --allow-origin, every browser-origin request is refused.
