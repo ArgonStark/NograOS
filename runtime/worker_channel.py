@@ -225,7 +225,45 @@ def post(port, endpoint, credential, payload):
         return json.loads(data) if data else None
 
 
-def work_once(port, credential, model, model_port):
+def model_status(port, path):
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
+        conn.request("GET", path, headers={"Accept": "application/json"})
+        reply = conn.getresponse()
+        if reply.status != 200:
+            raise ValueError("model status unavailable")
+        body = reply.read(MAX_BODY + 1)
+        if len(body) > MAX_BODY:
+            raise ValueError("oversized model status")
+        return json.loads(body)
+
+
+def warm_slot_status(model, port):
+    # This profile was measured on a dedicated single-slot llama.cpp server.
+    try:
+        models = model_status(port, "/v1/models")
+        data = models.get("data") if isinstance(models, dict) else None
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            return "model_unavailable"
+        if data[0].get("id") != model:
+            return "model_mismatch"
+        slots = model_status(port, "/slots")
+        if not isinstance(slots, list) or len(slots) != 1 or not isinstance(slots[0], dict):
+            return "model_unavailable"
+        slot = slots[0]
+        if type(slot.get("n_ctx")) is not int or slot["n_ctx"] != 4096:
+            return "model_context_mismatch"
+        if type(slot.get("is_processing")) is not bool:
+            return "model_unavailable"
+        return "model_busy" if slot["is_processing"] else "ready"
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return "model_unavailable"
+
+
+def work_once(port, credential, model, model_port, *, require_ready_slot=False):
+    if require_ready_slot:
+        status = warm_slot_status(model, model_port)
+        if status != "ready":
+            return status
     job = post(port, "claim", credential, {"renewable": True})
     if job is None:
         return "idle"
@@ -273,6 +311,8 @@ def main():
     work = sub.add_parser("work-once")
     work.add_argument("--model", required=True)
     work.add_argument("--model-port", type=int, default=8080)
+    work.add_argument("--require-ready-slot", action="store_true",
+                      help="before claiming, check the warm one-slot, 4096-token llama.cpp profile")
     args = parser.parse_args()
     credential = os.environ.get("NOGRA_WORKER_TOKEN", "")
     if not credential.isascii() or not credential.isalnum() or len(credential) < 32:
@@ -283,7 +323,11 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(args.database, credential)) as server:
             server.serve_forever()
     else:
-        print(work_once(args.port, credential, args.model, args.model_port))
+        outcome = work_once(args.port, credential, args.model, args.model_port,
+                            require_ready_slot=args.require_ready_slot)
+        print(outcome)
+        if outcome not in ("checkpointed", "idle", "model_busy"):
+            sys.exit(1)
 
 
 if __name__ == "__main__":
