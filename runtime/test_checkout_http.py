@@ -1,11 +1,14 @@
 """Real loopback HTTP and reserved SQLite checkout, with a test-only facilitator."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import select
+import sqlite3
 import subprocess
 import time
 from urllib.request import urlopen
@@ -13,6 +16,7 @@ from unittest.mock import patch
 
 from delivery import dispatch, recover_settled
 from serve import handler_for
+from worker_channel import handler_for as worker_handler, post, work_once
 from test_settled_dispatch import loopback_server
 
 from test_capacity import CapacityFixture, ROOT
@@ -181,6 +185,12 @@ class CheckoutHttpTests(CapacityFixture):
         self.exercise_replay('pending', 202)
 
     def test_lost_response_then_fresh_signed_transfer_delivers_once(self):
+        self.exercise_signed_delivery(worker_claim=False)
+
+    def test_signed_payment_handed_off_by_authenticated_claim(self):
+        self.exercise_signed_delivery(worker_claim=True)
+
+    def exercise_signed_delivery(self, *, worker_claim):
         order = json.loads((ROOT / "contracts/examples/order.json").read_text())
         order["delivery_window_secs"] = 180
         order_id = order["order_id"]
@@ -226,16 +236,19 @@ class CheckoutHttpTests(CapacityFixture):
                 self.assertNotIn("payment-response", headers)
 
             assert_fresh_conflicts()
-            self.assertEqual(recover_settled(self.db, recipient, intake_bin), dict(empty, queued=[order_id]))
-            self.assertEqual(recover_settled(self.db, recipient, intake_bin), empty)
             outputs = [{key: row[key] for key in ("answer", "evidence")} for row in expected_result["rows"]]
-            with patch("delivery.infer", side_effect=outputs) as model:
-                self.assertEqual(dispatch(self.db, "local", "fixture", 0),
-                                 {"order_id": order_id, "status": "delivered", "documents": 2})
+            if worker_claim:
+                self.exercise_worker_claim(order, recipient, intake_bin, outputs)
+            else:
+                self.assertEqual(recover_settled(self.db, recipient, intake_bin), dict(empty, queued=[order_id]))
                 self.assertEqual(recover_settled(self.db, recipient, intake_bin), empty)
-                self.assertEqual(dispatch(self.db, "local", "fixture", 0), {"status": "idle"})
-            self.assertEqual([call.args[:2] for call in model.call_args_list],
-                             [(order["question"], doc) for doc in order["documents"]])
+                with patch("delivery.infer", side_effect=outputs) as model:
+                    self.assertEqual(dispatch(self.db, "local", "fixture", 0),
+                                     {"order_id": order_id, "status": "delivered", "documents": 2})
+                    self.assertEqual(dispatch(self.db, "local", "fixture", 0), {"status": "idle"})
+                self.assertEqual([call.args[:2] for call in model.call_args_list],
+                                 [(order["question"], doc) for doc in order["documents"]])
+            self.assertEqual(recover_settled(self.db, recipient, intake_bin), empty)
             assert_fresh_conflicts()
             status, headers, body = self.send(port, path, headers=[("Payment-Signature", original["signature"])])
             receipt = json.loads(body)
@@ -257,3 +270,77 @@ class CheckoutHttpTests(CapacityFixture):
                          [("verify",), ("settle",)])
         for table in ("payment_attempts", "paid_deliveries", "deliveries"):
             self.assertEqual(self.db.execute(f"SELECT order_id FROM {table}").fetchall(), [(order_id,)], table)
+
+    def exercise_worker_claim(self, order, recipient, intake_bin, outputs):
+        order_id = order["order_id"]
+        token = "localSignedCheckoutFixture1234567890"
+        with loopback_server(worker_handler(self.file, token)) as port:
+            self.assertIsNone(post(port, "claim", token, {}))  # Opt-in is server-side.
+        handler = worker_handler(self.file, token, settled_recipient=recipient, intake_bin=intake_bin)
+        with loopback_server(handler) as port:
+            with self.assertRaises(PermissionError):
+                post(port, "claim", "differentCredential", {})
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM deliveries").fetchone(), (0,))
+            with ThreadPoolExecutor(2) as pool:
+                claims = list(pool.map(lambda _: post(port, "claim", token, {"renewable": True}), range(2)))
+            self.assertEqual(claims.count(None), 1)
+            job = next(claim for claim in claims if claim)
+            self.assertEqual((job["order_id"], job["position"], job["document"]), (order_id, 0, order["documents"][0]))
+            completed = {"lease": job["lease"], "output": outputs[0], "inference_ms": 1}
+            post(port, "complete", token, completed)
+            post(port, "complete", token, completed)
+        with loopback_server(handler) as port, patch("worker_channel.infer", return_value=outputs[1]) as model:
+            self.assertEqual(work_once(port, token, "fixture", 0), "checkpointed")
+            self.assertEqual(work_once(port, token, "fixture", 0), "idle")
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[:2], (order["question"], order["documents"][1]))
+        self.assertEqual(self.db.execute("SELECT reserved_order,reserved_until_s FROM worker_capacity").fetchone(),
+                         (None, None))
+
+    def test_bad_reserved_order_does_not_block_an_unrelated_queued_job(self):
+        self.offer()
+        with self.listening() as port:
+            status, _, body = self.send(port)
+            self.assertEqual(status, 402)
+            quote = json.loads(body)
+            payment = {"x402Version": 2, "resource": quote["resource"], "accepted": quote["accepts"][0], "payload": {}}
+            proof = base64.b64encode(json.dumps(payment).encode()).decode()
+            self.assertEqual(self.send(port, headers=[("Payment-Signature", proof)])[0], 200)
+
+        metadata = subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--no-deps",
+                                            "--format-version", "1"], cwd=ROOT)
+        subprocess.run(["cargo", "build", "--quiet", "--offline", "--locked", "-p", "nogra-intake"],
+                       cwd=ROOT, check=True)
+        intake_bin = Path(json.loads(metadata)["target_directory"]) / "debug/nogra-intake"
+        cases = {
+            "pending": "UPDATE payment_attempts SET status='pending_reconciliation'",
+            "unknown_payment": "DELETE FROM payment_attempts",
+            "legacy_payment": "DELETE FROM checkout_bindings",
+            "changed_request": "UPDATE admissions SET request_json=request_json || ' ' WHERE order_id='a'",
+            "wrong_merchant": "UPDATE payment_orders SET quote=json_set(quote,'$.accepts[0].payTo','0.0.999')",
+            "expired_slot": "UPDATE worker_capacity SET reserved_until_s=0",
+            "different_deadline": "UPDATE worker_capacity SET reserved_until_s=reserved_until_s+1",
+            "invalid_contract": "UPDATE admissions SET request_json=json_remove(request_json,'$.documents') WHERE order_id='a'",
+            "receipt_collision": """INSERT INTO paid_deliveries
+                SELECT 'b',transaction_id,'{}' FROM payment_attempts WHERE order_id='a'""",
+        }
+        token = "localBadReservationFixture0123456789"
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                copy = self.file.with_name(name + ".db")
+                with closing(sqlite3.connect(copy)) as db:
+                    self.db.backup(db)
+                    with db:
+                        db.execute("INSERT INTO deliveries(order_id,state,queued_s) VALUES('b','queued',1)")
+                        db.execute(change)
+                        if name == "invalid_contract":
+                            # Bind the altered bytes so only the real Rust contract validator can reject the order.
+                            raw, = db.execute("SELECT request_json FROM admissions WHERE order_id='a'").fetchone()
+                            db.execute("UPDATE checkout_bindings SET request_sha=? WHERE order_id='a'",
+                                       (hashlib.sha256(raw.encode()).hexdigest(),))
+                    handler = worker_handler(copy, token, settled_recipient="0.0.10", intake_bin=intake_bin)
+                    with loopback_server(handler) as port:
+                        self.assertEqual(post(port, "claim", token, {})["order_id"], "b")
+                        self.assertIsNone(post(port, "claim", token, {}))
+                    self.assertEqual(db.execute("SELECT order_id FROM deliveries").fetchall(), [("b",)])
+                    self.assertIsNone(db.execute("SELECT 1 FROM paid_deliveries WHERE order_id='a'").fetchone())
