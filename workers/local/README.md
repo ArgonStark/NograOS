@@ -111,3 +111,16 @@ The mission's deadline and zero external budget apply to every child. Local reso
 and summaries can be retried after interruption. Revoking a mission blocks further dispatch and
 discards late results. Use `/mission GOAL` in the interactive Agent Terminal for resource-only
 missions. Model alias and port default to nogra-local and 8080 in the systemd user environment.
+
+### Select a local model context
+
+From the repository root on x86-64 Linux, use the same user and resource limits as the local model. Supply the absolute path passed to `llama-server -m`. The command probes its loopback port and prints one JSON object. The first example checks the full measured extraction budget. The second explicitly requests the measured 4K context with a smaller output reserve.
+
+```sh
+python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --context auto --prompt-tokens 3840
+python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --context 4096 --prompt-tokens 4000 --output-tokens 96
+```
+
+Exit 0 selects a budget for this observation. Exit 1 gives an unavailable reason and a null selection. Exit 2 indicates invalid arguments. An explicit size from 8192 through 131072 returns `context_not_benchmarked`. Auto currently has one benchmarked candidate. The probe checks the on-disk GGUF digest, current server profile and idle slot, the NograOS worker lock, and the conservative cold-start RAM allowance including cgroup limits. Reading the weights takes up to their recorded size in 1 MiB chunks. The command has a 30-second deadline. Treat the model file as immutable while serving.
+
+Supply the count for the fully templated prompt, or omit it to inspect the available budget. Start inference through the usual worker entry point, which checks its slot and input again. This report does not reserve a slot or update the server.
