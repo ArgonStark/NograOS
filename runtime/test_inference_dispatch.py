@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,7 +33,7 @@ TEMPLATE = "local test template"
 USAGE = {"prompt_tokens": 9, "completion_tokens": 12, "total_tokens": 21}
 
 
-class InferenceDispatchTests(unittest.TestCase):
+class InferenceDispatchFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         output = subprocess.check_output(["cargo", "build", "--offline", "--locked", "-p", "nogra-intake",
@@ -68,33 +68,26 @@ class InferenceDispatchTests(unittest.TestCase):
         self.generation_calls = []
         self.prompt_tokens = USAGE["prompt_tokens"]
         self.model = self.start_server(self.model_handler())
-        fixture_pin = hashlib.sha256(TEMPLATE.encode()).hexdigest()
-        with patch.object(context_fit, "PINNED_TEMPLATE_SHA256", fixture_pin):
+        self.fixture_pin = hashlib.sha256(TEMPLATE.encode()).hexdigest()
+        with patch.object(context_fit, "PINNED_TEMPLATE_SHA256", self.fixture_pin):
             self.profile = context_fit.profile(self.model, self.order["model"])
         # Reuse the production executor subprocess and HTTP parser with a fixture-only template pin.
         original = subprocess.run
-        bootstrap = (
+        self.executor_bootstrap = (
             "import runpy,sys; from pathlib import Path; "
             "script=sys.argv[1]; sys.path.insert(0,str(Path(script).parent)); import context_fit; "
-            f"context_fit.PINNED_TEMPLATE_SHA256={fixture_pin!r}; "
+            f"context_fit.PINNED_TEMPLATE_SHA256={self.fixture_pin!r}; "
             "sys.argv=sys.argv[1:]; runpy.run_path(script,run_name='__main__')"
         )
 
         def run_child(args, **kwargs):
             if str(args[2]).endswith("text_inference.py"):
-                args = [*args[:2], "-c", bootstrap, *args[2:]]
+                args = [*args[:2], "-c", self.executor_bootstrap, *args[2:]]
             return original(args, **kwargs)
 
         child = patch.object(worker_channel.subprocess, "run", side_effect=run_child)
         child.start()
         self.addCleanup(child.stop)
-        self.quote = self.start_server(quote_http.handler_for(
-            self.path, self.intake, INTAKE, buyer_results=True, text_inference=True, request_context_check=True))
-        self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN, settled_recipient=RECIPIENT,
-            intake_bin=self.intake, capacity_window=120, capacity_profile=self.profile, text_inference=True))
-        code, self.snapshot = self.http(self.quote, "POST", "/api/quotes", INTAKE, self.order,
-                                        **{"Nogra-Result-Token": BUYER})
-        self.assertEqual((code, self.snapshot["status"]), (200, "quoted"))
 
     def model_handler(self):
         calls = self.generation_calls
@@ -144,7 +137,8 @@ class InferenceDispatchTests(unittest.TestCase):
     def post(self, endpoint, body):
         return self.http(self.worker, "POST", "/worker/" + endpoint, TOKEN, body)
 
-    def public_gateway(self):
+    @contextmanager
+    def running_gateway(self, intake_port):
         requests = []
 
         class NoCheckout(BaseHTTPRequestHandler):
@@ -160,24 +154,39 @@ class InferenceDispatchTests(unittest.TestCase):
         checkout = self.start_server(NoCheckout)
         ledger = self.path.with_name("buyer-gateway.sqlite3")
         command = ["node", "--input-type=module", "-e", GATEWAY.replace("buyerLedger(file, 2)", "buyerLedger(file, 8)"),
-                   ledger, str(self.quote), str(checkout), "challenge"]
-        gateway = subprocess.Popen(command, cwd=ROOT, env=dict(os.environ, NOGRA_INTAKE_TOKEN=INTAKE),
+                   ledger, str(intake_port), str(checkout), "challenge"]
+        gateway = subprocess.Popen(command, cwd=ROOT, env={"PATH": os.environ["PATH"], "NOGRA_INTAKE_TOKEN": INTAKE},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-
-        def finish():
+        try:
+            self.assertTrue(select.select([gateway.stdout], [], [], 5)[0])
+            yield int(gateway.stdout.readline()), requests
+        finally:
             gateway.terminate()
             stdout, stderr = gateway.communicate(timeout=5)
             for private in (BUYER, INTAKE, self.order["prompt"]):
                 self.assertNotIn(private, stdout + stderr)
 
-        self.addCleanup(finish)
-        self.assertTrue(select.select([gateway.stdout], [], [], 5)[0])
-        port = int(gateway.stdout.readline())
-        return port, requests
+    def public_gateway(self):
+        manager = self.running_gateway(self.quote)
+        endpoint = manager.__enter__()
+        self.addCleanup(manager.__exit__, None, None, None)
+        return endpoint
 
     def public_request(self, port, path, *, order=None, buyer=BUYER, method="POST", peer="192.0.2.1", **extra):
         return self.http(port, method, path, buyer, order, Host="checkout.example",
                          **{"X-Nogra-Peer": peer, **extra})
+
+
+class InferenceDispatchTests(InferenceDispatchFixture):
+    def setUp(self):
+        super().setUp()
+        self.quote = self.start_server(quote_http.handler_for(
+            self.path, self.intake, INTAKE, buyer_results=True, text_inference=True, request_context_check=True))
+        self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN, settled_recipient=RECIPIENT,
+            intake_bin=self.intake, capacity_window=120, capacity_profile=self.profile, text_inference=True))
+        code, self.snapshot = self.http(self.quote, "POST", "/api/quotes", INTAKE, self.order,
+                                        **{"Nogra-Result-Token": BUYER})
+        self.assertEqual((code, self.snapshot["status"]), (200, "quoted"))
 
     def test_gateway_quotes_real_capacity_preserves_v1_and_blocks_inference_checkout(self):
         self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN,
