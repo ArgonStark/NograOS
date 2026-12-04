@@ -1,3 +1,5 @@
+import { ThemeToggle } from "./ThemeToggle";
+
 /** The NograOS mark with the page's eyebrow and title. The mark is decorative: the words carry the name. */
 export function Brand({ eyebrow = "NograOS", title }: { eyebrow?: string; title: string }) {
   return (
@@ -9,6 +11,7 @@ export function Brand({ eyebrow = "NograOS", title }: { eyebrow?: string; title:
         <p className="eyebrow">{eyebrow}</p>
         <h1>{title}</h1>
       </div>
+      <ThemeToggle />
     </div>
   );
 }

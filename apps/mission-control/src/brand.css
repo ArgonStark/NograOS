@@ -1,11 +1,38 @@
 /* The fixed brand colours are shared by the product page, desktop demo and operational views. */
+/* Dark is the first theme. A light theme is used only when the user chose it:
+   src/theme.ts sets data-theme="light" on <html>. The operating system's colour
+   preference is deliberately not followed. */
 :root {
   --nogra-midnight: #080c20;
   --nogra-blue: #3b82f6;
   --nogra-indigo: #6366f1;
   --font: "Vazirmatn", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Menlo, monospace;
-  /* NograOS palette, light values. Blue is interaction, indigo is AI capability. */
+  /* NograOS palette. Blue is interaction, indigo is AI capability. */
+  --paper: var(--nogra-midnight);
+  --card: #151b35;
+  --line: #303b60;
+  --field: #64748b;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: var(--nogra-blue);
+  --accent-hover: #60a5fa;
+  --on-accent: var(--nogra-midnight);
+  --ai: #818cf8;
+  --ai-fill: var(--nogra-indigo);
+  --wait: #f59e0b;
+  --wait-bg: #2c2615;
+  --wait-line: #5a4a1c;
+  --bad: #f87171;
+  --bad-bg: #331a26;
+  --bad-line: #6b2f3b;
+  --good: #22c55e;
+  --good-bg: #12302f;
+  --neutral-bg: #222a47;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
   --paper: #f1f5f9;
   --card: #ffffff;
   --line: #cbd5e1;
@@ -27,30 +54,4 @@
   --good-bg: #dcfce7;
   --neutral-bg: #e2e8f0;
   color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: var(--nogra-midnight);
-    --card: #151b35;
-    --line: #303b60;
-    --field: #64748b;
-    --ink: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: var(--nogra-blue);
-    --accent-hover: #60a5fa;
-    --on-accent: var(--nogra-midnight);
-    --ai: #818cf8;
-    --ai-fill: var(--nogra-indigo);
-    --wait: #f59e0b;
-    --wait-bg: #2c2615;
-    --wait-line: #5a4a1c;
-    --bad: #f87171;
-    --bad-bg: #331a26;
-    --bad-line: #6b2f3b;
-    --good: #22c55e;
-    --good-bg: #12302f;
-    --neutral-bg: #222a47;
-    color-scheme: dark;
-  }
 }
