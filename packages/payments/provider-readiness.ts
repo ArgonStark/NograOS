@@ -20,12 +20,21 @@ export interface OrderTerms {
   amount?: unknown; ceiling?: unknown; orderId?: unknown; expiresAtUnixS?: unknown; resultPath?: unknown;
 }
 
-/** A saved hosted /verify outcome for a native HBAR payment. Supplied by an operator, never fabricated. */
+/**
+ * A saved hosted /verify outcome for a native HBAR payment, bound to the order it was obtained for.
+ *
+ * `hosted_verify_response` carries the facilitator's own answer in `response`. `operator_reported` is a
+ * human note: it is shown in the report but can never raise the state above `advertised`.
+ * This module cannot prove that a saved response was really fetched; the report says so (`provenance`).
+ */
 export interface VerifyEvidence {
   provider: Provider;
+  basis: 'hosted_verify_response' | 'operator_reported';
   observedAtUnixS: number;
+  /** The order terms the verified payment was built for. Must equal the order under review. */
   terms: OrderTerms;
-  isValid: unknown;
+  /** The facilitator's /verify answer. Required for `hosted_verify_response`. */
+  response?: { isValid?: unknown; payer?: unknown; invalidReason?: unknown; invalidMessage?: unknown };
   source: string;
 }
 
@@ -38,6 +47,8 @@ export interface ReadinessOptions {
   terms?: OrderTerms;
   evidence?: VerifyEvidence;
   read?: (request: Request) => Promise<Response>;
+  /** `live` for the network, `saved_file` when discovery replays a saved /supported body (QA only). */
+  discoverySource?: 'live' | 'saved_file';
   timeoutMs?: number;
   maxAttempts?: number;
   retryDelayMs?: number;
@@ -107,18 +118,52 @@ export async function providerReadiness(options: ReadinessOptions) {
     ? { checked: true, mismatches: termsMismatches(options.terms, nowS, discovery.advertised_fee_payer) }
     : { checked: false, mismatches: [] as string[] };
 
-  // Evidence counts only when it comes from the same provider, says isValid === true, and its own terms
-  // satisfy the contract (checked at the time it was observed, so its expiry is judged then).
+  // Evidence reaches `native_hbar_verified` only when every line below holds. Anything else keeps the
+  // provider at `advertised` and names why.
   let evidenceMismatches: string[] | null = null;
   if (options.evidence) {
     const e = options.evidence;
-    evidenceMismatches = e.provider !== provider ? ['evidence belongs to another provider'] : [];
-    if (e.isValid !== true) evidenceMismatches.push('hosted verify did not answer isValid: true');
-    if (!Number.isSafeInteger(e.observedAtUnixS)) evidenceMismatches.push('evidence has no observation time');
-    else evidenceMismatches.push(...termsMismatches(e.terms, e.observedAtUnixS, discovery.advertised_fee_payer));
+    evidenceMismatches = [];
+    if (e.provider !== provider) evidenceMismatches.push('evidence belongs to another provider');
+    if (e.basis !== 'hosted_verify_response') {
+      evidenceMismatches.push(e.basis === 'operator_reported'
+        ? 'operator-reported note only; it cannot establish hosted verification'
+        : 'evidence basis is unknown');
+    }
     if (typeof e.source !== 'string' || e.source === '') evidenceMismatches.push('evidence has no source');
+    if (!Number.isSafeInteger(e.observedAtUnixS)) evidenceMismatches.push('evidence has no observation time');
+    else if (e.observedAtUnixS > nowS) evidenceMismatches.push('evidence is observed in the future');
+    else evidenceMismatches.push(...termsMismatches(e.terms, e.observedAtUnixS, discovery.advertised_fee_payer));
+
+    const r = e.response;
+    if (e.basis === 'hosted_verify_response') {
+      if (!r || typeof r !== 'object') evidenceMismatches.push('hosted verify response is missing');
+      else {
+        if (r.isValid !== true) evidenceMismatches.push('hosted verify did not answer isValid: true');
+        if (!isCanonicalAccountId(r.payer)) evidenceMismatches.push('hosted verify names no canonical payer');
+        else if (r.payer === e.terms.recipient || r.payer === e.terms.feePayer) {
+          evidenceMismatches.push('payer must be a buyer account distinct from the recipient and the fee payer');
+        }
+        for (const key of ['invalidReason', 'invalidMessage'] as const) {
+          if (r[key] !== undefined && r[key] !== null && r[key] !== '') {
+            evidenceMismatches.push(`hosted verify is valid but also reports ${key}; the answer conflicts`);
+          }
+        }
+      }
+    }
+
+    // The saved answer must be about the order under review, field by field.
+    if (!options.terms) evidenceMismatches.push('no order terms were given, so the evidence cannot be bound to an order');
+    else {
+      for (const field of ['orderId', 'network', 'asset', 'recipient', 'feePayer', 'amount', 'resultPath'] as const) {
+        if (e.terms[field] !== options.terms[field]) {
+          evidenceMismatches.push(`evidence ${field} does not match the order under review`);
+        }
+      }
+    }
   }
-  const verified = advertised && evidenceMismatches !== null && evidenceMismatches.length === 0;
+  const verified = advertised && evidenceMismatches !== null && evidenceMismatches.length === 0 &&
+    contract.mismatches.length === 0;
 
   const state: ReadinessState = verified ? 'native_hbar_verified' : advertised ? 'advertised' : 'unavailable';
   const follow_up: string[] = [];
@@ -127,7 +172,7 @@ export async function providerReadiness(options: ReadinessOptions) {
     follow_up.push(provider === 'blocky402'
       ? 'Prove hosted access: a Blocky402 mainnet API key must be accepted by /verify (not requested here).'
       : 'Prove hosted acceptance of a native HBAR quote, recipient and memo by AMNT /verify (its public page describes USDC).');
-    follow_up.push('Native HBAR acceptance needs one saved hosted /verify answer for a signed payment; this report spends 0 HBAR and signs nothing.');
+    follow_up.push('Native HBAR acceptance needs one saved hosted /verify answer for a signed payment of this order; this report spends 0 HBAR and signs nothing.');
   }
   if (evidenceMismatches?.length) follow_up.push('Supplied verify evidence was not accepted: ' + evidenceMismatches.join('; '));
   if (contract.mismatches.length) follow_up.push('Order terms do not match the contract: ' + contract.mismatches.join('; '));
@@ -139,11 +184,16 @@ export async function providerReadiness(options: ReadinessOptions) {
     network: 'hedera:mainnet', asset: '0.0.0',
     expected_fee_payer: isCanonicalAccountId(expected) ? expected : null,
     advertised_fee_payer: discovery.advertised_fee_payer ?? null,
+    discovery_source: options.discoverySource ?? 'live',
     discovery_status: discovery.status,
     attempts,
     contract,
     evidence: options.evidence
-      ? { accepted: verified, source: options.evidence.source, mismatches: evidenceMismatches }
+      ? {
+        accepted: verified, basis: options.evidence.basis, source: options.evidence.source,
+        provenance: 'saved record supplied by the operator; this report did not fetch or sign it',
+        mismatches: evidenceMismatches,
+      }
       : null,
     financial: { test_budget_tinybar: '0', signed: false, spent_tinybar: '0' },
     follow_up,

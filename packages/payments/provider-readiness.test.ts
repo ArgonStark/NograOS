@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { providerReadiness, termsMismatches, type OrderTerms, type VerifyEvidence } from './provider-readiness.ts';
 
@@ -16,7 +19,8 @@ const terms: OrderTerms = {
   orderId: 'qa-order-1', expiresAtUnixS: t0 / 1000 + 60, resultPath: '/api/orders/qa-order-1/result',
 };
 const evidence = (over: Partial<VerifyEvidence> = {}): VerifyEvidence => ({
-  provider: 'blocky402', observedAtUnixS: t0 / 1000, terms, isValid: true, source: 'qa-fixture: saved hosted verify answer', ...over,
+  provider: 'blocky402', basis: 'hosted_verify_response', observedAtUnixS: t0 / 1000 - 5, terms,
+  response: {isValid: true, payer: '0.0.7777'}, source: 'qa-fixture: saved hosted verify answer', ...over,
 });
 const run = (read: (r: Request) => Promise<Response>, extra = {}) =>
   providerReadiness({provider: 'blocky402', expectedFeePayer: payer, read, ...clock(), ...extra});
@@ -85,28 +89,81 @@ test('an unpinned or invalid fee payer never touches the network', async () => {
   assert.equal(report.expected_fee_payer, null);
 });
 
-test('only an accepted hosted verify record reaches native_hbar_verified', async () => {
+test('a saved hosted answer bound to the same order reaches native_hbar_verified', async () => {
   const good = await run(async () => body(captured), {evidence: evidence(), terms});
   assert.equal(good.state, 'native_hbar_verified');
   assert.equal(good.evidence?.accepted, true);
+  assert.equal(good.evidence?.basis, 'hosted_verify_response');
+  assert.match(good.evidence!.provenance, /did not fetch/);
+});
 
+test('evidence observed in the future is rejected', async () => {
+  const report = await run(async () => body(captured), {evidence: evidence({observedAtUnixS: t0 / 1000 + 1}), terms});
+  assert.equal(report.state, 'advertised');
+  assert.ok(report.evidence?.mismatches?.some(line => line.includes('future')));
+});
+
+test('evidence for another order, asset, network, recipient, amount or fee payer is rejected', async () => {
+  const other: Array<[string, Partial<OrderTerms>, string]> = [
+    ['order', {orderId: 'qa-order-2', resultPath: '/api/orders/qa-order-2/result'}, 'orderId'],
+    ['asset', {asset: '0.0.456858'}, 'asset'],
+    ['network', {network: 'hedera:testnet'}, 'network'],
+    ['recipient', {recipient: '0.0.6006'}, 'recipient'],
+    ['amount', {amount: '4201'}, 'amount'],
+    ['fee payer', {feePayer: '0.0.999'}, 'feePayer'],
+  ];
+  for (const [name, change, field] of other) {
+    const report = await run(async () => body(captured), {evidence: evidence({terms: {...terms, ...change}}), terms});
+    assert.equal(report.state, 'advertised', name);
+    assert.equal(report.evidence?.accepted, false, name);
+    assert.ok(report.evidence?.mismatches?.some(line => line.includes(field)), `${name}: ${report.evidence?.mismatches}`);
+  }
+});
+
+test('evidence without the order terms under review cannot be bound and is not accepted', async () => {
+  const report = await run(async () => body(captured), {evidence: evidence()});
+  assert.equal(report.state, 'advertised');
+  assert.ok(report.evidence?.mismatches?.some(line => line.includes('cannot be bound')));
+});
+
+test('an operator note is reported but never verifies', async () => {
+  const note = evidence({basis: 'operator_reported', response: undefined, source: 'ops note: Alice says it worked'});
+  const report = await run(async () => body(captured), {evidence: note, terms});
+  assert.equal(report.state, 'advertised');
+  assert.equal(report.evidence?.basis, 'operator_reported');
+  assert.ok(report.evidence?.mismatches?.some(line => line.includes('operator-reported')));
+});
+
+test('conflicting, reasonless or malformed evidence is rejected', async () => {
   const bad: Array<[string, Partial<VerifyEvidence>]> = [
-    ['isValid false', {isValid: false}], ['isValid truthy string', {isValid: 'true'}],
+    ['isValid false', {response: {isValid: false, payer: '0.0.7777'}}],
+    ['isValid truthy string', {response: {isValid: 'true', payer: '0.0.7777'}}],
+    ['valid but invalidReason', {response: {isValid: true, payer: '0.0.7777', invalidReason: 'insufficient_funds'}}],
+    ['valid but invalidMessage', {response: {isValid: true, payer: '0.0.7777', invalidMessage: 'no'}}],
+    ['no payer', {response: {isValid: true}}],
+    ['payer is the recipient', {response: {isValid: true, payer: '0.0.5005'}}],
+    ['payer is the fee payer', {response: {isValid: true, payer: payer}}],
+    ['no response', {response: undefined}],
+    ['unknown basis', {basis: 'trust_me' as never}],
     ['other provider', {provider: 'amnt'}], ['no source', {source: ''}],
-    ['usdc asset', {terms: {...terms, asset: '0.0.456858'}}],
-    ['testnet', {terms: {...terms, network: 'hedera:testnet'}}],
-    ['expired when observed', {terms: {...terms, expiresAtUnixS: t0 / 1000 - 1}}],
-    ['different fee payer', {terms: {...terms, feePayer: '0.0.999'}}],
+    ['expired when observed', {terms: {...terms, expiresAtUnixS: t0 / 1000 - 10}}],
+    ['no observation time', {observedAtUnixS: Number.NaN}],
   ];
   for (const [name, over] of bad) {
-    const report = await run(async () => body(captured), {evidence: evidence(over)});
+    const report = await run(async () => body(captured), {evidence: evidence(over), terms});
     assert.equal(report.state, 'advertised', name);
     assert.equal(report.evidence?.accepted, false, name);
   }
 });
 
+test('order terms that break the contract block verification even with matching evidence', async () => {
+  const broken = {...terms, ceiling: '100'};
+  const report = await run(async () => body(captured), {evidence: evidence({terms: broken}), terms: broken});
+  assert.equal(report.state, 'advertised');
+});
+
 test('evidence cannot rescue an unavailable provider', async () => {
-  const report = await run(async () => body(captured, 503), {evidence: evidence()});
+  const report = await run(async () => body(captured, 503), {evidence: evidence(), terms});
   assert.equal(report.state, 'unavailable');
   assert.equal(report.evidence?.accepted, false);
 });
@@ -159,4 +216,50 @@ test('the report command rejects bad arguments before any network call', () => {
     assert.equal(result.status, 2, args.join(' '));
     assert.match(result.stderr, /Usage/);
   }
+});
+
+test('the real command: only a bound, past, hosted answer exits 0; every other fixture exits 3 and names why', () => {
+  const script = fileURLToPath(new URL('./provider-readiness-report.ts', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'readiness-'));
+  const save = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; };
+  // Far-future expiry and a past observation keep the fixtures valid under the real clock.
+  const order = {...terms, expiresAtUnixS: 4_102_444_800};
+  const seen = 1_796_400_000;
+  const good = evidence({observedAtUnixS: seen, terms: order});
+  const supported = save('supported.json', captured);
+  const orderFile = save('order.json', order);
+  const run = (evidenceValue: unknown) => {
+    const result = spawnSync(process.execPath, [script, 'blocky402', payer, '--supported-file', supported, '--terms', orderFile,
+      '--evidence', save('evidence.json', evidenceValue)], {encoding: 'utf8'});
+    return {status: result.status, report: JSON.parse(result.stdout)};
+  };
+
+  const ok = run(good);
+  assert.equal(ok.status, 0);
+  assert.equal(ok.report.state, 'native_hbar_verified');
+  assert.equal(ok.report.discovery_source, 'saved_file');
+
+  const future = run({...good, observedAtUnixS: Math.floor(Date.now() / 1000) + 3600});
+  assert.equal(future.status, 3);
+  assert.ok(future.report.evidence.mismatches.some((line: string) => line.includes('future')));
+
+  const asset = run({...good, terms: {...order, asset: '0.0.456858'}});
+  assert.equal(asset.status, 3);
+  assert.ok(asset.report.evidence.mismatches.some((line: string) => line.includes('asset')));
+
+  const differentOrder = run({...good, terms: {...order, orderId: 'qa-order-2', resultPath: '/api/orders/qa-order-2/result'}});
+  assert.equal(differentOrder.status, 3);
+
+  const note = run({...good, basis: 'operator_reported', response: undefined});
+  assert.equal(note.status, 3);
+  assert.equal(note.report.evidence.basis, 'operator_reported');
+
+  const withoutTerms = spawnSync(process.execPath, [script, 'blocky402', payer, '--supported-file', supported, '--evidence', save('e2.json', good)], {encoding: 'utf8'});
+  assert.equal(withoutTerms.status, 3);
+  assert.ok(JSON.parse(withoutTerms.stdout).evidence.mismatches.some((line: string) => line.includes('cannot be bound')));
+
+  const unreadable = spawnSync(process.execPath, [script, 'blocky402', payer, '--supported-file', save('bad.json', '{'), '--terms', orderFile], {encoding: 'utf8'});
+  assert.equal(unreadable.status, 1);
+  const missingFile = spawnSync(process.execPath, [script, 'blocky402', payer, '--terms', join(dir, 'nope.json')], {encoding: 'utf8'});
+  assert.equal(missingFile.status, 2);
 });
