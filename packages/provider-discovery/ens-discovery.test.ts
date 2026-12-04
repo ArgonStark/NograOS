@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { httpsEndpoint, isInteroperableAddress, readEnsDiscovery, registrationKey, type EnsReader } from './ens-discovery.ts';
+import { httpsEndpoint, isEvmRegistryAddress, isInteroperableAddress, readEnsDiscovery, registrationKey, type EnsReader } from './ens-discovery.ts';
 
 const deployment = {chain: 'mainnet', chain_id: 1, resolver: '0xeeeeeeee14d718c2b47d9923deab1335e144eeee', source: 'test fixture'};
 const t0 = Date.parse('2026-12-04T19:00:00Z');
@@ -149,6 +149,22 @@ test('ERC-7930 structure: the valid vector passes; short, wrong-version, truncat
   for (const [name, value] of Object.entries(bad)) assert.equal(isInteroperableAddress(value), false, name);
 });
 
+test('a chain-only ERC-7930 address is valid generally but never an ENSIP-25 registry, and nothing is looked up for it', async () => {
+  const chainOnly = '0x00010000010100';
+  const valid = '0x00010000010114d8da6bf26964af9d7eed9e03e53415d37aa96045';
+  assert.equal(isInteroperableAddress(chainOnly), true);
+  assert.equal(isEvmRegistryAddress(chainOnly), false);
+  assert.equal(isEvmRegistryAddress(valid), true);
+  assert.equal(registrationKey(chainOnly, '42'), null);
+  const asked: string[] = [];
+  const base = reader();
+  const spy: EnsReader = {...base, text: async (n, key) => { asked.push(key); return base.text(n, key); }};
+  const report = await run(spy, {expect: {registrations: [{registry: chainOnly, agentId: '42'}]}});
+  assert.equal(report.summary, 'inconsistent');
+  assert.equal(report.registrations[0].state, 'inconsistent');
+  assert.deepEqual(asked.filter(key => key.startsWith('agent-registration')), []);
+});
+
 test('the real command: a short 0x12 registry is invalid and exits non-zero; the valid vector exits 0', () => {
   const script = fileURLToPath(new URL('./ens-report.ts', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'ens-reg-'));
@@ -168,6 +184,9 @@ test('the real command: a short 0x12 registry is invalid and exits non-zero; the
   const ok = go('--registry', registry, '--agent-id', '42');
   assert.equal(ok.status, 0);
   assert.equal(ok.report.registrations[0].state, 'present');
+  const chainOnly = go('--registry', '0x00010000010100', '--agent-id', '42');
+  assert.equal(chainOnly.status, 1);
+  assert.match(chainOnly.report.registrations[0].reason, /invalid registry/);
   assert.equal(go('--registry', registry).status, 2);
 });
 

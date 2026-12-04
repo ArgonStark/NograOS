@@ -75,8 +75,18 @@ export function isInteroperableAddress(value: string): boolean {
   return true;
 }
 
+/**
+ * ENSIP-25 names an EVM registry contract: a valid ERC-7930 address of chain type 0x0000 whose address part is
+ * present and exactly 20 bytes. A chain-only address (address length 0) is valid ERC-7930 but not a registry.
+ */
+export function isEvmRegistryAddress(value: string): boolean {
+  if (!isInteroperableAddress(value)) return false;
+  const b = Buffer.from(value.slice(2), 'hex');
+  return b.readUInt16BE(2) === 0 && b[5 + b[4]] === 20;
+}
+
 export function registrationKey(registry: string, agentId: string): string | null {
-  if (!isInteroperableAddress(registry) || agentId === '' || /[\[\]]/.test(agentId) || agentId.length > 128) return null;
+  if (!isEvmRegistryAddress(registry) || agentId === '' || /[\[\]]/.test(agentId) || agentId.length > 128) return null;
   return `agent-registration[${registry}][${agentId}]`;
 }
 
