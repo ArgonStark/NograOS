@@ -36,6 +36,11 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
+fn positive_tinybar(raw: &str) -> Option<u64> {
+    let value = raw.parse::<i64>().ok()?;
+    (value > 0 && value.to_string() == raw).then_some(value as u64)
+}
+
 impl Order {
     fn validate(&self) -> Result<u64> {
         if self.version != 1 || !valid_id(&self.order_id) {
@@ -44,10 +49,8 @@ impl Order {
         if self.network != "hedera:mainnet" || self.asset != "0.0.0" {
             return Err("expected native HBAR on hedera:mainnet".into());
         }
-        let ceiling: i64 = self.max_amount_atomic.parse()?;
-        if ceiling <= 0 || ceiling.to_string() != self.max_amount_atomic {
-            return Err("max_amount_atomic must be a positive canonical integer".into());
-        }
+        let ceiling = positive_tinybar(&self.max_amount_atomic)
+            .ok_or("max_amount_atomic must be a positive canonical integer")?;
         if !(1..=86_400).contains(&self.delivery_window_secs) {
             return Err("delivery_window_secs must be between 1 and 86400".into());
         }
@@ -71,10 +74,10 @@ impl Order {
         if bytes > 32_768 {
             return Err("document batch exceeds 32768 bytes".into());
         }
-        Ok(ceiling as u64)
+        Ok(ceiling)
     }
 
-    fn snapshot(&self, ceiling: u64, now: u64) -> Value {
+    fn snapshot(&self, ceiling: u64, now: u64, min_order_tinybar: u64) -> Value {
         // The one-slot worker makes a separate model request for each document.
         let input_bytes: usize = self
             .documents
@@ -83,7 +86,7 @@ impl Order {
             .sum();
         let seconds = 2 * self.documents.len() as u64 + input_bytes.div_ceil(512) as u64;
         let cost = seconds * 1000 + 500;
-        let quote = cost + cost.div_ceil(5);
+        let quote = (cost + cost.div_ceil(5)).max(min_order_tinybar);
         let (status, decision, reason) = if quote > ceiling {
             ("rejected", "denied", "over_budget")
         } else if seconds > u64::from(self.delivery_window_secs) {
@@ -109,6 +112,7 @@ fn admit(
     ceiling: u64,
     now: u64,
     reader_digest: Option<&str>,
+    min_order_tinybar: u64,
 ) -> Result<Option<Value>> {
     let request = serde_json::to_string(order)?;
     db.busy_timeout(Duration::from_secs(5))?;
@@ -180,7 +184,7 @@ fn admit(
             }
         }
     }
-    let snapshot = order.snapshot(ceiling, now);
+    let snapshot = order.snapshot(ceiling, now, min_order_tinybar);
     tx.execute(
         "INSERT INTO admissions (order_id, request_json, snapshot_json) VALUES (?1, ?2, ?3)",
         params![order.order_id, request, serde_json::to_string(&snapshot)?],
@@ -220,6 +224,16 @@ fn run() -> Result<i32> {
             2
         });
     }
+    let (min_order_tinybar, args) = match args.as_slice() {
+        [flag, amount, rest @ ..] if flag == "--min-order-tinybar" => {
+            let value = amount
+                .to_str()
+                .and_then(positive_tinybar)
+                .ok_or("--min-order-tinybar requires a canonical positive signed-64-bit integer")?;
+            (value, rest)
+        }
+        args => (0, args),
+    };
     let bound = args.first().is_some_and(|arg| arg == "--stdin-with-result");
     let reader_digest = if bound && args.len() == 3 {
         let digest = args[2].to_str().ok_or("invalid result reader digest")?;
@@ -234,7 +248,7 @@ fn run() -> Result<i32> {
     } else if !bound && args.len() == 2 {
         None
     } else {
-        return Err("usage: nogra-intake DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256 | --validate-stdin".into());
+        return Err("usage: nogra-intake [--min-order-tinybar T] (DATABASE.sqlite3 ORDER.json | --stdin DATABASE.sqlite3 | --stdin-with-result DATABASE.sqlite3 SHA256) or nogra-intake --validate-stdin".into());
     };
     let stdin = bound || args[0] == "--stdin";
     let (database, parsed) = if stdin {
@@ -254,6 +268,7 @@ fn run() -> Result<i32> {
         ceiling,
         now,
         reader_digest,
+        min_order_tinybar,
     )? {
         Some(snapshot) => {
             println!("{}", serde_json::to_string_pretty(&snapshot)?);

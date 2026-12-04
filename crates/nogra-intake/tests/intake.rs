@@ -127,17 +127,18 @@ fn malformed_requests_leave_order_id_available() {
 }
 
 #[test]
-fn concurrent_retries_create_one_record() {
+fn concurrent_retries_under_different_floors_create_one_record() {
     let dir = Fixture::new();
     dir.set_request(&example());
     let start = Arc::new(Barrier::new(6));
-    let handles: Vec<_> = (0..6)
-        .map(|_| {
+    let handles: Vec<_> = ["7001", "8000", "9000", "10000", "11000", "12000"]
+        .into_iter()
+        .map(|floor| {
             let folder = dir.0.clone();
             let start = start.clone();
             thread::spawn(move || {
                 start.wait();
-                read(run(&folder))
+                read(with_floor(&folder, floor))
             })
         })
         .collect();
@@ -148,6 +149,92 @@ fn concurrent_retries_create_one_record() {
         .query_row("SELECT count(*) FROM admissions", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 1);
+}
+
+fn with_floor(folder: &Path, floor: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nogra-intake"))
+        .args(["--min-order-tinybar", floor])
+        .arg(folder.join("db.sqlite3"))
+        .arg(folder.join("order.json"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn operator_floor_is_in_the_saved_quote_and_guard_checks_the_buyers_ceiling() {
+    let dir = Fixture::new();
+    for (id, floor, ceiling, amount, status) in [
+        ("lower", "1", "6600", "6600", "quoted"),
+        ("equal", "7001", "7001", "7001", "quoted"),
+        ("too-high", "7001", "7000", "7001", "rejected"),
+        (
+            "max",
+            "9223372036854775807",
+            "9223372036854775807",
+            "9223372036854775807",
+            "quoted",
+        ),
+    ] {
+        let mut order = example();
+        order["order_id"] = json!(id);
+        order["max_amount_atomic"] = json!(ceiling);
+        dir.set_request(&order);
+        let first = read(with_floor(&dir.0, floor));
+        assert_eq!(first["quote"]["amount_atomic"], amount);
+        assert_eq!(first["quote"]["estimated_cost_atomic"], "5500");
+        assert_eq!(first["status"], status);
+        if status == "rejected" {
+            assert_eq!(first["guard"]["reason"], "over_budget");
+        }
+        assert_eq!(read(with_floor(&dir.0, "9223372036854775806")), first);
+        assert_eq!(read(run(&dir.0)), first);
+    }
+    dir.set_request(&example());
+    let before_floor = read(run(&dir.0));
+    assert_eq!(read(with_floor(&dir.0, "99999")), before_floor);
+}
+
+#[test]
+fn validate_only_accepts_a_well_formed_order_below_the_floor_without_persisting() {
+    let dir = Fixture::new();
+    let mut order = example();
+    order["max_amount_atomic"] = json!("1");
+    dir.set_request(&order);
+    let output = Command::new(env!("CARGO_BIN_EXE_nogra-intake"))
+        .arg("--validate-stdin")
+        .current_dir(&dir.0)
+        .stdin(std::fs::File::open(dir.0.join("order.json")).unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(!dir.0.join("db.sqlite3").exists());
+    assert_eq!(
+        read(with_floor(&dir.0, "7001"))["guard"]["reason"],
+        "over_budget"
+    );
+}
+
+#[test]
+fn invalid_operator_floor_never_creates_a_database() {
+    let dir = Fixture::new();
+    dir.set_request(&example());
+    for invalid in [
+        "",
+        "0",
+        "01",
+        "+1",
+        "-1",
+        "١",
+        " 1",
+        "1.5",
+        "9223372036854775808",
+    ] {
+        let output = with_floor(&dir.0, invalid);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!dir.0.join("db.sqlite3").exists());
+    }
 }
 
 #[test]
