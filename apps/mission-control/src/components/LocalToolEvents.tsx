@@ -5,6 +5,7 @@ import "./LocalToolEvents.css";
 const reasons = new Map([
   ["allowed_tool_for_order_document", "The tool was allowed for this order document."],
   ["tool_not_allowed", "This tool is outside the allowed set."],
+  ["owner_stopped_tools", "The owner stopped local tools for this mission."],
   ["document_out_of_scope", "This document is outside the order."],
   ["admission_not_approved", "The order was not approved."],
   ["deadline_elapsed", "The order deadline passed."],

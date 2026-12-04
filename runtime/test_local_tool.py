@@ -1,15 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from local_tool import TOOL, open_owner_database, run
+from local_tool import SCHEMA, TOOL, open_owner_database, run, stop
 
 
 class LocalToolTests(unittest.TestCase):
@@ -39,6 +41,115 @@ class LocalToolTests(unittest.TestCase):
         self.assertEqual(first["status"], "completed")
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM local_tool_events").fetchone()[0], 1)
+
+    def stop_order(self, order_id="job"):
+        with closing(open_owner_database(self.path)) as db:
+            return stop(db, order_id)
+
+    def test_stop_overrides_completed_replay_and_preserves_audit_history(self):
+        # A database written before the stop feature has only the original event table.
+        when = int(time.time())
+        with closing(open_owner_database(self.path)) as db, db:
+            db.execute(SCHEMA)
+            count = len(self.order["documents"][0]["text"].encode())
+            db.execute("INSERT INTO local_tool_events VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (1, "job", "mission-job", "notice", TOOL, os.geteuid(), when - 1, "completed",
+                        "allowed_tool_for_order_document", count))
+            completed = dict(db.execute("SELECT * FROM local_tool_events WHERE event_id=1").fetchone())
+        with patch("local_tool.time.time", return_value=when):
+            first = self.stop_order()
+        with patch("local_tool.time.time", return_value=when + 1):
+            second = self.stop_order()
+        self.assertIsInstance(first, dict)
+        self.assertEqual(first["order_id"], "job")
+        self.assertEqual(first["mission_id"], "mission-job")
+        self.assertEqual(first["stopped_unix_s"], when)
+        self.assertEqual(second["stopped_unix_s"], first["stopped_unix_s"])
+        with patch("local_tool.subprocess.run") as child:
+            denied = self.invoke()
+        child.assert_not_called()
+        self.assertEqual((denied["status"], denied["reason"], denied["byte_count"]),
+                         ("denied", "owner_stopped_tools", None))
+        with closing(open_owner_database(self.path)) as db:
+            saved = db.execute("SELECT * FROM local_tool_events WHERE event_id=?", (completed["event_id"],)).fetchone()
+            self.assertEqual(dict(saved), completed)
+            self.assertNotEqual(denied["event_id"], completed["event_id"])
+
+    def test_stop_refuses_unknown_mismatched_and_rejected_admissions(self):
+        with self.assertRaises(ValueError):
+            self.stop_order("absent")
+        cases = [
+            (dict(self.order, order_id="other"), self.snapshot),
+            (self.order, dict(self.snapshot, order_id="other")),
+            (self.order, dict(self.snapshot, status="rejected", guard={"decision": "denied"})),
+        ]
+        for order, snapshot in cases:
+            with self.subTest(order=order["order_id"], snapshot=snapshot["status"]):
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("UPDATE admissions SET request_json=?, snapshot_json=? WHERE order_id='job'",
+                               (json.dumps(order), json.dumps(snapshot)))
+                with self.assertRaises(ValueError):
+                    self.stop_order()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE admissions SET request_json=?, snapshot_json=? WHERE order_id='job'",
+                       (json.dumps(self.order), json.dumps(self.snapshot)))
+        self.assertEqual(self.invoke()["status"], "completed")
+
+    def test_stop_before_first_run_leaves_other_order_usable(self):
+        with closing(open_owner_database(self.path)) as db, db:
+            other_order = dict(self.order, order_id="other")
+            other_snapshot = dict(self.snapshot, order_id="other", mission_id="mission-other")
+            db.execute("INSERT INTO admissions VALUES (?,?,?)", ("other", json.dumps(other_order), json.dumps(other_snapshot)))
+        self.stop_order()
+        with patch("local_tool.subprocess.run") as child:
+            self.assertEqual(self.invoke()["reason"], "owner_stopped_tools")
+        child.assert_not_called()
+        with closing(open_owner_database(self.path)) as db:
+            other = run(db, "other", "notice", TOOL)
+        self.assertEqual((other["status"], other["mission_id"], other["byte_count"]),
+                         ("completed", "mission-other", len(self.order["documents"][0]["text"].encode())))
+
+    def test_stop_waits_for_inflight_wc_to_commit(self):
+        child_started, allow_stdin, stop_attempted = (threading.Event() for _ in range(3))
+
+        def controlled_wc(argv, *, input, stdout, stderr, env, cwd, timeout, check):
+            self.assertEqual(argv, ["/usr/bin/wc", "-c"])
+            with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, env=env, cwd=cwd) as proc:
+                try:
+                    child_started.set()
+                    self.assertTrue(allow_stdin.wait(timeout=3))
+                    out, err = proc.communicate(input, timeout=timeout)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+            result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
+            if check:
+                result.check_returncode()
+            return result
+
+        def stop_and_inspect():
+            with closing(open_owner_database(self.path)) as db:
+                db.set_trace_callback(lambda sql: stop_attempted.set())
+                stop(db, "job")
+            with closing(open_owner_database(self.path)) as db:
+                return db.execute("SELECT status FROM local_tool_events WHERE order_id='job'").fetchall()
+
+        with ThreadPoolExecutor(max_workers=2) as pool, patch("local_tool.subprocess.run", side_effect=controlled_wc):
+            running = pool.submit(self.invoke)
+            try:
+                self.assertTrue(child_started.wait(timeout=3))
+                stopping = pool.submit(stop_and_inspect)
+                self.assertTrue(stop_attempted.wait(timeout=3))
+                with self.assertRaises(TimeoutError):
+                    stopping.result(timeout=0.1)
+            finally:
+                allow_stdin.set()
+            self.assertEqual(running.result(timeout=3)["status"], "completed")
+            self.assertEqual([row["status"] for row in stopping.result(timeout=3)], ["completed"])
+        with patch("local_tool.subprocess.run") as child:
+            self.assertEqual(self.invoke()["reason"], "owner_stopped_tools")
+        child.assert_not_called()
 
     def test_denials_are_recorded_without_executing_a_process(self):
         with patch("local_tool.subprocess.run") as child:

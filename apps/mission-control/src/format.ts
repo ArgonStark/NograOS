@@ -30,6 +30,7 @@ const STATUS_LABEL: Record<string, string> = {
   rejected: "Rejected",
   delivered: "Delivered",
   queued: "Queued",
+  local_tools_stopped: "Local tools stopped",
   running: "Running",
   expired: "Expired",
 };

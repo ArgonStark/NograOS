@@ -5,9 +5,10 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 
-from local_tool import SCHEMA as TOOL_EVENTS_SCHEMA
+from local_tool import SCHEMA as TOOL_EVENTS_SCHEMA, open_owner_database, stop
 from serve import ThreadingHTTPServer, handler_for
 
 
@@ -56,6 +57,28 @@ class SnapshotHTTPTests(unittest.TestCase):
         self.assertEqual(events[0], {"event_id": 23, "at_unix_s": 42, "document_id": "notice",
                                      "tool": "count-document-bytes", "status": "completed",
                                      "reason": "allowed_tool_for_order_document", "byte_count": 39})
+
+    def test_stop_step_belongs_to_the_stopped_order_and_survives_reload(self):
+        now = int(time.time())
+        with closing(open_owner_database(self.db)) as db, db:
+            db.execute("CREATE UNIQUE INDEX admissions_order ON admissions(order_id)")
+            for order_id in ("demo", "other"):
+                snapshot = {"order_id": order_id, "mission_id": "mission-" + order_id, "status": "quoted",
+                            "guard": {"decision": "approved"}, "quote": {"deadline_unix_s": now + 60},
+                            "steps": [{"status": "quoted", "at_unix_s": now}]}
+                order = {"order_id": order_id, "documents": [{"id": "notice", "text": "first private text"}]}
+                db.execute("INSERT OR REPLACE INTO admissions VALUES (?,?,?)",
+                           (order_id, json.dumps(order), json.dumps(snapshot)))
+        with closing(open_owner_database(self.db)) as db:
+            record = stop(db, "demo")
+        for _ in range(2):
+            code, snapshot = self.get("/api/orders/demo/snapshot")
+            self.assertEqual(code, 200)
+            stops = [step["at_unix_s"] for step in snapshot["steps"] if step["status"] == "local_tools_stopped"]
+            self.assertEqual(stops, [record["stopped_unix_s"]])
+        code, other = self.get("/api/orders/other/snapshot")
+        self.assertEqual(code, 200)
+        self.assertNotIn("local_tools_stopped", [step["status"] for step in other["steps"]])
 
     def test_missing_database_is_not_recreated(self):
         self.db.unlink()
