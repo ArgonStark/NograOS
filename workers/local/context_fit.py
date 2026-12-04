@@ -45,7 +45,7 @@ def unique_fields(pairs):
     return result
 
 
-def read_order(path, order_id, intake_bin):
+def read_order(path, order_id):
     if not ID.fullmatch(order_id):
         raise Unavailable("invalid_order_id")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
@@ -61,7 +61,20 @@ def read_order(path, order_id, intake_bin):
     if (snapshot["order_id"] != order_id or snapshot["status"] != "quoted"
             or snapshot["guard"]["decision"] != "approved" or type(snapshot["quote"]["deadline_unix_s"]) is not int):
         raise Unavailable("admission_unavailable")
-    raw_bytes = raw.encode()
+    return raw.encode()
+
+
+def check_order(path, order_id, model, port, intake_bin):
+    raw_bytes = read_order(path, order_id)
+    return check_request(raw_bytes, order_id, model, port, intake_bin)
+
+
+def check_request(raw_bytes, order_id, model, port, intake_bin):
+    """Measure exact UTF-8 request bytes independently of admission state."""
+    if not isinstance(order_id, str) or not ID.fullmatch(order_id):
+        raise Unavailable("invalid_order_id")
+    if not isinstance(raw_bytes, bytes) or len(raw_bytes) > MAX_BYTES:
+        raise Unavailable("invalid_stored_request")
     try:
         validation = subprocess.run([intake_bin, "--validate-stdin"], input=raw_bytes, timeout=3,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={})
@@ -71,10 +84,10 @@ def read_order(path, order_id, intake_bin):
         raise Unavailable("invalid_stored_request")
     if validation.returncode != 0:
         raise Unavailable("validator_unavailable")
-    order = json.loads(raw, object_pairs_hook=unique_fields)
+    order = json.loads(raw_bytes.decode("utf-8"), object_pairs_hook=unique_fields)
     if order["order_id"] != order_id:
         raise Unavailable("admission_unavailable")
-    return order, sha256(raw_bytes)
+    return measure(order, sha256(raw_bytes), model, port)
 
 
 def request_json(port, path, body=None):
@@ -113,8 +126,7 @@ def profile(port, model):
                               "tokenize": TOKENIZE_OPTIONS, "request_format": completion_request("", {"text": ""}, model)}))
 
 
-def check_order(path, order_id, model, port, intake_bin):
-    order, request_hash = read_order(path, order_id, intake_bin)
+def measure(order, request_hash, model, port):
     profile_hash = profile(port, model)
     results = []
     prompt_hashes = []
