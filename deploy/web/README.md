@@ -18,7 +18,8 @@ The production hostname is `nograos.com`. Caddy obtains and renews its certifica
 
 ## Read-only A2A directory
 
-The Agent Card is published at `/.well-known/agent-card.json`. Its JSON-RPC endpoint at
+The Agent Card is published at `/.well-known/agent-card.json`. Caddy serves the same card at
+`/.well-known/agent.json`, the discovery path advertised by HOL. Its JSON-RPC endpoint at
 `/a2a/v1` supports the catalog query. Caddy forwards these exact paths to a separate
 process on `127.0.0.1:8767`. The process reads the catalog bundled with its release.
 The card can be cached for 60 seconds with ETag revalidation. RPC replies are marked
@@ -47,14 +48,20 @@ Record the previous `current` symlink target before upgrading. Switch releases w
 the unit after updating an existing target. Check the Agent Card with
 `curl --fail http://127.0.0.1:8767/.well-known/agent-card.json` before exposing the routes.
 
-Back up the active Caddyfile, add the two-path handler from this repository's Caddyfile
+Back up the active Caddyfile, add the exact HOL rewrite and directory handler from this repository's Caddyfile
 and keep the site's other handlers. Run `caddy validate --config /etc/caddy/Caddyfile`
 before `systemctl reload caddy`. From an external client with the directory package
 installed, run `npm run smoke -- https://nograos.com`. It checks both exact catalog
 rows, rejects a purchase instruction, and checks the card's ETag. Confirm that `/healthz`
 still answers 200 and `/api` still answers 503.
 
+Run `node deploy/web/check-agent-cards.mjs https://nograos.com` to check only public
+metadata. It compares both response bodies and checks that the legacy path accepts
+the canonical ETag for conditional GET.
+
 To roll back the route change, restore the saved Caddyfile, validate it and reload Caddy.
 To roll back an upgrade, restore the previous directory release symlink and restart the
 unit. On a first installation with the routes rolled back, disable and stop only the
 `nogra-a2a-directory` unit.
+
+The [buyer gateway rollout](buyer-gateway.md) describes the separately enabled buyer pilot, public routes, durable quota and rollback.

@@ -1,0 +1,25 @@
+[Unit]
+Description=NograOS buyer gateway
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=nogra-buyer-gateway
+StateDirectoryMode=0700
+EnvironmentFile=/etc/nogra-buyer-gateway.env
+ExecStart=/opt/nogra-a2a/node/bin/node /opt/nogra-buyer/current/runtime/buyer-gateway.mjs /var/lib/nogra-buyer-gateway/buyers.sqlite3
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=192M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

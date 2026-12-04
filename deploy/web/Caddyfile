@@ -13,11 +13,13 @@
 		respond `{"service":"nograos-web","status":"ok","mode":"demo"}` 200
 	}
 
+	rewrite /.well-known/agent.json /.well-known/agent-card.json
 	@directory path /.well-known/agent-card.json /a2a/v1
 	handle @directory {
 		reverse_proxy 127.0.0.1:8767
 	}
 
+	# Optional buyer routes are installed separately (see buyer-gateway.md).
 	@api path /api /api/*
 	handle @api {
 		header Content-Type application/json
