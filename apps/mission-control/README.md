@@ -152,6 +152,30 @@ cd apps/mission-control
 MISSION_RUNTIME=http://127.0.0.1:8765 npm run dev   # http://localhost:5173
 ```
 
+The dev proxy sends the runtime's own `Host` header (`changeOrigin: true`). The
+runtime accepts only a loopback `Host` on its own port and answers
+`403 {"error":"invalid_host"}` to any other, and that check stays as it is.
+
+### Smoke test against the real runtime
+
+```sh
+npm run smoke:runtime
+```
+
+It seeds a temporary database (one delivered and one queued order, all values
+made up; the tables come from `runtime/delivery.py`), starts the real
+`runtime/serve.py` and the Vite dev server on two free local ports, and then
+checks that:
+
+- the delivered order's snapshot and result answer 200 both directly and through
+  Vite, with identical JSON and `order_id` `smoke-delivered`;
+- an unknown order and a queued (undelivered) order's result answer 404 both ways;
+- the runtime still refuses a foreign `Host` header with 403 `invalid_host`.
+
+It needs Python 3.9 or newer on the PATH and exits 2 with a SKIP message if there
+is none. With `changeOrigin: false` the Vite checks fail with `403 invalid_host`.
+It is separate from `npm test`, which needs no Python.
+
 Test samples: `fixtures/result-contract-sample.json` is a copy of
 `contracts/examples/result.json` at `54e646a`. The Persian long text, the
 duplicate-ID, half-null and mismatched-order bodies are written inline in the
