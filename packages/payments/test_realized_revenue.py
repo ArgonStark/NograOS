@@ -1,3 +1,5 @@
+import base64
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -31,17 +33,17 @@ class RevenueCLI(unittest.TestCase):
         """)
         self.sequence = 0
 
-    def sale(self, name, state="delivered", status="settled", **override):
+    def sale(self, name, state="delivered", status="settled", *, tx=None, price=PRICE, pay_to="0.0.92", **override):
         self.sequence += 1
-        tx = f"0.0.93@100.{self.sequence:09}"
+        tx = tx or f"0.0.93@100.{self.sequence:09}"
         key = {"order_id": name, "transaction_id": tx}
-        request = dict(TERMS, version=1, order_id=name, max_amount_atomic=PRICE,
+        request = dict(TERMS, version=1, order_id=name, max_amount_atomic=price,
                        question=PRIVATE, documents=[{"id": "item", "text": PRIVATE}])
         snapshot = dict(order_id=name, status="quoted", guard={"decision": "approved"},
-                        quote=dict(TERMS, amount_atomic=PRICE, estimated_cost_atomic="999"))
-        receipt = dict(TERMS, **key, status="settled", recipient="0.0.92", amount_atomic=PRICE)
+                        quote=dict(TERMS, amount_atomic=price, estimated_cost_atomic="999"))
+        receipt = dict(TERMS, **key, status="settled", recipient=pay_to, amount_atomic=price)
         receipt.update(override)
-        term = dict(TERMS, scheme="exact", payTo="0.0.92", amount=PRICE, extra={"orderId": name, "feePayer": "0.0.93"})
+        term = dict(TERMS, scheme="exact", payTo=pay_to, amount=price, extra={"orderId": name, "feePayer": tx.split("@")[0]})
         result = dict(order_id=name, rows=[dict(id="item", answer=PRIVATE, evidence=PRIVATE)])
         self.db.execute("INSERT INTO admissions VALUES (?,?,?)", (name, json.dumps(request), json.dumps(snapshot)))
         self.db.execute("INSERT INTO deliveries VALUES (?,?,?)", (name, state, json.dumps(result)))
@@ -200,13 +202,72 @@ class RevenueCLI(unittest.TestCase):
             self.assertIsNone(partial["operating_profit_atomic"])
         self.run_report(records, success=False, market_summary=True,
                         market=dict(market, unallocated_costs=covered(dict(item, id="fee-alias"))))
-        internal_market = dict(market, internal_recipients={review["payTo"]: "ownership/treasury"})
+        internal_market = dict(market, purchase_proofs=[{"review": review, "mirror_json": proof["mirror_json"]}],
+                               internal_recipients={review["payTo"]: "ownership/treasury"})
         self.assertIsNone(summary(internal_market)["operating_profit_atomic"])  # internal debit allocated as a cost
         external["costs"] = covered(power)
         moved = summary(internal_market)
         self.assertEqual(moved["verified_internal_outgoing"], {"count": 1, "amount_atomic": debit})
         self.assertEqual(moved["verified_input_purchases_atomic"], "0")
         self.assertEqual(moved["operating_profit_atomic"], str(int(PRICE) - 19))
+
+    def internal_market_fixture(self):
+        review, record, item, _ = self.verified_purchase_fixture()
+        covered = {"complete": True, "coverage_ref": "ledger/covered", "items": []}
+        sale = dict(self.sale("independent-sale"), classification="independent", classification_ref="buyer/review",
+                    refunds=covered.copy(), costs=covered)
+        proof = {"review": review, "mirror_json": json.dumps({"transactions": [record]})}
+        market = {"buyer_account": review["buyerAccount"], "purchase_proofs": [proof], "unallocated_costs": covered,
+                  "internal_recipients": {review["payTo"]: "ownership/treasury"}}
+        return sale, market, record, item
+
+    def test_internal_transfer_mirror_ref_cannot_be_a_manual_refund(self):
+        sale, market, _, item = self.internal_market_fixture()
+        sale["refunds"]["items"] = [dict(item, id="refund-01")]
+        summary = self.run_report([sale], market_summary=True, market=market)
+        self.assertEqual(summary["verified_internal_outgoing"], {"count": 1, "amount_atomic": item["amount_atomic"]})
+        self.assertEqual(summary["status"], "unknown")
+        self.assertIn("internal_transfer_in_refunds", summary["unknown_reasons"])
+        self.assertIsNone(summary["operating_profit_atomic"])
+        self.assertIsNone(summary["refunds_atomic"])
+        sale["refunds"]["items"][0]["ref"] = item["ref"].replace("-000000123?", "-000000124?")
+        separate = self.run_report([sale], market_summary=True, market=market)
+        self.assertEqual(separate["operating_profit_atomic"], "-2")
+
+    def test_same_internal_transaction_requires_matching_order_recipient_and_principal(self):
+        sale, market, record, _ = self.internal_market_fixture()
+        review = market["purchase_proofs"][0]["review"]
+        debit = review["amountAtomic"]
+        incoming = self.sale(review["orderId"], tx=review["transactionId"], price=debit, pay_to=review["payTo"])
+        records = [sale, dict(incoming, classification="internal", classification_ref="ownership/treasury")]
+        matched = self.run_report(records, market_summary=True, market=market)
+        self.assertEqual(matched["operating_profit_atomic"], PRICE)
+        for field in ("orderId", "payTo", "amountAtomic"):
+            with self.subTest(field=field):
+                ledger, wire = copy.deepcopy((market, record))
+                archive = ledger["purchase_proofs"][0]
+                draft = archive["review"]
+                if field == "orderId":
+                    draft["orderId"] = draft["memo"] = "different-order"
+                    wire["memo_base64"] = base64.b64encode(draft["memo"].encode()).decode()
+                elif field == "payTo":
+                    draft["payTo"] = wire["transfers"][1]["account"] = "0.0.97"
+                    ledger["internal_recipients"][draft["payTo"]] = "ownership/second-account"
+                else:
+                    amount = int(debit) + 1
+                    draft["amountAtomic"] = str(amount)
+                    wire["transfers"][0]["amount"], wire["transfers"][1]["amount"] = -amount, amount
+                archive["mirror_json"] = json.dumps({"transactions": [wire]})
+                mismatch = self.run_report(records, market_summary=True, market=ledger)
+                self.assertEqual(mismatch["verified_internal_outgoing"]["count"], 1)
+                self.assertIn("conflicting_internal_transfer", mismatch["unknown_reasons"])
+                self.assertIsNone(mismatch["operating_profit_atomic"])
+
+    def test_internal_recipient_with_supplier_independence_evidence_is_rejected(self):
+        sale, market, _, _ = self.internal_market_fixture()
+        market["purchase_proofs"][0].update(supplier_ref="supplier/independent", input_ref="input/received")
+        error = self.run_report([sale], market_summary=True, market=market, success=False)
+        self.assertIn("ownership and supplier independence", error)
 
     def test_market_requires_coverage_and_real_independent_receipts(self):
         empty = self.run_report(market_summary=True)

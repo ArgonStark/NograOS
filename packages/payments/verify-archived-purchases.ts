@@ -3,9 +3,8 @@ import { readFileSync } from 'node:fs';
 import { verifyBuyerExpense } from './buyer-expense.ts';
 
 const records = JSON.parse(readFileSync(0, 'utf8'));
-const items = [];
+const results = [];
 for (const {review, mirror_json} of records) {
-  const proof = await verifyBuyerExpense(review, review?.transactionId, async () => new Response(mirror_json));
-  items.push(proof.status === 'confirmed' ? proof.cost_item : null);
+  results.push(await verifyBuyerExpense(review, review?.transactionId, async () => new Response(mirror_json)));
 }
-process.stdout.write(JSON.stringify(items));
+process.stdout.write(JSON.stringify(results));

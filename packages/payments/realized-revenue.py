@@ -60,8 +60,8 @@ def coverage(data, used_items, owner):
             "recorded_atomic": str(total) if items or data["complete"] else None}
 
 
-class BuyerPaymentAlias(ValueError):
-    """A verified principal overlaps an existing allocation."""
+class EvidenceConflict(ValueError):
+    """Local accounting records require reconciliation."""
 
 
 def is_buyer_payment_item(item):
@@ -83,7 +83,7 @@ def check_buyer_payment_aliases(items):
         else:
             allocation_refs.add(item["ref"])
     if verified_refs & allocation_refs:
-        raise BuyerPaymentAlias("Reconcile the existing allocation with the buyer-payment item for the same Mirror transaction.")
+        raise EvidenceConflict("Reconcile the existing allocation with the buyer-payment item for the same Mirror transaction.")
 
 
 def load_evidence(manifest, used_items):
@@ -169,6 +169,8 @@ def archived_purchases(market):
     verified, internal_debits = {}, {}
     reviewable = []
     for proof in by_tx.values():
+        if proof["review"].get("payTo") in internal and proof.get("supplier_ref") is not None:
+            raise EvidenceConflict("Reconcile the ownership and supplier independence evidence for the same recipient.")
         if (not isinstance(proof.get("mirror_json"), str) or
                 not market.get("buyer_account") or proof["review"].get("buyerAccount") != market["buyer_account"]):
             continue
@@ -181,12 +183,15 @@ def archived_purchases(market):
     if reviewable:
         proc = subprocess.run(["node", str(Path(__file__).with_name("verify-archived-purchases.ts").resolve())],
                               input=json.dumps(reviewable), capture_output=True, text=True, check=True, timeout=30)
-        for proof, item in zip(reviewable, decode(proc.stdout)):
-            if item is not None:
-                if proof["review"]["payTo"] in internal:
-                    internal_debits[proof["review"]["transactionId"]] = int(item["amount_atomic"])
-                else:
-                    verified[item["id"]] = item
+        for result in decode(proc.stdout):
+            if result["status"] != "confirmed":
+                continue
+            debit = result["evidence"]
+            if debit["recipient"] in internal:
+                internal_debits[debit["transaction_id"]] = debit
+            else:
+                item = result["cost_item"]
+                verified[item["id"]] = item
     return by_tx, verified, internal_debits
 
 
@@ -204,9 +209,16 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
         reasons.append("missing_cost_coverage")
 
     archives, verified, internal_debits = archived_purchases(market)
-    incoming = {order["transaction_id"]: order["classification"] for order in orders}
-    if any(incoming[tx] != "internal" for tx in internal_debits.keys() & incoming.keys()):
-        reasons.append("conflicting_internal_transfer")
+    incoming = {order["transaction_id"]: order for order in orders}
+    for tx in internal_debits.keys() & incoming.keys():
+        credit, debit = incoming[tx], internal_debits[tx]
+        if (credit["classification"] != "internal" or credit["order_id"] != debit["order_id"]
+                or credit["recipient"] != debit["recipient"] or credit["gross_atomic"] != debit["amount_atomic"]):
+            reasons.append("conflicting_internal_transfer")
+            break
+    internal_refs = {debit["ref"] for debit in internal_debits.values()}
+    if any(item["ref"] in internal_refs for order in orders for item in order["refunds"]["items"]):
+        reasons.append("internal_transfer_in_refunds")
     independent = [order for order in orders if order["classification"] == "independent"]
     costs = [item for order in independent for item in order["costs"]["items"]]
     if any(item["id"].startswith("buyer-payment:") for order in independent for item in order["refunds"]["items"]):
@@ -239,7 +251,7 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
         "unverified_purchase", "unclassified_cost", "unreconciled_purchase_archive", "buyer_payment_in_refunds"))
     operating_known = covered and not remaining_operating and "unclassified_cost" not in reasons
     gross = group["realized_gross_atomic"]
-    refunds = group["refunds_atomic"] if group["sales"] else None
+    refunds = group["refunds_atomic"] if group["sales"] and "internal_transfer_in_refunds" not in reasons else None
     profit = None if reasons else str(int(gross) - int(refunds) - sum(principal) - sum(operating))
     return {"network": "hedera:mainnet", "asset": "0.0.0", "unit": "tinybar",
             "independent_sales": group["sales"], "settled_independent_gross_atomic": gross,
@@ -249,7 +261,7 @@ def summarize_market(orders, totals, shared, market, invalid, unused):
             "operating_profit_atomic": profit, "status": "known" if profit is not None else "unknown",
             "unknown_reasons": sorted(set(reasons)),
             "verified_internal_outgoing": {"count": len(internal_debits),
-                                           "amount_atomic": str(sum(internal_debits.values()))},
+                                           "amount_atomic": str(sum(int(d["amount_atomic"]) for d in internal_debits.values()))},
             "other_incoming_transfers": {scope: {"count": totals[scope]["matched_orders"],
                                                   "amount_atomic": totals[scope]["gross_atomic"]}
                                          for scope in SCOPES if scope != "independent"}}
@@ -337,7 +349,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         print(json.dumps(report(args.database, args.evidence, market_summary=args.market_summary), indent=2))
-    except BuyerPaymentAlias as exc:
+    except EvidenceConflict as exc:
         sys.exit(str(exc))
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         sys.exit("Could not validate the local evidence file or read the existing revenue database.")
