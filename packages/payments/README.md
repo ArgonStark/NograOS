@@ -6,6 +6,14 @@ An unauthenticated GET to [Blocky402 mainnet /supported](https://api.blocky402.c
 
 This verifies public capability discovery. The [API reference](https://blocky402.com/docs/api-reference/) documents an `X-Api-Key` for hosted mainnet. Hosted verify and settle access, supported assets in practice, and consensus settlement remain pending. The [networks page](https://blocky402.com/docs/networks/) lists native HBAR and HTS tokens. The [Hedera reference demo](https://github.com/hedera-dev/x402-inference-pay-per-request-poc) uses testnet.
 
+Before opening an order, run the preflight from the repository root with the fee payer pinned in your deployment. This example uses the pin from the observation above.
+
+```sh
+node packages/payments/facilitator-preflight.ts 0.0.10571514
+```
+
+The command sends one unauthenticated GET with a five-second deadline for headers and body. Exit 0 (`matched`) requires exactly one v2 `exact` kind on `hedera:mainnet` whose `extra.feePayer` matches the pin and is the sole advertised `hedera:*` signer. Exit 1 means discovery failed or disagreed with the pin. A consistent new account reports `fee_payer_changed` with expected and advertised IDs. Conflicting signer evidence reports `ambiguous_signers`, duplicate matching kinds report `ambiguous_kind`, and an expired deadline reports `timeout`. Exit 2 means invalid arguments. A match establishes only the public advertisement at lookup time. Asset acceptance, hosted authorization and settlement require separate evidence.
+
 ## Run the mocked endpoint
 
 Use Node.js 24 or newer with native TypeScript stripping and SQLite. From the repository root, install the pinned protobuf and SDK dependencies, then run the offline suite:
