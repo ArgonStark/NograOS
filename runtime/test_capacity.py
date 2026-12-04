@@ -76,7 +76,7 @@ db.close();
 """
 
 
-class CapacityTests(unittest.TestCase):
+class CapacityFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -115,6 +115,8 @@ class CapacityTests(unittest.TestCase):
         subprocess.run(["python3", "runtime/delivery.py", self.file, "offer-capacity", "--seconds", str(seconds)],
                        cwd=ROOT, check=True, capture_output=True)
 
+
+class CapacityTests(CapacityFixture):
     def request(self, order, action="challenge", pin="a" * 64, *, recipient="0.0.10", payer="0.0.20",
                 base="https://local.invalid/", details=False):
         output = subprocess.check_output(["node", "--disable-warning=ExperimentalWarning", "--input-type=module",

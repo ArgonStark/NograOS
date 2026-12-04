@@ -107,3 +107,25 @@ Issuing a challenge requires a fresh authenticated worker report covering every 
 Verification runs outside SQLite. After verification, the server rechecks the reservation, original bytes, profile, counts and freshness in the same write transaction that records the first attempt. SQLite checks its own clock against the proof, lease, reservation and remaining estimate in the attempt insertion statement. Only the winning writer calls settlement after commit. A stale report or lost slot yields HTTP 409 without a challenge or new attempt. Unavailable storage yields 503. If the context proof expires while the buyer prepares their signature, request a new private measurement for the same unchanged admission, then retry within the original time and slot limits.
 
 Exact signed replays at the original resource URL read the original merchant, fee payer and payment terms from the stored challenge, including after account rotation or proof expiry. Pending reconciliation returns 202 and confirmed settlement returns 200. A different signed header cannot reuse the receipt. For a bound checkout, enqueue rehashes the original request and snapshot bytes before linking the paid delivery and releasing the reservation in one SQLite transaction. A mismatch preserves the reservation and reports a conflict. Legacy receipts without a binding use their existing recovery checks. The public demo keeps purchases disabled.
+
+### Run the reserved payment HTTP listener
+
+The Node 24 listener binds `127.0.0.1` and handles `POST /api/orders/{order_id}/payment`. Install the locked `packages/payments` dependencies. Use the same writable database file as admission, capacity and delivery. Supply these values in the service process environment before startup.
+
+| Setting | Meaning |
+| --- | --- |
+| `NOGRA_CHECKOUT_ORIGIN` | Exact public HTTPS origin, for example `https://checkout.example`, with no path or trailing slash. Include a nondefault public port when applicable. |
+| `NOGRA_CHECKOUT_RECIPIENT` | Merchant's canonical numeric Hedera account. |
+| `NOGRA_CHECKOUT_FEE_PAYER` | Facilitator's canonical numeric Hedera fee payer. |
+| `NOGRA_WORKER_PROFILE_SHA256` | Approved lowercase 64-character worker profile digest. |
+| `BLOCKY402_API_KEY` | Supply the hosted provider credential through the service's secret environment. |
+
+```sh
+node runtime/checkout-http.ts /path/to/orders.sqlite3 8767 --hosted-blocky402
+```
+
+The flag enables the existing Blocky402 transport. Startup checks the credential's format, the configured settings and the admission database. A signed purchase can send the verified transaction to the facilitator for settlement. The listener writes no request logs.
+
+A reverse proxy must preserve the configured public `Host` (including a configured port) and the original path. Forward the POST without a body, with either no `Content-Length` or `Content-Length: 0`. Keep the `PAYMENT-SIGNATURE` request header and both `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` response headers intact. Forwarded host and protocol headers do not participate in payment terms. Disable caching, automatic POST retries and logging of payment headers on the proxy.
+
+An initial empty POST returns the reserved 402 challenge when the capacity checks pass. The buyer then posts its single `PAYMENT-SIGNATURE` to the same URL with another empty body. A 200 receipt confirms settlement. A 202 body identifies an attempt awaiting reconciliation. For either response, repeating the exact signed header returns the durable attempt at the same URL. Keep the public origin stable for replay. A missing order or unknown route returns 404, a capacity or receipt conflict returns 409, and unavailable storage returns 503.
