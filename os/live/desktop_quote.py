@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import tempfile
 import threading
 import uuid
 
@@ -84,9 +85,10 @@ def main():
     column.pack_start(button, False, False, 0)
     order_id = uuid.uuid4().hex
     viewer = None
+    handoff_dir = None
 
     def show_result(database, snapshot, error):
-        nonlocal viewer
+        nonlocal viewer, handoff_dir
         if error is not None:
             note.set_text(error)
             form.set_sensitive(True)
@@ -99,7 +101,16 @@ def main():
         button.set_label("Open in Mission Control")
         try:
             viewer = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(database, WEB, order_id=order_id))
+            handoff_dir = tempfile.TemporaryDirectory(prefix="nogra-view-", dir=GLib.get_user_runtime_dir())
+            handoff = Path(handoff_dir.name) / "open.html"
+            target = f"http://127.0.0.1:{viewer.server_port}/?order={order_id}"
+            handoff.write_text(f'<!doctype html><meta name="referrer" content="no-referrer">'
+                               f'<meta http-equiv="refresh" content="0;url={target}">'
+                               f'<a href="{target}">Open Mission Control</a>', encoding="utf-8")
         except (OSError, ValueError):
+            if viewer is not None:
+                viewer.server_close()
+                viewer = None
             note.set_text(note.get_text() + "\nThe quote is saved. The local viewer is unavailable.")
             return False
         threading.Thread(target=viewer.serve_forever, daemon=True).start()
@@ -109,9 +120,12 @@ def main():
     def clicked(_button):
         if viewer is not None:
             try:
-                Gio.AppInfo.launch_default_for_uri(f"http://127.0.0.1:{viewer.server_port}/?order={order_id}", None)
-            except GLib.Error:
-                note.set_text(f"Open http://127.0.0.1:{viewer.server_port}/?order={order_id} in a browser.")
+                browser = Gio.AppInfo.get_default_for_uri_scheme("http")
+                if browser is None:
+                    raise ValueError("No default browser")
+                browser.launch_uris([(Path(handoff_dir.name) / "open.html").as_uri()], None)
+            except (ValueError, GLib.Error):
+                note.set_text("Choose a default web browser in GNOME Settings, then try again.")
             return
         buffer = document.get_buffer()
         order = {"version": 1, "order_id": order_id, "network": "hedera:mainnet", "asset": "0.0.0",
@@ -142,6 +156,8 @@ def main():
     if viewer is not None:
         viewer.shutdown()
         viewer.server_close()
+    if handoff_dir is not None:
+        handoff_dir.cleanup()
 
 
 if __name__ == "__main__":

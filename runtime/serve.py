@@ -62,6 +62,10 @@ def handler_for(database, web_root=None, *, order_id=None):
                     files["/" + path.relative_to(root).as_posix()] = path
 
     class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            if order_id is None:
+                super().log_message(fmt, *args)
+
         def reply(self, status, data, kind="application/json"):
             self.send_response(status)
             self.send_header("Content-Type", kind)
