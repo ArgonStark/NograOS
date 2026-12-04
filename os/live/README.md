@@ -58,3 +58,23 @@ records the request, outcome, and per-resource byte counts in the owner's
 `$XDG_STATE_HOME/nograos/agent-terminal/missions.sqlite3`, defaulting to
 `~/.local/state`. In interactive mode, use `/history` for the latest 20 missions
 and `/quit` to close the terminal.
+
+To select another local llama.cpp alias or port for the GNOME launcher, set
+`NOGRA_AGENT_MODEL` and `NOGRA_AGENT_MODEL_PORT` in the desktop session environment.
+The CLI options `--model` and `--model-port` override these values. If the planner
+is unavailable, start the local server with the alias and port shown by the
+terminal, then enter the request again.
+
+Before building the ISO, run the staged installer preflight with the compiled
+intake CLI and the production Mission Control bundle:
+
+    python3 os/live/test-mission-control.py target/debug/nogra-intake apps/mission-control/dist
+
+It runs the installed GNOME terminal command with a closed local port and then
+with a test planner on loopback. It checks the disk measurement, private history,
+and rejection of stray credentials, databases and symlinks in the release bundle.
+
+To check a provisioned release host as well, add `--check-local-agent-model` to
+the same command. This submits one disk-space question to the configured
+loopback alias and port and checks the resulting measurement. The preflight
+uses temporary owner state for both the fixture and the optional model check.

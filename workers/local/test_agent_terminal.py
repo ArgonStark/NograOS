@@ -123,10 +123,12 @@ class AgentTerminalTests(unittest.TestCase):
         launcher = (stage / "usr/share/applications/nogra-agent-terminal.desktop").read_text()
         self.assertIn("Terminal=true", launcher)
         self.assertIn("Exec=/usr/local/bin/nogra-agent", launcher)
-        command = [stage / "usr/local/bin/nogra-agent", "--model-port", str(self.port)]
+        command = [stage / "usr/local/bin/nogra-agent", "--model", "cli-alias", "--model-port", str(self.port)]
         self.reply = '{"tasks":["disk"]}'
         result = subprocess.run(command + ["run", "فضای خالی دیسک من چقدر است؟"], capture_output=True,
-                                text=True, check=True, timeout=7)
+                                text=True, check=True, timeout=7,
+                                env=dict(os.environ, NOGRA_AGENT_MODEL="session-alias", NOGRA_AGENT_MODEL_PORT="invalid"))
+        self.assertEqual(self.requests[0][1]["model"], "cli-alias")
         self.assertIn("Root disk (/)", result.stdout)
         self.assertNotIn("Linux memory", result.stdout)
         for args, stdin in [(["history"], ""), ([], "/history\n/quit\n")]:

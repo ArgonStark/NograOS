@@ -64,7 +64,8 @@ def plan(request, model, port):
                          {"Content-Type": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
-                raise PlanError("Local planner returned HTTP %d." % response.status)
+                raise PlanError(f"Local planner returned HTTP {response.status}. Check model alias "
+                                    f"{json.dumps(model, ensure_ascii=False)} on 127.0.0.1:{port}, then retry.")
             raw = response.read(65537)
         if len(raw) > 65536:
             raise PlanError("Planner response exceeded the size limit.")
@@ -75,7 +76,9 @@ def plan(request, model, port):
     except PlanError:
         raise
     except (OSError, http.client.HTTPException) as exc:
-        raise PlanError(f"Local planner unavailable at 127.0.0.1:{port}.") from exc
+        raise PlanError(f"Local planner unavailable at 127.0.0.1:{port}. "
+                        f"Start your local llama.cpp server on this port with model alias "
+                        f"{json.dumps(model, ensure_ascii=False)}, then retry the request.") from exc
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         raise PlanError("Planner returned an invalid response.") from exc
     if not isinstance(proposal, dict) or set(proposal) != {"tasks"}:
@@ -190,8 +193,10 @@ def history(db):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default="nogra-local", help="alias on the local llama.cpp server")
-    parser.add_argument("--model-port", type=int, default=8080)
+    parser.add_argument("--model", default=os.environ.get("NOGRA_AGENT_MODEL", "nogra-local"),
+                        help="local llama.cpp alias (default: NOGRA_AGENT_MODEL or nogra-local)")
+    parser.add_argument("--model-port", type=int, default=os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"),
+                        help="loopback llama.cpp port (default: NOGRA_AGENT_MODEL_PORT or 8080)")
     actions = parser.add_subparsers(dest="action")
     actions.add_parser("run").add_argument("request")
     actions.add_parser("history", help="show the 20 most recent missions")
