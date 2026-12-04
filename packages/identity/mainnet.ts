@@ -18,10 +18,11 @@ const universalAbi = parseAbi([
   'function resolve(bytes name, bytes data) view returns (bytes result, address resolver)',
 ]);
 const textAbi = parseAbi(['function text(bytes32 node, string key) view returns (string)']);
+const agentAbi = parseAbi(['function tokenURI(uint256 agentId) view returns (string)']);
 // PermissionedResolverImpl ABI pinned in delegation.md.
 const rolesAbi = parseAbi(['function roles(uint256 resource, address account) view returns (uint256)']);
 
-export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint) {
+export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint, pinBlockHash = false) {
   const url = URL.canParse(rpcUrl) ? new URL(rpcUrl) : null;
   if (!url || !['https:', 'http:'].includes(url.protocol)) throw new Error('Set ENS_RPC_URL to an HTTP(S) RPC URL');
 
@@ -31,6 +32,14 @@ export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint)
     ccipRead: false,
   });
   let blockNumber: bigint;
+  let initialBlockHash: string | null = null;
+  async function readCanonicalBlockHash() {
+    const { hash, number } = await client.getBlock({ blockNumber });
+    if (number !== blockNumber || !hash || !/^0x[0-9a-f]{64}$/i.test(hash) || /^0x0{64}$/i.test(hash)) {
+      throw new Error('RPC did not return a canonical block hash for the selected height');
+    }
+    return hash.toLowerCase();
+  }
   let implementation: Address;
   let intermediary: Address | undefined;
   try {
@@ -38,6 +47,7 @@ export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint)
       throw new EnsDiscoveryError('rpc_failure', 'ENS RPC must report Ethereum mainnet chain ID 1');
     }
     blockNumber = requestedBlock ?? await client.getBlockNumber();
+    if (pinBlockHash) initialBlockHash = await readCanonicalBlockHash();
     async function readImplementation(address: Address) {
       const word = await client.getStorageAt({ address, slot: implementationSlot, blockNumber });
       return word && word !== '0x' ? getAddress(`0x${word.slice(-40)}`) : zeroAddress;
@@ -88,12 +98,10 @@ export async function connectMainnetEns(rpcUrl: string, requestedBlock?: bigint)
 
   return {
     provider,
-    async readCanonicalBlockHash() {
-      const { hash, number } = await client.getBlock({ blockNumber });
-      if (number !== blockNumber || !hash || !/^0x[0-9a-f]{64}$/i.test(hash) || /^0x0{64}$/i.test(hash)) {
-        throw new Error('RPC did not return a canonical block hash for the selected height');
-      }
-      return hash.toLowerCase();
+    initialBlockHash,
+    readCanonicalBlockHash,
+    readAgentURI(registry: Address, agentId: bigint) {
+      return client.readContract({address: registry, abi: agentAbi, functionName: 'tokenURI', args: [agentId], blockNumber});
     },
     async readAssignment(name: string) {
       const match = await findResolver(name);
