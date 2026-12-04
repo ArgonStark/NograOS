@@ -167,3 +167,20 @@ nogra-shell workspace-test "$project"
 The runner accepts one operator-owned directory directly under `/tmp`. It snapshots visible top-level regular `.py` files and runs the fixed unittest target `test_project.py`. The sample profile permits 128 directory entries and 1 MiB of Python source. Keep private data outside the supplied Python sources. The isolated process receives a read-only project, selected system Python runtime files, and an 8 MiB writable temporary filesystem. A syscall allowlist prevents network connections and new processes. The time limit is five seconds and combined output is capped at 16 KiB.
 
 The CLI and Python function `run(project)` return `{outcome, exit, output}`. Exit codes are 0 for passed tests, 1 for failed tests, 2 for an unavailable sandbox, 3 for timeout, 4 for excess output, 5 for invalid or empty projects, and 6 for abnormal execution. An unavailable backend ends the request. The installed `nogra-shell workspace-test DIR` command sends `{"version":1,"method":"workspace.test","path":"/tmp/your-project"}` to the owner's mode-0600 Unix socket. It prints the runner result and returns its exit code. The tool list identifies this explicit owner action with `scope: "owner"` and `effect: "execute"`. The mission planner has its own read-only tool list. For a standalone invocation from the source checkout, use `python3 workers/local/workspace_unittest.py "$project"`. Treat test output as untrusted project text.
+
+### Review a Python change before testing it
+
+`workspace_change.py` accepts a complete UTF-8 replacement on stdin for one existing top-level Python file. Use the same private project under `/tmp` as the unittest runner. For example, to correct an off-by-one error in `project.py`, enter the corrected source in a file outside the temporary project, then preview it:
+
+```sh
+base=$(sha256sum "$project/project.py" | cut -d' ' -f1)
+python3 workers/local/workspace_change.py preview "$project" project.py --base-sha256 "$base" < corrected.py
+```
+
+Read the returned unified diff. To approve it, pass its exact `proposal_sha256` with the same project, base SHA and replacement:
+
+```sh
+python3 workers/local/workspace_change.py apply "$project" project.py --base-sha256 "$base" --approve "$reviewed_proposal_sha256" < corrected.py
+```
+
+Run `nogra-shell workspace-test` with the newly returned `workspace` path. Apply snapshots the runner's eligible Python sources again and checks the directory, filenames, original contents and replacement against the approved digest. It replaces the target atomically in that private copy. The source project and its Git metadata stay untouched. Each successful apply yields a fresh disposable workspace for the owner. Each source version under review is limited to 64 KiB and 2,048 lines.
