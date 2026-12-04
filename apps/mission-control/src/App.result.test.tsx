@@ -270,3 +270,63 @@ describe("delivered result in the page", () => {
     expect(screen.queryByTestId("result-row")).not.toBeInTheDocument();
   });
 });
+
+describe("launcher link and cancellation", () => {
+  const original = window.location.href;
+  const restore = () => window.history.replaceState({}, "", original);
+
+  it("/?order=<id> opens that order straight away, and the result still waits for a click", async () => {
+    window.history.replaceState({}, "", "/?order=sample-001");
+    try {
+      const load = vi.fn(async () => okSnap(delivered("sample-001")));
+      const loadResult = vi.fn(async () => okResult(sample));
+      render(<App load={load as never} loadResult={loadResult as never} now={() => 0} />);
+      await screen.findByText(/Runtime: sample-001/);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load.mock.calls[0]).toEqual(["sample-001", expect.any(AbortSignal)]);
+      expect(loadResult).not.toHaveBeenCalled();
+      fireEvent.click(openResultButton());
+      await screen.findAllByTestId("result-row");
+      expect(loadResult).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("an invalid ?order= value is ignored and the Demo sample shows", async () => {
+    window.history.replaceState({}, "", "/?order=bad%20id%21");
+    try {
+      const load = vi.fn();
+      render(<App load={load as never} />);
+      expect(await screen.findByText(/Demo data: Quoted/)).toBeInTheDocument();
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("moving to another order or to a Demo sample aborts the pending result request", async () => {
+    const signals: AbortSignal[] = [];
+    const never = () => new Promise<ResultFetch>(() => {});
+    const loadResult = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return never();
+    });
+    const load = vi.fn(async (id: string) => okSnap(delivered(id)));
+    render(<App load={load as never} loadResult={loadResult as never} now={() => 0} />);
+    openOrder("a-1");
+    await screen.findByText("Order a-1");
+    fireEvent.click(openResultButton());
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+    openOrder("b-2");
+    await screen.findByText("Order b-2");
+    expect(signals[0].aborted).toBe(true);
+    fireEvent.click(openResultButton());
+    expect(signals).toHaveLength(2);
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Demo samples" })).getByRole("button", { name: /Quoted/ }));
+    await screen.findByText(/Demo data: Quoted/);
+    expect(signals[1].aborted).toBe(true);
+    expect(screen.queryByText("Delivered result")).not.toBeInTheDocument();
+  });
+});

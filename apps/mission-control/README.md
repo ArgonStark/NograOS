@@ -174,7 +174,10 @@ checks that:
 
 It needs Python 3.9 or newer on the PATH and exits 2 with a SKIP message if there
 is none. With `changeOrigin: false` the Vite checks fail with `403 invalid_host`.
-It is separate from `npm test`, which needs no Python.
+The seeder creates its database file exclusively: if the path already exists it
+stops with an error and leaves that file untouched. `npm test` covers this too, and
+skips that check when no Python is installed. The smoke test is separate from
+`npm test`.
 
 Test samples: `fixtures/result-contract-sample.json` is a copy of
 `contracts/examples/result.json` at `54e646a`. The Persian long text, the
