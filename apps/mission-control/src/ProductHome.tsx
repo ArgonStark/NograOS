@@ -9,7 +9,7 @@ export default function ProductHome() {
   return (
     <div className="os-site">
       <header className="os-site-nav os-site-width">
-        <a className="os-wordmark" href="./" aria-label="NograOS home"><img src="./brand/nogra-mark.svg" width="32" height="32" alt="" />Nogra<span>OS</span></a>
+        <a className="os-wordmark" href="./" aria-label="NograOS home"><img src="./brand/nogra-mark.svg" width="32" height="32" alt="" fetchPriority="high" />Nogra<span>OS</span></a>
         <nav aria-label="Product navigation">
           <a href="#system">The system</a><a href="?view=market">Market</a><a href={source}>GitHub <span aria-hidden="true">↗</span></a>
         </nav>

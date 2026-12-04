@@ -56,3 +56,9 @@
   .os-wordmark { font-size: 20px; }
   .os-wordmark img { width: 25px; height: 25px; margin-right: 5px; }
 }
+
+/* Touch targets: links are at least 44px tall on a phone. */
+@media (max-width: 800px) {
+  .os-wordmark, .os-site-nav nav a, .os-capabilities a, .os-build div > a { display: inline-flex; align-items: center; min-height: 44px; }
+  .os-site-nav nav a { padding-inline: 4px; }
+}
