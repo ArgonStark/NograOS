@@ -6,6 +6,12 @@ Run `python3 runtime/worker_channel.py work-once --model MODEL_ALIAS --require-r
 
 With `--require-ready-slot`, the worker reads the model alias from `/v1/models` and the current slot state from `/slots` on its local model port before contacting the queue. A busy slot prints `model_busy` and exits successfully so a polling operator can try again. An unreachable server, mismatched model or unexpected slot configuration exits with status 1. In both cases the order stays available to another worker. This measures availability at poll time; a separate process can still start inference afterward. Omit the option for compatible inference servers without llama.cpp slot telemetry.
 
+To pick up new orders automatically, run the foreground worker on the model host:
+
+    python3 runtime/worker_channel.py work-loop --model MODEL_ALIAS
+
+The loop checks the warm slot before each claim and requests the next document immediately after a checkpoint. An empty queue or busy model is checked once per second. When the model or queue is unavailable, the retry delay grows from one to fifteen seconds. Queue authentication rejection stops the process. It logs changes in worker state. Press Ctrl+C or send SIGTERM to finish the current poll or document and stop. Restart the same command to continue from the queue's durable checkpoints. Starting the worker does not start the model, provision a tunnel or accept a payment.
+
 All channel operations require the bearer credential and a JSON POST. A claim returns 204 when busy or empty. Otherwise the worker receives one document, its question, order ID, position and opaque lease. Only explicitly queued, approved orders are eligible.
 
 Upgrade the queue host before the worker. The current `work-once` sends `{"renewable":true}` to `/worker/claim`. Its `expires_unix_s` is the current liveness cutoff. Its `attempt_deadline_unix_s` is fixed at the earlier of the order deadline and 120 seconds after claim. The worker may run its model until that fixed deadline. During inference it sends `{"lease":"…"}` to `/worker/renew` every five seconds until the liveness window covers the rest of the attempt. A successful renewal returns the new `expires_unix_s`, at most 20 seconds from renewal and bounded by the fixed deadline. When a worker disappears, another claim can take the same unfinished document after the last liveness window expires if time remains on the order. The server rejects a late renewal or completion from the superseded claim. If a heartbeat fails or its reply is lost, the worker discards the inference result.

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from delivery import SCHEMA, dispatch, enqueue, worker_slot
-from worker_channel import LEASE_SECONDS, LIVENESS_SECONDS, connect, handler_for, post, work_once
+from worker_channel import LEASE_SECONDS, LIVENESS_SECONDS, connect, handler_for, post, work_loop, work_once
 
 
 class ChannelTests(unittest.TestCase):
@@ -77,6 +77,63 @@ class ChannelTests(unittest.TestCase):
             self.assertEqual([call.args for call in status.call_args_list],
                              [(8080, "/v1/models"), (8080, "/slots")])
             contact.assert_called_once_with(8766, "claim", self.token, {"renewable": True})
+
+    def test_loop_retries_then_drains_checkpoints_before_idle_sleep(self):
+        poll_times = []
+        with patch("worker_channel.time.sleep") as sleep, patch("builtins.print") as log:
+            def poll_once(*args, **kwargs):
+                poll_times.append(sleep.call_count)
+                if len(poll_times) <= 6:
+                    raise ConnectionRefusedError()
+                return ("model_busy", "checkpointed", "checkpointed", "idle")[len(poll_times) - 7]
+
+            with patch("worker_channel.work_once", side_effect=poll_once) as poll:
+                def stopping():
+                    return sleep.call_count >= 47
+                work_loop(8766, self.token, "fixture", 8080, stopping)
+        self.assertEqual(poll_times, [0, 1, 3, 7, 15, 30, 45, 46, 46, 46])
+        self.assertTrue(all(c.kwargs == {"require_ready_slot": True, "stopping": stopping}
+                            for c in poll.call_args_list))
+        self.assertEqual([c.args[0] for c in log.call_args_list],
+                         ["attempt_unavailable", "model_busy", "checkpointed", "idle"])
+
+    def test_loop_exits_on_rejected_queue_credential(self):
+        with self.server() as port, patch("worker_channel.warm_slot_status", return_value="ready"):
+            with self.assertRaises(PermissionError):
+                work_loop(port, "revoked", "fixture", 0, lambda: False)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM worker_leases").fetchone()[0], 0)
+
+    def test_stop_during_warm_slot_check_does_not_claim(self):
+        stop = threading.Event()
+        def finish_probe(*args):
+            stop.set()
+            return "ready"
+        with patch("worker_channel.warm_slot_status", side_effect=finish_probe), patch("worker_channel.post") as contact:
+            self.assertEqual(work_once(0, self.token, "fixture", 0, require_ready_slot=True,
+                                       stopping=stop.is_set), "stopped")
+            contact.assert_not_called()
+
+    def test_rejected_renewal_terminates_loop_even_if_inference_fails(self):
+        enqueue(self.db, "job")
+        denied = threading.Event()
+        def post_with_revoked_token(port, endpoint, credential, payload):
+            if endpoint == "renew":
+                denied.set()
+                raise PermissionError("worker credential rejected")
+            self.assertEqual(endpoint, "claim")
+            return post(port, endpoint, credential, payload)
+
+        def inference_error(*args):
+            self.assertTrue(denied.wait(timeout=3))
+            raise ValueError("unavailable inference")
+
+        with self.server() as port, patch("worker_channel.HEARTBEAT_SECONDS", 0.01), \
+                patch("worker_channel.warm_slot_status", return_value="ready"), \
+                patch("worker_channel.post", side_effect=post_with_revoked_token), \
+                patch("worker_channel.infer", side_effect=inference_error):
+            with self.assertRaises(PermissionError):
+                work_loop(port, self.token, "fixture", 0, denied.is_set)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], 0)
 
     def test_auth_private_routes_and_queue_admission(self):
         with self.server() as port:
