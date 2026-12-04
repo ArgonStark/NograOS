@@ -3,13 +3,15 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from unittest.mock import patch
 
 from delivery import SCHEMA, dispatch, enqueue
 from serve import handler_for, ThreadingHTTPServer
+from worker_channel import handler_for as worker_handler_for, work_once
 import threading
 from urllib.request import urlopen
 
@@ -26,9 +28,10 @@ const db = new DatabaseSync(file);
 const resourceUrl = 'https://worker.example/jobs/' + orderId;
 const transaction = '0.0.5678@1700000000.000000001';
 const quote = {orderId, amountAtomic, resourceUrl, asset:'0.0.0', recipient:'0.0.1234', feePayer:'0.0.5678'};
+let settleCalls = 0;
 const handle = createPaymentEndpoint(quote, {
   async verify() { return {transactionId: transaction, signedOrderId: orderId}; },
-  async settle() { return {success: mode === 'settled', network:'hedera:mainnet', transaction}; },
+  async settle() { settleCalls++; return {success: mode === 'settled', network:'hedera:mainnet', transaction}; },
 }, db);
 const challenge = await handle(new Request(resourceUrl, {method:'POST'}));
 if (challenge.status !== 402) throw Error('Expected challenge');
@@ -36,9 +39,22 @@ const {resource, accepts} = await challenge.json();
 const payment = {x402Version:2, resource, accepted:accepts[0], payload:{}};
 const signature = Buffer.from(JSON.stringify(payment)).toString('base64');
 const response = await handle(new Request(resourceUrl, {method:'POST', headers:{'PAYMENT-SIGNATURE':signature}}));
+if (settleCalls !== (mode === 'replay' ? 0 : 1)) throw Error('Unexpected settle call count: ' + settleCalls);
 console.log(JSON.stringify(await response.json()));
 db.close();
 """
+
+
+@contextmanager
+def loopback_server(handler):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class SettledDispatchTests(unittest.TestCase):
@@ -72,18 +88,63 @@ class SettledDispatchTests(unittest.TestCase):
         with closing(sqlite3.connect(self.file)) as reopened:
             self.assertEqual(enqueue(reopened, self.order_id, MERCHANT), "delivered")
             self.assertEqual(reopened.execute("SELECT COUNT(*) FROM paid_deliveries").fetchone()[0], 1)
-        with ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self.file)) as server:
-            thread = threading.Thread(target=server.serve_forever)
-            thread.start()
-            try:
-                with urlopen(f"http://127.0.0.1:{server.server_port}/api/orders/{self.order_id}/snapshot",
-                             timeout=5) as response:
-                    snapshot = json.load(response)
-            finally:
-                server.shutdown()
-                thread.join()
+        with loopback_server(handler_for(self.file)) as port:
+            with urlopen(f"http://127.0.0.1:{port}/api/orders/{self.order_id}/snapshot", timeout=5) as response:
+                snapshot = json.load(response)
         self.assertEqual(snapshot["status"], "delivered")
         self.assertEqual(snapshot["receipt"], receipt)
+
+    def test_paid_worker_recovers_after_first_checkpoint(self):
+        def enqueue_settled():
+            data = subprocess.check_output([sys.executable, ROOT / "runtime/delivery.py", self.file,
+                                            "enqueue-settled", self.order_id, "--recipient", MERCHANT])
+            return json.loads(data)
+
+        receipt = self.pay()
+        self.assertEqual(receipt["amount_atomic"], self.amount)
+        self.assertEqual(receipt["order_id"], self.order_id)
+        self.assertEqual(receipt["status"], "settled")
+        self.assertEqual(enqueue_settled(), {"order_id": self.order_id, "status": "queued"})
+
+        token = "localOfflineFixtureOnly123456789012345"
+        first, second = self.order["documents"]
+        expected = json.loads((ROOT / "contracts/examples/result.json").read_text())
+        outputs = [{key: row[key] for key in ("answer", "evidence")} for row in expected["rows"]]
+
+        with loopback_server(worker_handler_for(self.file, token)) as port:
+            with patch("worker_channel.infer", return_value=outputs[0]) as model:
+                self.assertEqual(work_once(port, token, "fixture", 0), "checkpointed")
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[1], first)
+
+        rows = self.db.execute("SELECT position,row_json FROM delivery_rows WHERE order_id=?", (self.order_id,)).fetchall()
+        self.assertEqual([(pos, json.loads(raw)) for pos, raw in rows], [(0, expected["rows"][0])])
+        self.assertEqual(self.db.execute("SELECT state,result_json FROM deliveries WHERE order_id=?",
+                                         (self.order_id,)).fetchone(), ("running", None))
+
+        # A new queue server opens the same DB after the first checkpoint.
+        with loopback_server(worker_handler_for(self.file, token)) as port:
+            with patch("worker_channel.infer", return_value=outputs[1]) as model:
+                self.assertEqual(work_once(port, token, "fixture", 0), "checkpointed")
+                self.assertEqual(self.pay("replay"), receipt)
+                self.assertEqual(enqueue_settled(), {"order_id": self.order_id, "status": "delivered"})
+                self.assertEqual(work_once(port, token, "fixture", 0), "idle")
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[1], second)
+
+        with loopback_server(handler_for(self.file)) as port:
+            base = f"http://127.0.0.1:{port}/api/orders/{self.order_id}"
+            with urlopen(base + "/snapshot", timeout=5) as response:
+                snapshot = json.load(response)
+            with urlopen(base + "/result", timeout=5) as response:
+                self.assertEqual(json.load(response), expected)
+        self.assertEqual(snapshot["status"], "delivered")
+        self.assertEqual(snapshot["worker"], "private-worker")
+        self.assertEqual(snapshot["quote"]["amount_atomic"], self.amount)
+        self.assertEqual(snapshot["receipt"], receipt)
+        for table in ("payment_attempts", "paid_deliveries", "deliveries"):
+            self.assertEqual(self.db.execute(f"SELECT order_id FROM {table}").fetchall(), [(self.order_id,)], table)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM delivery_rows").fetchone()[0], len(expected["rows"]))
 
     def test_pending_payment_does_not_enqueue(self):
         self.assertEqual(self.pay("pending")["status"], "pending_reconciliation")
