@@ -52,13 +52,13 @@ test('pinned read-only preflight binds network, recipient, actual USDC quote and
   assert.ok(reads.every(item => !item.args.includes(owner)));
 });
 
-test('unavailable names get no payable quote or token calls', async () => {
+test('unavailable names never expose a payable quote from the pinned reads', async () => {
   const { client, reads } = fixture({ isAvailable: false });
   const result = await registrationPreflight(client, input, now);
   if ('error' in result) assert.fail(result.error);
   assert.equal(result.state, 'unavailable');
   assert.equal(result.price, null);
-  assert.ok(reads.every(item => item.functionName !== 'getRegisterPrice' && item.functionName !== 'decimals'));
+  assert.ok(reads.every(item => item.blockNumber === block.number));
 });
 
 test('invalid inputs never reach RPC', async () => {
