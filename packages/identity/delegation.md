@@ -75,3 +75,34 @@ An excerpt of the matching `after-grant` report from the synthetic RPC test is s
 | `unknown` | `2` | The RPC could not be verified, or the available reads leave the result undetermined. An unreadable or dependent `actual` bitmap and its `matches` value are `null`. Invalid arguments also exit `2` with usage feedback. |
 
 The operator must independently verify that the expected proxy serves only this subname. The preflight checks this name's assignment and the listed resolver resources. It cannot prove exclusivity or audit unrelated key-scoped grants. [Permissioned Resolver](https://docs.ens.domains/ensv2/permissioned-resolver/)
+
+## Mainnet owner previews for an owned agent subname
+
+The owner CLI checks the current `.eth` token controller and requested child against Ethereum Mainnet. Its inspection distinguishes a resolver inherited from the parent from an entry registered in an attached child registry.
+
+```sh
+npm run owner-action --prefix packages/identity -- inspect treasury.nograos.eth
+```
+
+For a parent without a subregistry, run one action at a time. Set `owner` to the verified public Ethereum address. After inspecting a draft, the owner can copy its `to`, `data` and zero ETH `value_wei` to their Ethereum wallet's transaction review. Confirm the network, call, gas and destination in the wallet. Wait for a successful receipt and rerun inspection before the next action. These commands do not connect to a wallet or broadcast. [Issuing ENSv2 subnames](https://docs.ens.domains/ensv2/subnames/) · [Mainnet deployments](https://docs.ens.domains/learn/deployments/)
+
+```sh
+npm run owner-action --prefix packages/identity -- deploy-registry treasury.nograos.eth --owner "$owner"
+npm run owner-action --prefix packages/identity -- set-registry-parent treasury.nograos.eth --owner "$owner"
+npm run owner-action --prefix packages/identity -- attach-registry treasury.nograos.eth --owner "$owner"
+npm run owner-action --prefix packages/identity -- deploy-resolver treasury.nograos.eth --owner "$owner"
+npm run owner-action --prefix packages/identity -- register-child treasury.nograos.eth --owner "$owner" --expiry-unix "$child_expiry"
+```
+
+The registry proxy uses the official per-parent UserRegistry salt and its own factory. The resolver proxy uses a separate NograOS salt derived from the exact child's namehash and the registered owner. The CLI verifies the active factory implementations, parent link, signer and relevant roles. Each preview is validated by `eth_call` at the pinned block where its prerequisites were read. Deployment simulation must return the predicted CREATE2 address. The child expiry must be within its active parent's term and at least one day in the future. [Verifiable Factory](https://docs.ens.domains/ensv2/verifiable-factory/) · [Pinned registry source](https://github.com/ensdomains/contracts-v2/blob/241fa261ebece028d908610f7c1a306efa947a89/contracts/src/registry/PermissionedRegistry.sol)
+
+Publish the child's initial records from the owner wallet. Before delegating, independently verify this child is the only name served by the resolver instance. The CLI checks direct assignment and rejects a resolver shared with the parent or the nominated sibling. It cannot enumerate assignments by addresses that independently choose the same resolver. Use the independent service's public address for `delegate`. [Permissioned Resolver](https://docs.ens.domains/ensv2/permissioned-resolver/)
+
+```sh
+npm run owner-action --prefix packages/identity -- grant treasury.nograos.eth --owner "$owner" --delegate "$delegate" --confirm-isolated-resolver
+npm run preflight --prefix packages/identity -- --resolver "$child_resolver" --service "$delegate" --state after-grant treasury.nograos.eth
+npm run owner-action --prefix packages/identity -- revoke treasury.nograos.eth --owner "$owner" --delegate "$delegate" --confirm-isolated-resolver
+npm run preflight --prefix packages/identity -- --resolver "$child_resolver" --service "$delegate" --state after-revoke treasury.nograos.eth
+```
+
+Grant and revoke previews cover only the `agent-endpoint[a2a]` text key. The before/after proof checks that the delegate gains and loses that bit and has neither root nor agent-context roles. Use real grant and revoke receipts alongside the readback when presenting an on-chain demonstration. [Enhanced Access Control](https://docs.ens.domains/ensv2/enhanced-access-control/)
