@@ -303,6 +303,10 @@ This smoke exercises the worker through a local process pipe. The marketplace's 
 
 The [loopback CSV demo](../../contracts/csv-private-delivery.md) exercises buyer-bound result delivery with a separate local database.
 
+## Standalone JSON normalization
+
+On Linux with Python 3.9 or later and libseccomp, run `python3 -B -m workers.local.services invoke json-normalize` and supply one small UTF-8 JSON document on stdin. The worker returns a typed validation result or canonical JSON with its SHA-256. The [JSON manifest, sample and private delivery guide](../../contracts/json-private-delivery.md) cover the limits, sample, and buyer-bound result recovery.
+
 ### Run an isolated Python project test
 
 On x86-64 Debian with Bubblewrap, unprivileged user namespaces and libseccomp, run from the repository root:
