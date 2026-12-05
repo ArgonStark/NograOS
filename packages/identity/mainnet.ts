@@ -7,7 +7,8 @@ import { normalize, packetToBytes } from 'viem/ens';
 import { EnsDiscoveryError, type EnsProvider } from './index.ts';
 
 // Canonical Ethereum mainnet deployment in the ENS deployments table.
-const universalResolver = '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe';
+export const universalResolver = '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe';
+export const ethRegistryV2 = '0xf60aba43e1f7f3dab1186ff03b561401c9df85e2';
 const managedProxy = '0xcffd2ae680cd110d28739a70922636b5937b022b';
 const v1Implementation = '0x804bf0d289c8353a0bafdaaf9069ab14c92b2099';
 const v2Implementation = '0x06fdd07f007adac667177b46ab2eb9a75132cfd5';
