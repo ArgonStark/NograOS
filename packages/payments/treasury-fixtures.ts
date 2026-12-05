@@ -13,7 +13,15 @@ export const fixtureReserves = { whbar: '100000000000000', usdc: '100000000000' 
 export const fixtureQuotes: Record<string, string> = {
   '5000000000': '4984751',
   '10000000000': '9969006',
+  '11100000000': '11065475',
   '20000000000': '19936024',
+};
+
+// V2 outputs for the same sizes: worse than V1 at 5 and 10 HBAR, better at 20 HBAR.
+export const fixtureV2Quotes: Record<string, string> = {
+  '5000000000': '4983000',
+  '10000000000': '9968000',
+  '20000000000': '19940000',
 };
 
 export const word = (value: string | number | bigint) => BigInt(value).toString(16).padStart(64, '0');
@@ -22,6 +30,7 @@ export const words = (...values: (string | number | bigint)[]) => values.map(wor
 export type MirrorFixture = {
   hbar?: number; usdc?: number | null; slots?: number; frozenReserve?: boolean; deleted?: boolean;
   key?: { _type: string; key: string };
+  v2?: Record<string, string> | 'fail';
   status?: (path: string) => number | undefined;
 };
 
@@ -35,6 +44,7 @@ export function fixtureMirror(options: MirrorFixture = {}) {
     const status = options.status?.(path);
     if (status) return Response.json({ _status: { messages: [{ message: 'fixture failure' }] } }, { status });
     if (path === '/api/v1/blocks?limit=1&order=desc') return Response.json({ blocks: [fixtureBlock] });
+    if (path === `/api/v1/blocks/${fixtureBlock.number}`) return Response.json(fixtureBlock);
     if (url.pathname === `/api/v1/accounts/${fixtureAccount}`) {
       return Response.json({
         account: fixtureAccount, deleted, evm_address: fixtureEvm, max_automatic_token_associations: slots,
@@ -48,8 +58,14 @@ export function fixtureMirror(options: MirrorFixture = {}) {
       }], links: { next: null } });
     }
     if (path !== '/api/v1/contracts/call' || request.method !== 'POST') return new Response('not found', { status: 404 });
-    const { data } = await request.json();
+    const { data, value } = await request.json();
     const selector = data.slice(0, 10);
+    if (selector === '0x1698ee82' || selector === '0xac9650d8') {
+      if (options.v2 === 'fail') return Response.json({ _status: { messages: [{ message: 'Too Many Requests' }] } }, { status: 429 });
+      if (selector === '0x1698ee82') return Response.json({ result: '0x' + words('0xc5b707348da504e9be1bd4e21525459830e7b11d') });
+      const out = (options.v2 ?? fixtureV2Quotes)[String(value)];
+      return Response.json({ result: '0x' + words(0x20, 2, 0x40, 0x80, 0x20, out, 0) });
+    }
     const result = {
       '0xe6a43905': words(route.pool),
       '0x0dfe1681': words(456858),
