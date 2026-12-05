@@ -14,6 +14,33 @@ The smoke starts with v1-only intake, enables inference quotes and submits a fre
 
 The smoke verifies that the buyer gateway rejects worker paths and the private result-binding route. Both unsigned v2 checkout and a v2 request with a fixture signature header return 503 before reaching checkout. The same v1 quote and authorized result load during the opt-in and after rollback. A different bearer receives 404 for the result. The fixture never contacts a payment provider.
 
+## Rehearse a v2 buyer result
+
+Install the locked dependencies for `packages/a2a-service-directory` and `packages/payments`, then run this from the checkout with Node 24, Python 3.9 or later and the Rust dependencies cached.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s runtime -p test_inference_buyer_acceptance.py -v
+```
+
+The fixture serves the rendered opt-in catalog on separate web and A2A loopback origins. The buyer fills the advertised JSON request form with a new UTF-8 prompt, retaining the model and output cap, then uses the existing buyer CLI to create a private session. The real Rust intake supplies the price, estimated cost and original deadline. Before the worker heartbeat, the quote reports unavailable and a reservation attempt returns 409. After the worker samples the prompt, the buyer retries with the same session and keeps its original quote. Changing the cap under the same ID returns 409.
+
+The real private worker uses the existing settlement fixture. A pending attempt permits no model call. The fixture marks the same attempt settled in disposable SQLite, then the worker runs one generation and checkpoints one result. Unsigned and signed buyer checkout both return 503 with zero checkout upstream calls. After gateway restart, the original CLI session receives the result and another bearer receives 404. The evidence reports the same order ID, the fixture payment scope, model call count, exact stub-reported usage, measured worker milliseconds, Guard cost estimate and the SHA-256 of the UTF-8 output. The sample quote is 5400 tinybar, its Guard cost estimate is 4500 tinybar, and fixture usage is 9 input and 12 output tokens. Treat the settlement and model response as QA evidence.
+
+The existing executor test stub is patched only for the inference subprocess. Short independent commands such as `node deploy/web/render-service-catalog.mjs` use the ordinary subprocess path.
+
+## Check an advertised v2 profile independently
+
+Use the reviewed opt-in catalog file from [the catalog-pair rehearsal](#accept-the-web-and-a2a-catalog-pair), with the web copies of the advertised sample and v2 result schema in place.
+
+```sh
+node packages/a2a-service-directory/inference-preflight.mjs \
+  "$STAGING_WEB_ORIGIN" "$STAGING_A2A_ORIGIN" "$REVIEWED_OPT_IN_CATALOG"
+```
+
+Use explicit `http://127.0.0.1:PORT` origins. The command checks the web catalog byte-for-byte, the SDK catalog against the same reference, and the staged sample and result schema against the checked-in contracts. A passing `profile_ready` reports the quote-only profile, model, sample token ceiling, per-order bearer contract and result route. It checks publication and contract consistency. Use the buyer rehearsal separately for the worker offer and delivery gates.
+
+The preflight stops if v2 is unadvertised, web and A2A disagree, the sample or result schema changes, or the descriptor advertises purchase, invocation or payment signatures. The default release still renders its original catalog. Stage the reviewed opt-in profile only after the actual runtime and capacity checks for that deployment.
+
 ## Check concurrency on two model ports
 
 ```sh
