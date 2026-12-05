@@ -114,7 +114,7 @@ export default function ProductDocs() {
             </ol>
             <div className="docs-links">
               <a href={missionGuide}>GNOME mission and Shell guide <span aria-hidden="true">↗</span></a>
-              <a href="?view=desktop">Try the sample in the browser demo <span aria-hidden="true">→</span></a>
+              <a href="?view=desktop">Explore an economic mission in the browser <span aria-hidden="true">→</span></a>
             </div>
           </section>
 

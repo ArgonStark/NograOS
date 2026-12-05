@@ -8,6 +8,7 @@ import stat
 
 from ens_registration_view import add_ens_registration
 from native_style import brand_mark, style_window, styled
+from treasury_view import add_treasury_preview
 from wallet_view import add_local_wallet
 
 
@@ -132,6 +133,8 @@ def open_route(route, parent, Gtk, Gio, GLib):
     body.pack_start(card, False, False, 0)
     if route == "wallet":
         add_local_wallet(dialog, body, Gtk, GLib)
+        configured_account = dict(rows).get("Public account", "")
+        add_treasury_preview(dialog, body, Gtk, GLib, configured_account)
     card.pack_start(styled(Gtk.Label(label=state, xalign=0, wrap=True), "nogra-section-title"), False, False, 0)
     if rows:
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)

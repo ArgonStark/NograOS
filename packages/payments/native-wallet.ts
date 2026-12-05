@@ -3,10 +3,14 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, open, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isCanonicalAccountId } from './account-key.ts';
 import type { AccountKeyResolver } from './signed-body.ts';
+import { createSpendJournal, createSpendPolicy, parseTreasuryRequest, validateSpend } from './native-wallet-spend.ts';
+import type { SpendPolicy } from './native-wallet-spend.ts';
+import { buildTreasurySwapEnvelope } from './treasury-swap-envelope.ts';
+import { positiveTinybar } from './tinybar.ts';
 
 const FORMAT = 'nograos-owner-wallet';
 const VERSION = 1;
@@ -21,6 +25,14 @@ const MAX_PASSPHRASE = 1024;
 const MAX_OWNER_WINDOW_MS = 5 * 60 * 1000;
 
 export type OwnerContext = { readonly ownerUid: number; readonly expiresAtMs: number };
+
+export type PreparedTreasuryWalletSwap = {
+  readonly request: unknown;
+  readonly unsignedBytes: Uint8Array;
+  readonly validStartMs: number;
+  readonly routerDeadlineUnixS: number;
+  readonly minimumOutUsdcAtomic: string;
+};
 
 export type WalletDependencies = {
   readonly resolver: AccountKeyResolver;
@@ -63,10 +75,10 @@ export const walletWizardDescriptor = Object.freeze({
   keystore: Object.freeze({ kdf: 'scrypt', cipher: 'aes-256-gcm', file_mode: '0600', owner_only: true }),
   states: Object.freeze(['absent', 'local_unfunded', 'registered', 'account_mismatch', 'account_unavailable']),
   operations: Object.freeze([
-    'generate_local', 'import_encrypted', 'read_public_metadata', 'unlock', 'lock', 'verify_account',
+    'generate_local', 'import_encrypted', 'attach_hedera_ecdsa', 'read_public_metadata', 'unlock', 'lock', 'verify_account', 'sign_prepared_treasury_swap',
   ]),
   account_id: Object.freeze({ source: 'owner_supplied', verified_by: 'read_only_mirror_resolver' }),
-  excluded: Object.freeze(['funding', 'signing', 'network_writes', 'key_export', 'clipboard', 'auto_unlock']),
+  excluded: Object.freeze(['funding', 'unscoped_signing', 'network_writes', 'key_export', 'clipboard', 'auto_unlock']),
 });
 
 type Header = {
@@ -217,7 +229,7 @@ async function writeOwnerFileAtomic(path: string, bytes: Buffer, uid: number) {
   }
 }
 
-async function authenticate(record: ReturnType<typeof parseKeystore>, passphrase: Uint8Array) {
+async function decryptSecret(record: ReturnType<typeof parseKeystore>, passphrase: Uint8Array): Promise<Buffer> {
   const key = await deriveKey(passphrase, Buffer.from(record.salt, 'base64url'), record.n);
   let plain: Buffer | undefined;
   try {
@@ -229,12 +241,28 @@ async function authenticate(record: ReturnType<typeof parseKeystore>, passphrase
     const derived = createECDH('secp256k1');
     derived.setPrivateKey(plain);
     if (derived.getPublicKey('hex', 'compressed') !== record.public_key) throw new Error('mismatch');
+    return plain;
   } catch {
-    throw new WalletError('Unable to unlock wallet.');
-  } finally {
-    key.fill(0);
     plain?.fill(0);
+    throw new WalletError('Unable to unlock wallet.');
+  } finally { key.fill(0); }
+}
+
+async function authenticate(record: ReturnType<typeof parseKeystore>, passphrase: Uint8Array) {
+  (await decryptSecret(record, passphrase)).fill(0);
+}
+
+function canonicalTreasurySwap(sdk: typeof import('@hiero-ledger/sdk'),
+  request: NonNullable<ReturnType<typeof parseTreasuryRequest>>, intent: PreparedTreasuryWalletSwap) {
+  const { tx } = buildTreasurySwapEnvelope(sdk, {
+    payer_account: request.accountId, recipient_evm: request.recipient,
+    amount_in_tinybar: request.amountTinybar, maximum_network_fee_tinybar: request.maxFeeTinybar,
+    minimum_out_usdc_atomic: intent.minimumOutUsdcAtomic, deadline_unix_s: intent.routerDeadlineUnixS,
+  }, request.nonce, intent.validStartMs);
+  if (!Buffer.from(tx.toBytes()).equals(intent.unsignedBytes)) {
+    throw new WalletError('The transaction bytes differ from the approved SaucerSwap action.');
   }
+  return tx;
 }
 
 function local(publicKey: string, authenticated: boolean): LocalWallet {
@@ -248,6 +276,23 @@ export function createOwnerWallet(destination: string, deps: WalletDependencies)
   const cost = deps.kdfCost ?? DEFAULT_COST;
   if (!Number.isSafeInteger(cost) || cost < MIN_COST || cost > MAX_COST || (cost & (cost - 1)) !== 0) {
     throw new RangeError('KDF cost must be a power of two within bounds.');
+  }
+
+  async function saveLocalSecret(secret: Uint8Array, publicKey: string, passphrase: Uint8Array, context: OwnerContext) {
+    const header: Header = {
+      format: FORMAT, version: VERSION, kdf: 'scrypt', n: cost, r: SCRYPT_R, p: SCRYPT_P,
+      salt: randomBytes(32).toString('base64url'), nonce: randomBytes(12).toString('base64url'),
+      public_key: publicKey, created_at: new Date(deps.now()).toISOString(),
+    };
+    const key = await deriveKey(passphrase, Buffer.from(header.salt, 'base64url'), cost);
+    try {
+      const cipher = createCipheriv('aes-256-gcm', key, Buffer.from(header.nonce, 'base64url'), { authTagLength: 16 });
+      cipher.setAAD(aad(header));
+      const ciphertext = Buffer.concat([cipher.update(secret), cipher.final()]);
+      const file = { ...header, tag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
+      checkContext(context, deps);
+      await writeOwnerFileAtomic(path, Buffer.from(JSON.stringify(file)), context.ownerUid);
+    } finally { key.fill(0); }
   }
 
   async function readPublic(context: OwnerContext): Promise<LocalWallet> {
@@ -265,27 +310,39 @@ export function createOwnerWallet(destination: string, deps: WalletDependencies)
       const publicKey = generator.generateKeys('hex', 'compressed');
       const raw = generator.getPrivateKey();
       const secret = Buffer.alloc(32);
-      let key: Buffer | undefined;
+      raw.copy(secret, secret.length - raw.length);
       try {
-        raw.copy(secret, secret.length - raw.length);
-        const header: Header = {
-          format: FORMAT, version: VERSION, kdf: 'scrypt', n: cost, r: SCRYPT_R, p: SCRYPT_P,
-          salt: randomBytes(32).toString('base64url'), nonce: randomBytes(12).toString('base64url'),
-          public_key: publicKey, created_at: new Date(deps.now()).toISOString(),
-        };
-        key = await deriveKey(passphrase, Buffer.from(header.salt, 'base64url'), cost);
-        const cipher = createCipheriv('aes-256-gcm', key, Buffer.from(header.nonce, 'base64url'), { authTagLength: 16 });
-        cipher.setAAD(aad(header));
-        const ciphertext = Buffer.concat([cipher.update(secret), cipher.final()]);
-        const file = { ...header, tag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
-        checkContext(context, deps);
-        await writeOwnerFileAtomic(path, Buffer.from(JSON.stringify(file)), context.ownerUid);
+        await saveLocalSecret(secret, publicKey, passphrase, context);
       } finally {
-        key?.fill(0);
         raw.fill(0);
         secret.fill(0);
       }
       return local(publicKey, true);
+    },
+
+    async attachHederaEcdsa(accountId: string, secret: Uint8Array, passphrase: Uint8Array,
+      context: OwnerContext): Promise<AccountVerification> {
+      checkContext(context, deps);
+      checkPassphrase(passphrase);
+      if (!isCanonicalAccountId(accountId) || !(secret instanceof Uint8Array) || secret.length !== 32) {
+        throw new WalletError('Hedera account or key format is invalid.');
+      }
+      const raw = Buffer.from(secret);
+      try {
+        const point = createECDH('secp256k1');
+        try { point.setPrivateKey(raw); } catch { throw new WalletError('Hedera ECDSA key is invalid.'); }
+        const publicKey = point.getPublicKey('hex', 'compressed');
+        const resolved = await Promise.resolve().then(() => deps.resolver(accountId, 'hedera:mainnet')).catch(() => null);
+        checkContext(context, deps);
+        if (!resolved) return Object.freeze({ state: 'account_unavailable', accountId });
+        if (resolved.asymmetricKeyType !== 'ec' || !resolved.equals(compressedKeyObject(publicKey))) {
+          return Object.freeze({ state: 'account_mismatch', accountId });
+        }
+        await saveLocalSecret(raw, publicKey, passphrase, context);
+        return Object.freeze({
+          state: 'registered', publicKey, keyType: 'ECDSA_SECP256K1', accountId, network: 'hedera:mainnet',
+        });
+      } finally { raw.fill(0); }
     },
 
     async importEncrypted(sourcePath: string, passphrase: Uint8Array, context: OwnerContext): Promise<LocalWallet> {
@@ -319,6 +376,62 @@ export function createOwnerWallet(destination: string, deps: WalletDependencies)
       });
       sessions.set(session, { hash: hash(bytes), expiresAtMs });
       return session;
+    },
+
+    // Consume a trusted local owner mandate and independently reconstruct the prepared swap.
+    // The approval hash is the nonce and binds the transaction memo to the same decision.
+    async signPreparedTreasurySwap(prepared: PreparedTreasuryWalletSwap, policy: SpendPolicy,
+      passphrase: Uint8Array, context: OwnerContext): Promise<Uint8Array> {
+      checkContext(context, deps);
+      checkPassphrase(passphrase);
+      const frozenPolicy = createSpendPolicy(policy);
+      const request = parseTreasuryRequest(prepared.request);
+      if (!request || basename(path) !== 'hedera-' + request.accountId + '.encrypted.json' ||
+          !(prepared.unsignedBytes instanceof Uint8Array) || prepared.unsignedBytes.length > 8192 ||
+          !positiveTinybar(prepared.minimumOutUsdcAtomic) || !Number.isSafeInteger(prepared.validStartMs) ||
+          !Number.isSafeInteger(prepared.routerDeadlineUnixS)) {
+        throw new WalletError('Prepared transaction is invalid.');
+      }
+      const intent = { ...prepared, unsignedBytes: Buffer.from(prepared.unsignedBytes), request };
+      const deadlineMs = intent.routerDeadlineUnixS * 1000;
+      const checkSpendingWindow = () => {
+        checkContext(context, deps);
+        const now = deps.now();
+        const decision = validateSpend(frozenPolicy, request, now);
+        if (!decision.ok || intent.validStartMs > now || now >= intent.validStartMs + 120_000 ||
+            now >= deadlineMs || deadlineMs > request.expiresAtMs || deadlineMs > intent.validStartMs + 120_000) {
+          throw new WalletError('The Treasury spend is outside its grant or signing window.');
+        }
+      };
+      checkSpendingWindow();
+      if (hash(intent.unsignedBytes) !== request.transactionSha256) {
+        throw new WalletError('The transaction is outside the approved digest.');
+      }
+      const record = parseKeystore(await readOwnerFile(path, context.ownerUid));
+      // Loading the ledger SDK is deferred to the local signer. Inspection and import need only Node and Viem.
+      const sdk = await import('@hiero-ledger/sdk');
+      const tx = canonicalTreasurySwap(sdk, request, intent);
+      const current = await Promise.resolve().then(() => deps.resolver(request.accountId, 'hedera:mainnet')).catch(() => null);
+      if (!current || current.asymmetricKeyType !== 'ec' || !current.equals(compressedKeyObject(record.public_key))) {
+        throw new WalletError('The attached account key could not be verified.');
+      }
+      const secret = await decryptSecret(record, passphrase);
+      try {
+        checkSpendingWindow();
+        const ownerJournal = join(dirname(path), 'treasury-reservations');
+        await mkdir(ownerJournal, { mode: 0o700 }).catch(error => {
+          if (error.code !== 'EEXIST') throw error;
+        });
+        const journal = createSpendJournal(ownerJournal, frozenPolicy, { now: deps.now, uid: context.ownerUid });
+        const reserved = await journal.reserve(request);
+        if (!reserved.ok) throw new WalletError('The Treasury spend was denied by the reservation journal.');
+        checkSpendingWindow();
+        const signer = sdk.PrivateKey.fromBytesECDSA(secret);
+        const signed = await tx.sign(signer);
+        if (!signer.publicKey.verifyTransaction(signed)) throw new WalletError('The signed transaction cannot be verified.');
+        checkSpendingWindow();
+        return signed.toBytes();
+      } finally { secret.fill(0); }
     },
 
     async verifyAccount(accountId: string, context: OwnerContext, session: UnlockedWallet): Promise<AccountVerification> {

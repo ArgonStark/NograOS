@@ -16,7 +16,7 @@ def caption(Gtk, text):
     return styled(Gtk.Label(label=text, xalign=0, wrap=True), "nogra-caption")
 
 
-def style_window(window, Gtk):
+def style_window(window, Gtk, *, subtitle=None):
     global _provider
     if _provider is None:
         _provider = Gtk.CssProvider()
@@ -24,6 +24,13 @@ def style_window(window, Gtk):
         Gtk.StyleContext.add_provider_for_screen(window.get_screen(), _provider,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     styled(window, "nogra-native")
+    if window.get_titlebar() is None:
+        chrome = Gtk.HeaderBar(title=window.get_title(), show_close_button=True)
+        if subtitle:
+            chrome.set_subtitle(subtitle)
+        chrome.pack_start(brand_mark(Gtk, 18))
+        chrome.get_accessible().set_name("Window title bar")
+        window.set_titlebar(chrome)
 
 
 def brand_mark(Gtk, size):

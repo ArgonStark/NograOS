@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/copy-public-contracts.mjs",
+    "build": "node scripts/verify-native-demo-recording.mjs && tsc --noEmit && vite build && node scripts/copy-public-contracts.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "build:native-buyer": "node scripts/build-native-buyer.mjs",
+    "build:native-treasury": "node scripts/build-native-treasury.mjs",
     "typecheck": "tsc --noEmit",
     "smoke:runtime": "node scripts/smoke-runtime.mjs"
   },

@@ -31,6 +31,8 @@ if [ "$#" -eq 3 ]; then
 else
     if [ "$#" -eq 2 ]; then (cd "$web" && npm ci); fi
     (cd "$web" && npm run build:native-buyer)
+    (cd "$src/packages/payments" && npm ci --no-audit --no-fund --ignore-scripts)
+    (cd "$web" && npm run build:native-treasury)
     buyer_dist="$web/native-dist"
 fi
 test -s "$web_dist/index.html" || { echo "Missing Mission Control build" >&2; exit 1; }
@@ -67,6 +69,7 @@ mkdir -p "$units/multi-user.target.wants"
 ln -s ../nogra-boot-check.service "$units/multi-user.target.wants/nogra-boot-check.service"
 "$src/os/live/install-mission-control.sh" "$src" "$root" "$web_dist"
 "$src/os/live/install-inference-market.sh" "$src" "$root" "$buyer_dist"
+"$src/os/live/install-compute-mesh.sh" "$src" "$root"
 "$src/os/live/install-desktop-defaults.sh" "$src" config
 sudo lb build
 python3 "$src/os/live/install-boot-menus.py" verify binary
