@@ -1,0 +1,9 @@
+[Unit]
+Description=Expire outdated Treasury reviews
+[Timer]
+OnStartupSec=10
+OnUnitInactiveSec=40
+AccuracySec=5
+Unit=nogra-treasury-observer.service
+[Install]
+WantedBy=timers.target

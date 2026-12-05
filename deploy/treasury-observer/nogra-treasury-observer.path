@@ -1,0 +1,7 @@
+[Unit]
+Description=Review fresh NograOS Treasury observations at startup and when received
+[Path]
+PathChanged=%h/.local/share/nograos/defi-observer/input.json
+Unit=nogra-treasury-observer.service
+[Install]
+WantedBy=default.target
