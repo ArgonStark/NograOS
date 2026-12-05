@@ -49,7 +49,7 @@ function reject(res: ServerResponse, status: number) {
 }
 
 export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, facilitator: Facilitator | null,
-                                     db: DatabaseSync, newCheckoutGate?: NewCheckoutGate) {
+                                     db: DatabaseSync, newCheckoutGate?: NewCheckoutGate, challengeOnly = false) {
   const server = createServer({ maxHeaderSize: 72 * 1024, headersTimeout: 5000,
     requestTimeout: 10000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     try {
@@ -68,6 +68,11 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
         return reject(res, 413);
       }
       const signature = headers['payment-signature']?.[0];
+      if (challengeOnly && signature !== undefined) {
+        const body = '{"error":"payments_disabled"}';
+        res.writeHead(503, { 'cache-control': 'no-store', 'content-type': 'application/json', 'content-length': body.length });
+        return res.end(body);
+      }
       if (signature !== undefined && (!signature || signature.length > 65536 || !/^[A-Za-z0-9+/]+={0,2}$/.test(signature))) {
         return reject(res, 400);
       }
@@ -93,23 +98,25 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
 
 if (invokedDirectly(import.meta)) {
   const [file, port, optIn, flag, gateFile] = process.argv.slice(2);
+  const challengeOnly = optIn === '--challenge-only';
   const validGate = process.argv.length === 5 || (process.argv.length === 7 && flag === '--readiness' && !!gateFile);
   if (!validGate || !file || !/^(0|[1-9]\d{0,4})$/.test(port) || Number(port) > 65535 ||
-      (optIn !== '--hosted-blocky402' && optIn !== '--hosted-amnt')) {
-    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--hosted-blocky402 | --hosted-amnt) [--readiness CONFIG]');
+      (optIn !== '--hosted-blocky402' && optIn !== '--hosted-amnt' && !challengeOnly) || (challengeOnly && gateFile)) {
+    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--challenge-only | --hosted-blocky402 [--readiness CONFIG] | --hosted-amnt [--readiness CONFIG])');
     process.exitCode = 2;
   } else {
     try {
       const config = checkoutConfig(process.env);
       const provider = optIn === '--hosted-amnt' ? 'amnt' : 'blocky402';
       let facilitator: Facilitator | null = null;
-      try { facilitator = configuredFacilitator(provider, config.feePayer); }
+      const unsignedOnly = async () => { throw new Error('Unsigned challenge only'); };
+      try { facilitator = challengeOnly ? { verify: unsignedOnly, settle: unsignedOnly } : configuredFacilitator(provider, config.feePayer); }
       catch (error) { if (!gateFile) throw error; }
       const db = openCheckoutDatabase(file);
       const gate = gateFile ? (orderId: string) =>
         inspectExtractionReadiness(db, orderId, config, provider, gateFile,
           { forCheckout: true, transportConfigured: facilitator !== null }) : undefined;
-      const server = createCheckoutServer(config, facilitator, db, gate);
+      const server = createCheckoutServer(config, facilitator, db, gate, challengeOnly);
       server.once('error', () => {
         console.error('Checkout listener unavailable.');
         db.close();
