@@ -59,7 +59,7 @@ Observed on 2026-12-05 at block `103162634` with [the example policy](examples/t
    USDC link, Bonzo flag      smallest eligible size
                                              │ owner types the first 12 hex of intent_sha256
                                              ▼
-                              treasury-executor.ts approve ──► approval.json (bounds, ≤ 15 min, nonce)
+                              treasury-executor.ts approve ──► approval.json (bounds, 30 s–15 min, nonce, owner signature)
                                              │
                               treasury-executor.ts prepare ──► re-observe, re-decide inside the bounds,
                                              │                 build the transaction, simulate the exact
@@ -86,11 +86,22 @@ Observed on 2026-12-05 at block `103162634` with [the example policy](examples/t
 
 ### Safety properties
 
-- **Owner approval binds bounds, not a stale quote.** The approval fixes the payer, recipient, router, size, approved minimum output and maximum debit. Execution re-quotes, and the new quote may only tighten those bounds (`price_below_approval`, `spend_above_approval`, `route_changed`).
-- **Simulation before signature.** `prepare` runs the exact calldata, value and sender through Mirror `contracts/call`. A revert such as `UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT` stops the run. Signed bytes are accepted only for a prepared transaction whose simulation succeeded.
+- **Owner approval binds bounds, not a stale quote.** The approval fixes the payer, recipient, router, size, approved minimum output and maximum debit. Each of these must equal the intent in the hashed evidence, and the approval may live 30 to 900 seconds. Execution re-quotes, and the new quote may only tighten those bounds (`price_below_approval`, `spend_above_approval`, `route_changed`).
+- **Authenticated approval.**
+  - A recomputed hash alone does not authenticate an approval.
+  - **Automatic signing:** `execute` signs automatically with the owner key. It therefore requires an `owner_signature`: the payer key signing the approval hash, checked against the key published on Mirror. `approve` adds it when `HEDERA_TREASURY_KEY` is set in the owner's shell.
+  - **Wallet path:** the owner's wallet signature on the transaction itself is the authentication.
+- **Simulation before signature.** `prepare` runs the exact calldata, value and sender through Mirror `contracts/call`. A revert stops the run, and the router's revert reason is kept after a character whitelist. Signed bytes are accepted only for a prepared transaction whose simulation succeeded.
 - **Signature gate.** `submit` refuses bytes that the payer key published on Mirror did not sign for every node body. Threshold and key-list accounts are refused.
-- **Replay protection.** Each approval can reach the network at most once. A journal record is written under a lock before submission, so a crash or timeout consumes the approval rather than retrying it. The router `deadline` and the Hedera transaction ID bound the transaction itself.
-- **Fail closed.** A Mirror error, timeout, oversized response, inconsistent pair or missing USDC link produces `hold`, never a quote. Errors carry fixed codes, never upstream text.
+- **Replay protection.**
+  - Before submission, a claim marker named after the approval hash is created exclusively in one fixed directory, and it is never removed. The directory is `~/.nograos/treasury-claims`, or `NOGRAOS_TREASURY_STATE`.
+  - A second journal file, a deleted journal or a rerun therefore cannot submit the same approval again.
+  - A crash or timeout consumes the approval rather than retrying it.
+  - The router `deadline` and the Hedera transaction ID bound the transaction itself.
+- **Fail closed.**
+  - A Mirror error, timeout, oversized response, inconsistent pair or missing USDC link produces `hold`, never a quote.
+  - Reconciliation re-verifies the evidence and the approval, and checks that the prepared transaction stays within the approved bounds.
+  - It ignores `DUPLICATE_TRANSACTION` rows and staking payouts when it checks the debit.
 
 ## Setup
 
@@ -113,14 +124,15 @@ Some networks receive `403` from `mainnet-public.mirrornode.hedera.com`. The age
 node treasury-agent.ts decide examples/treasury-agent-policy.example.json 0.0.ACCOUNT \
   1000000000 2000000000 4000000000 > evidence.json
 
-# 2. Owner reviews the option table and approves by typing the intent prefix (TTL in seconds, max 900).
+# 2. Owner reviews the option table and approves by typing the intent prefix (TTL 30–900 s).
+#    With HEDERA_TREASURY_KEY set, the approval also carries the owner signature that execute requires.
 node treasury-executor.ts approve evidence.json <first 12 hex of intent_sha256> 600 > approval.json
 
 # 3a. Wallet path: build unsigned bytes, sign them in the wallet, then submit the signed bytes.
 node treasury-executor.ts prepare evidence.json approval.json journal.jsonl unsigned.b64
 node treasury-executor.ts submit  evidence.json approval.json journal.jsonl signed.b64
 
-# 3b. Owner machine path: key only in the environment of the owner's own shell.
+# 3b. Owner machine path: key only in the environment of the owner's own shell, approval signed in step 2.
 HEDERA_TREASURY_KEY=… node treasury-executor.ts execute evidence.json approval.json journal.jsonl
 
 # 4. Reconcile receipt and balances. Exit 0 = reconciled.
