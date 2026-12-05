@@ -18,10 +18,12 @@ afterEach(() => {
 
 it("opens the product site with separate links to the desktop, mission viewer and boot evidence", async () => {
   render(<MissionControlRouter />);
-  expect(await screen.findByRole("heading", { name: "An operating system for agents." })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "The Autonomous Operating System" })).toBeVisible();
   expect(screen.getByRole("link", { name: /Launch desktop demo/ })).toHaveAttribute("href", "?view=desktop");
   expect(screen.getByText(/Browser simulation with a sample mission/)).toBeVisible();
   expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", "#download");
+  expect(screen.getByRole("link", { name: "Marketplace" })).toHaveAttribute("href", "?view=market");
+  expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "?view=docs");
   expect(screen.getByRole("link", { name: /Browse services and quote guide/ })).toHaveAttribute("href", "?view=market");
   expect(screen.getByRole("link", { name: /Inspect a mission/ })).toHaveAttribute("href", "?view=mission");
   expect(screen.getByRole("link", { name: /Read the boot report/ })).toHaveAttribute("href", verifiedBoot.report);
