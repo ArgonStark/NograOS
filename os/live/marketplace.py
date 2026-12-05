@@ -89,70 +89,104 @@ def generate(prompt, limit):
 def create_window():
     import gi
     gi.require_version('Gtk', '3.0')
-    from gi.repository import Gio, GLib, Gtk
+    from gi.repository import Gio, GLib, Gtk, Pango
+
+    from native_style import brand_mark, style_window, styled
 
     services = json.loads((LIB/'market-services.json').read_text())['services']
     window = Gtk.Window(title='NograOS Inference Market')
-    window.set_default_size(580, 600)
-    window.set_border_width(18)
+    window.set_default_size(720, 660)
+    Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
+    style_window(window, Gtk)
     scroll = Gtk.ScrolledWindow()
-    winbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    winbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
     scroll.add(winbox)
     window.add(scroll)
 
-    def label(parent, text):
-        widget = Gtk.Label(label=text, xalign=0)
-        widget.set_line_wrap(True)
+    def label(parent, text, *classes):
+        widget = styled(Gtk.Label(label=text, xalign=0, wrap=True), *classes)
+        widget.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         parent.pack_start(widget, False, False, 0)
         return widget
 
-    label(winbox, 'Installed service catalog')
+    def panel():
+        box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), 'nogra-panel')
+        winbox.pack_start(box, False, False, 0)
+        return box
+
+    def field(parent, title, widget):
+        label(parent, title)
+        widget.get_accessible().set_name(title)
+        parent.pack_start(widget, False, False, 0)
+
+    def editor(parent, title, height):
+        label(parent, title)
+        view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8,
+                            top_margin=6, bottom_margin=6)
+        view.get_accessible().set_name(title)
+        area = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+        area.set_min_content_height(height)
+        area.add(view)
+        parent.pack_start(area, False, False, 0)
+        return view
+
+    heading = Gtk.Box(spacing=10)
+    heading.pack_start(brand_mark(Gtk, 36), False, False, 0)
+    label(heading, 'Inference Market', 'nogra-heading')
+    winbox.pack_start(heading, False, False, 0)
+
+    catalog = panel()
+    label(catalog, 'Installed services', 'nogra-section-title')
+    picker = Gtk.Box(spacing=8)
+    catalog.pack_start(picker, False, False, 0)
     selector = Gtk.ComboBoxText()
+    selector.get_accessible().set_name('Installed services')
     for service in services:
         selector.append(service['id'], service['id'])
-    winbox.pack_start(selector, False, False, 0)
-    details = label(winbox, '')
+    picker.pack_start(selector, True, True, 0)
     local = Gtk.Button(label='Open local Agent Terminal')
-    winbox.pack_start(local, False, False, 0)
-    form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-    winbox.pack_start(form, False, False, 0)
-    label(form, 'Mainnet quote pilot · nograos.com')
-    label(form, 'Requesting a price sends your question and document to the gateway. A private copy is saved under your account for retries. Signed payments are disabled.')
-    label(form, 'Question')
+    picker.pack_start(local, False, False, 0)
+    details = label(catalog, '', 'nogra-muted')
+
+    form = panel()
+    label(form, 'Mainnet quote pilot', 'nogra-section-title')
+    label(form, 'Requesting a price sends your question and document to nograos.com. A private copy is saved under your account for retries. Signed payments are disabled.',
+          'nogra-muted')
     question = Gtk.Entry()
-    form.pack_start(question, False, False, 0)
-    label(form, 'Document text')
-    document = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-    text_scroll = Gtk.ScrolledWindow()
-    text_scroll.set_min_content_height(80)
-    text_scroll.add(document)
-    form.pack_start(text_scroll, True, True, 0)
-    label(form, 'Maximum price in tinybar (100,000,000 tinybar = 1 HBAR)')
+    field(form, 'Question', question)
+    document = editor(form, 'Document text', 78)
+
+    terms = Gtk.Grid(column_spacing=12, column_homogeneous=True)
+    form.pack_start(terms, False, False, 0)
+    price_field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    window_field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    terms.attach(price_field, 0, 0, 1, 1)
+    terms.attach(window_field, 1, 0, 1, 1)
     budget = Gtk.Entry(text='10000')
-    form.pack_start(budget, False, False, 0)
-    label(form, 'Delivery window in seconds')
+    field(price_field, 'Maximum price in tinybar', budget)
+    label(price_field, '100,000,000 tinybar = 1 HBAR', 'nogra-muted')
     seconds = Gtk.SpinButton.new_with_range(1, 86400, 1)
     seconds.set_value(40)
-    form.pack_start(seconds, False, False, 0)
-    submit = Gtk.Button(label='Request price')
-    form.pack_start(submit, False, False, 0)
+    field(window_field, 'Delivery window in seconds', seconds)
+
+    actions = Gtk.Box(spacing=8, margin_top=3)
+    form.pack_start(actions, False, False, 0)
+    submit = styled(Gtk.Button(label='Request price'), 'nogra-primary')
+    actions.pack_start(submit, False, False, 0)
     resume = Gtk.Button(label='Retry last saved request')
-    form.pack_start(resume, False, False, 0)
-    inference = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-    winbox.pack_start(inference, False, False, 0)
-    label(inference, 'Local prompt · Qwen3.5-2B')
-    label(inference, 'Your prompt runs on this device using its idle model slot.')
-    prompt = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-    prompt_scroll = Gtk.ScrolledWindow()
-    prompt_scroll.set_min_content_height(90)
-    prompt_scroll.add(prompt)
-    inference.pack_start(prompt_scroll, False, False, 0)
-    label(inference, 'Maximum output tokens')
+    actions.pack_start(resume, False, False, 0)
+
+    inference = panel()
+    label(inference, 'Local prompt · Qwen3.5-2B', 'nogra-section-title')
+    label(inference, 'Your prompt runs on this device using its idle model slot.', 'nogra-muted')
+    prompt = editor(inference, 'Prompt', 112)
     tokens = Gtk.SpinButton.new_with_range(1, 256, 1)
     tokens.set_value(64)
-    inference.pack_start(tokens, False, False, 0)
-    execute = Gtk.Button(label='Run on this device')
+    field(inference, 'Maximum output tokens', tokens)
+    execute = styled(Gtk.Button(label='Run on this device', halign=Gtk.Align.START), 'nogra-primary')
     inference.pack_start(execute, False, False, 0)
+
     status = label(winbox, '')
     status.set_selectable(True)
     busy = False
