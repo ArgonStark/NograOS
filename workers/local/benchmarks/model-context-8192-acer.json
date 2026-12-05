@@ -5,7 +5,7 @@
   "llama_cpp_build": "b12969-74e7f4465",
   "context_tokens": 8192,
   "gguf_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
-  "peak_rss_bytes": 2184015872,
+  "peak_rss_bytes": 2259382272,
   "near_context_prompt_tokens": 7893,
   "near_context_elapsed_ms": 108487,
   "inference_timeout_s": 140,

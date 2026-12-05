@@ -14,6 +14,7 @@ from unittest.mock import patch
 import capacity
 import context_fit
 import extract
+import mission_governor
 import model_context
 import mission_rpc
 from test_tool_registry import owner_socket
@@ -170,6 +171,17 @@ class SelectionTests(unittest.TestCase):
                 {'context_tokens': 4096, 'reason': 'token_budget_exceeds_context'},
             ])
             self.assertEqual(report['near_context_prompt_tokens'], 7893)
+
+    def test_governor_reads_the_memory_floor_for_the_active_profile(self):
+        self.slot['n_ctx'] = 8192
+        for preference in ("auto", "8192"):
+            with self.subTest(preference=preference), patch.dict(os.environ, {
+                'NOGRA_AGENT_GGUF': str(self.weights), 'NOGRA_AGENT_MODEL_PORT': str(self.port),
+                'NOGRA_AGENT_CONTEXT': preference,
+            }), patch.object(mission_governor.platform, 'system', return_value='Linux'), \
+                    patch.object(model_context, 'profile_memory', return_value={'reason': 'insufficient_cgroup_memory'}) as memory:
+                self.assertEqual(mission_governor.wait_reason(), 'insufficient_cgroup_memory')
+                memory.assert_called_once_with(8192, proc=Path('/proc'), mount=Path(capacity.CGROUP_MOUNT))
 
     def test_cli_offline_endpoint_is_unavailable(self):
         with socket.socket() as offline:

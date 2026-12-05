@@ -142,6 +142,18 @@ def active_context(port, context):
     return observed
 
 
+def profile_memory(context_tokens, measured=None, *, proc=None, mount=None):
+    options = {}
+    if proc is not None:
+        options['proc'] = proc
+    if mount is not None:
+        options['mount'] = mount
+    if context_tokens == 8192:
+        benchmark_data = benchmark(BENCHMARK_8K) if measured is None else measured
+        options.update(context_tokens=context_tokens, peak_rss_bytes=benchmark_data['peak_rss_bytes'])
+    return capacity.measure(**options)
+
+
 def measure_profile(weights, port, context_tokens=None):
     """Common profile evidence. Callers that will infer must hold the reservation themselves."""
     if context_tokens is None:
@@ -156,9 +168,7 @@ def measure_profile(weights, port, context_tokens=None):
     if observed != measured['result']['profile_sha256']:
         raise context_fit.Unavailable('unbenchmarked_profile')
     check_server_path(port, weights)
-    memory = capacity.measure() if context_tokens == 4096 else capacity.measure(
-        context_tokens=context_tokens, peak_rss_bytes=measured['peak_rss_bytes'])
-    return measured, observed, memory
+    return measured, observed, profile_memory(context_tokens, measured)
 
 
 def select_context(weights, port, context, prompt_tokens, output_tokens):

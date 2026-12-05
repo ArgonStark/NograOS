@@ -15,6 +15,7 @@ from agent_terminal import unique_object
 
 REQUEST_LIMIT = 65536
 RESPONSE_LIMIT = 4 * 1024 * 1024
+RESUME_RPC_TIMEOUT_S = 375
 
 
 def read_message(stream, limit):
@@ -39,7 +40,7 @@ def call(method, **params):
     if not root or not Path(root).is_absolute():
         raise ValueError("No user runtime directory. Start a login session.")
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(160)
+        sock.settimeout(RESUME_RPC_TIMEOUT_S if method in {"resume", "workspace.suggest", "workspace.fix.resume"} else 160)
         sock.connect(str(Path(root) / "nogra-supervisor.sock"))
         with sock.makefile("rwb") as stream:
             stream.write(json.dumps({"version":1,"method":method, **params}, ensure_ascii=False).encode()+b"\n")

@@ -9,4 +9,4 @@ StandardOutput=socket
 StandardError=journal
 NoNewPrivileges=yes
 UMask=0077
-RuntimeMaxSec=180
+RuntimeMaxSec=360

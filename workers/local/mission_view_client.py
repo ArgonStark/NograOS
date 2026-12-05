@@ -55,8 +55,13 @@ def socket_request(method, **params):
             info = location.lstat()
             if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise SupervisorUnavailable("The supervisor socket must be private to this user.")
+        timeout = 160 if method == "model.status" else 10
+        if method == "resume":
+            from mission_rpc import RESUME_RPC_TIMEOUT_S
+
+            timeout = RESUME_RPC_TIMEOUT_S
         with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(160 if method in {"resume", "model.status"} else 10)
+            connection.settimeout(timeout)
             connection.connect(str(path))
             with connection.makefile("rwb") as stream:
                 return exchange(stream, method, **params)

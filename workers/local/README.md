@@ -235,7 +235,7 @@ count are null; `reason` identifies the failed check (CLI exit 1). The optional 
 object retains byte quantities from the capacity probe, including measured host availability
 and the benchmark's required bytes.
 
-In **Model & Memory**, select a context or use the owner's setting and enter a measured prompt count. The check reports profiles that cannot fit the prompt plus output reserve. Auto detects the context of the configured server. The larger Acer profile used about 2.03 GiB peak RSS and processed a 7,893-token test prompt in 108.5 seconds on two CPU threads. The local structured mission runner uses the context's own timeout policy. The public inference worker keeps its existing 4K profile.
+In **Model & Memory**, select a context or use the owner's setting and enter a measured prompt count. The check reports profiles that cannot fit the prompt plus output reserve. Auto detects the context of the configured server. The larger Acer profile used about 2.10 GiB peak RSS across the tests. It processed a 7,893-token test prompt in 108.5 seconds on two CPU threads. The structured runner allows up to 140 seconds for each 8K model request. The Governor uses the selected profile's memory requirement. The owner socket waits longer than the systemd mission service, whose six-minute limit covers planning, summary and resource waiting. The public inference worker keeps its existing 4K profile.
 
 ### Search and forget owner checkpoints
 
