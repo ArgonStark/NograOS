@@ -67,6 +67,7 @@ mkdir -p "$units/multi-user.target.wants"
 ln -s ../nogra-boot-check.service "$units/multi-user.target.wants/nogra-boot-check.service"
 "$src/os/live/install-mission-control.sh" "$src" "$root" "$web_dist"
 "$src/os/live/install-inference-market.sh" "$src" "$root" "$buyer_dist"
+"$src/os/live/install-compute-mesh.sh" "$src" "$root"
 "$src/os/live/install-desktop-defaults.sh" "$src" config
 sudo lb build
 python3 "$src/os/live/install-boot-menus.py" verify binary
