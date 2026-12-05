@@ -1,5 +1,16 @@
 export const CATALOG = "/contracts/services.json";
 
+const inferenceQuoteProfile = {
+  mode: "quote-only",
+  order_version: 2,
+  method: "POST",
+  url: "https://nograos.com/api/quotes",
+  authorization: "per-order-bearer",
+  bearer_encoding: "32 random bytes as 64 lowercase hex characters",
+  sample_order: "examples/text-inference-quote.json",
+  instructions: "order-v1.md#text-inference-quotes",
+} as const;
+
 interface PublicQuote {
   mode: "quote-only";
   method: "POST";
@@ -23,6 +34,7 @@ export interface Service {
   purchase_enabled: boolean;
   public_invoke_enabled: boolean;
   public_quote?: PublicQuote;
+  public_quote_v2?: unknown;
   sample_input: string;
   input: Record<string, unknown>;
   output: Record<string, unknown>;
@@ -66,6 +78,17 @@ export function readServices(value: unknown): Service[] {
     throw new Error("Invalid service catalog");
   }
   return value.services;
+}
+
+export function publicInferenceQuote(service: Service) {
+  const quote = service.public_quote_v2;
+  if (service.id !== "text-inference" || service.status !== "local" || service.purchase_enabled
+    || service.public_invoke_enabled || !object(quote)) return;
+
+  const expected = Object.entries(inferenceQuoteProfile);
+  if (Object.keys(quote).length === expected.length && expected.every(([key, value]) => quote[key] === value)) {
+    return inferenceQuoteProfile;
+  }
 }
 
 export function cliExample(service: Service): string | undefined {

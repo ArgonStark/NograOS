@@ -83,6 +83,106 @@ def read_buyer_result(database, order_id, digest, *, binding_only=False, text_in
         return 200, delivery[5].encode("utf-8"), None
 
 
+class PrivateOrderHandler(BaseHTTPRequestHandler):
+    result_routes = ()
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(RECEIVE_SECONDS)
+        self.deadline = time.monotonic() + RECEIVE_SECONDS
+        # A socket timeout alone resets on every byte of a slow request.
+        self.timer = threading.Timer(RECEIVE_SECONDS, self.end_receive)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def end_receive(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            self.timer.cancel()
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def reply(self, status, data, *, result_link=None, allow=None, order_service=None):
+        self.close_connection = True
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            if status != 204:
+                self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            if allow:
+                self.send_header("Allow", allow)
+            if result_link:
+                self.send_header("Link", f'<{result_link}>; rel="result"')
+            if order_service:
+                self.send_header("Nogra-Order-Service", order_service)
+            self.end_headers()
+            if self.command != "HEAD" and status != 204:
+                self.wfile.write(data)
+        except OSError:
+            pass
+
+    def send_error(self, code, message=None, explain=None):
+        # The standard HTML error page can echo parts of the request line.
+        self.reply(code, b'{"error":"http_error"}')
+
+    def do_HEAD(self):
+        self.get_result()
+
+    def do_GET(self):
+        self.get_result()
+
+    def get_result(self):
+        route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/(result|result-binding)", self.path)
+        if not route or route[2] not in self.result_routes:
+            return self.reply(404, b'{"error":"not_found"}')
+        if self.command == "HEAD" and route[2] == "result":
+            return self.reply(405, b'{"error":"method_not_allowed"}', allow="GET")
+        digest = self.buyer_digest()
+        if digest is None:
+            return self.reply(401, b'{"error":"unauthorized"}')
+        try:
+            status, data, service = self.lookup_result(route[1], digest, binding_only=route[2] == "result-binding")
+            return self.reply(status, data, order_service=service)
+        except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
+            return self.reply(503, b'{"error":"result_unavailable"}')
+
+    def buyer_digest(self):
+        auth = self.headers.get_all("Authorization", [])
+        match = re.fullmatch(r"Bearer ([a-f0-9]{64})", auth[0]) if len(auth) == 1 else None
+        return result_digest(match[1]) if match else None
+
+    def receive_json(self, limit):
+        media = self.headers.get_all("Content-Type", [])
+        if len(media) != 1 or not re.fullmatch(
+            r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', media[0], re.I | re.ASCII
+        ) or "Content-Encoding" in self.headers:
+            return self.reply(415, b'{"error":"expected_json"}')
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            return self.reply(400, b'{"error":"invalid_length"}')
+        if len(lengths[0]) > 6 or int(lengths[0]) > limit:
+            return self.reply(413, b'{"error":"body_too_large"}')
+        size = int(lengths[0])
+        try:
+            raw = self.rfile.read(size)
+        except OSError:
+            return
+        self.timer.cancel()
+        if time.monotonic() >= self.deadline or len(raw) != size:
+            return self.reply(400, b'{"error":"incomplete_request"}')
+
+        return raw
+
+
 def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False,
                 min_order_tinybar=None, text_inference=False):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
@@ -97,78 +197,12 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
         command.extend(["--min-order-tinybar", min_order_tinybar])
     authorization = ("Bearer " + token).encode("ascii")
 
-    class Handler(BaseHTTPRequestHandler):
-        def setup(self):
-            super().setup()
-            self.connection.settimeout(RECEIVE_SECONDS)
-            self.deadline = time.monotonic() + RECEIVE_SECONDS
-            # A socket timeout alone resets on every byte of a slow request.
-            self.timer = threading.Timer(RECEIVE_SECONDS, self.end_receive)
-            self.timer.daemon = True
-            self.timer.start()
+    class Handler(PrivateOrderHandler):
+        result_routes = ("result", "result-binding") if buyer_results else ()
 
-        def end_receive(self):
-            try:
-                self.connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-
-        def finish(self):
-            try:
-                super().finish()
-            finally:
-                self.timer.cancel()
-
-        def log_message(self, fmt, *args):
-            pass
-
-        def reply(self, status, data, *, result_link=None, allow=None, order_service=None):
-            self.close_connection = True
-            try:
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                if status != 204:
-                    self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                if allow:
-                    self.send_header("Allow", allow)
-                if result_link:
-                    self.send_header("Link", f'<{result_link}>; rel="result"')
-                if order_service:
-                    self.send_header("Nogra-Order-Service", order_service)
-                self.end_headers()
-                if self.command != "HEAD" and status != 204:
-                    self.wfile.write(data)
-            except OSError:
-                pass
-
-        def send_error(self, code, message=None, explain=None):
-            # The standard HTML error page can echo parts of the request line.
-            self.reply(code, b'{"error":"http_error"}')
-
-        def do_HEAD(self):
-            self.get_result()
-
-        def do_GET(self):
-            self.get_result()
-
-        def get_result(self):
-            route = re.fullmatch(r"/api/orders/([A-Za-z0-9_-]{1,64})/(result|result-binding)", self.path)
-            if not buyer_results or not route:
-                return self.reply(404, b'{"error":"not_found"}')
-            if self.command == "HEAD" and route[2] == "result":
-                return self.reply(405, b'{"error":"method_not_allowed"}', allow="GET")
-            auth = self.headers.get_all("Authorization", [])
-            match = re.fullmatch(r"Bearer ([a-f0-9]{64})", auth[0]) if len(auth) == 1 else None
-            if not match:
-                return self.reply(401, b'{"error":"unauthorized"}')
-            try:
-                status, data, service = read_buyer_result(database, route[1], result_digest(match[1]),
-                                                          binding_only=route[2] == "result-binding",
-                                                          text_inference=text_inference)
-                return self.reply(status, data, order_service=service)
-            except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
-                return self.reply(503, b'{"error":"result_unavailable"}')
+        def lookup_result(self, order_id, digest, *, binding_only):
+            return read_buyer_result(database, order_id, digest, binding_only=binding_only,
+                                     text_inference=text_inference)
 
         def do_POST(self):
             if self.path != "/api/quotes":
@@ -184,24 +218,9 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 reader = result_digest(readers[0]) if len(readers) == 1 else None
                 if reader is None or hmac.compare_digest(readers[0], token):
                     return self.reply(400, b'{"error":"invalid_result_token"}')
-            media = self.headers.get_all("Content-Type", [])
-            if len(media) != 1 or not re.fullmatch(
-                r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', media[0], re.I | re.ASCII
-            ) or "Content-Encoding" in self.headers:
-                return self.reply(415, b'{"error":"expected_json"}')
-            lengths = self.headers.get_all("Content-Length", [])
-            if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
-                return self.reply(400, b'{"error":"invalid_length"}')
-            if len(lengths[0]) > 6 or int(lengths[0]) > MAX_BODY:
-                return self.reply(413, b'{"error":"body_too_large"}')
-            size = int(lengths[0])
-            try:
-                raw = self.rfile.read(size)
-            except OSError:
+            raw = self.receive_json(MAX_BODY)
+            if raw is None:
                 return
-            self.timer.cancel()
-            if time.monotonic() >= self.deadline or len(raw) != size:
-                return self.reply(400, b'{"error":"incomplete_request"}')
 
             inference_order = False
             if text_inference:

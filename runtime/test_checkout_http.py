@@ -55,6 +55,16 @@ const facilitator = {
   },
 };
 const server = createCheckoutServer(checkoutConfig(process.env), facilitator, db);
+if (process.env.FIXTURE_WITHHOLD_SETTLED_RESPONSE === '1') {
+  server.prependListener('request', (req, res) => {
+    if (!req.headers['payment-signature']) return;
+    const end = res.end;
+    res.end = function (...args) {
+      if (res.statusCode === 200) return res;
+      return end.apply(res, args);
+    };
+  });
+}
 server.listen(0, '127.0.0.1', () => console.log('127.0.0.1:' + server.address().port));
 process.once('SIGTERM', () => server.close(() => db.close()));
 '''
@@ -69,8 +79,8 @@ class CheckoutHttpTests(CapacityFixture):
         self.cli = ['node', 'runtime/checkout-http.ts', str(self.file), '0', '--hosted-blocky402']
 
     @contextmanager
-    def listening(self, mode='settled', *, hosted=False, **settings):
-        command = self.cli if hosted else ['node', '--input-type=module', '-e', FIXTURE, str(self.file), mode]
+    def listening(self, mode='settled', *, hosted=False, fixture=FIXTURE, **settings):
+        command = self.cli if hosted else ['node', '--input-type=module', '-e', fixture, str(self.file), mode]
         with subprocess.Popen(command, cwd=ROOT, env=dict(self.env, **settings), text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
