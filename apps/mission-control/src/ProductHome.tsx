@@ -4,15 +4,19 @@ import { bootCapture, publishedIso, usableIso, verifiedBoot, type IsoDownload } 
 import "./ProductHome.css";
 
 const source = "https://github.com/ArgonStark/NograOS";
+const gnomeGuide = source + "/blob/main/os/live/README.md#private-gnome-missions";
+const modelGuide = source + "/blob/main/workers/local/README.md#remember-a-local-model-for-the-installed-desktop";
 
 export default function ProductHome({ download = publishedIso }: { download?: Partial<IsoDownload> | null } = {}) {
   const iso = usableIso(download);
   const [copyStatus, setCopyStatus] = useState("");
 
   useEffect(() => {
-    const section = window.location.hash;
-    if (section === "#download" || section === "#live-demo") {
-      document.getElementById(section.slice(1))?.scrollIntoView?.();
+    const section = window.location.hash.slice(1);
+    if (section === "download" || section === "live-demo" || section === "first-mission") {
+      const target = document.getElementById(section);
+      if (section === "first-mission") target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.();
     }
   }, []);
 
@@ -57,6 +61,17 @@ export default function ProductHome({ download = publishedIso }: { download?: Pa
             <article><h3>Service market</h3><p>Browse public contracts and learn how to request a document extraction quote in tinybar on Hedera Mainnet. Purchases are disabled.</p><a href="?view=market">Browse services and quote guide <span aria-hidden="true">→</span></a></article>
             <article><h3>Agent identity</h3><p>Look up the agent’s Ethereum name and inspect its public records.</p><a href="?view=identity">View identity <span aria-hidden="true">→</span></a></article>
           </div>
+        </section>
+        <section id="first-mission" className="os-first-mission os-site-width" tabIndex={-1} aria-labelledby="first-mission-heading">
+          <p className="os-kicker">On NograOS GNOME</p>
+          <h2 id="first-mission-heading">Run Disk + Note</h2>
+          <ol>
+            <li><strong>Start.</strong> <a href="#download">Check the ISO download</a> and boot NograOS. In <strong>NograOS Start</strong>, check the supervisor and local model, then choose <strong>Open Missions</strong>.</li>
+            <li><strong>Create.</strong> In <strong>NograOS Missions</strong>, choose <strong>New mission</strong> and ask for free disk space and a summary of your note. Select <strong>Disk</strong> and <strong>Document summary</strong>, attach a short UTF-8 note, then choose <strong>Create</strong> and <strong>Run / resume</strong>.</li>
+            <li><strong>Inspect.</strong> Keep the same mission ID in <strong>Agent graph</strong> and <strong>Timeline</strong>. A completed two-tool run shows disk bytes, a summary with a source excerpt, and zero external spend. Check <strong>Model tokens</strong> when the tab is available.</li>
+          </ol>
+          <p>Model unavailable? <a href={modelGuide}>Set up the local model</a>, then resume the saved mission before its deadline.</p>
+          <a href={gnomeGuide}>Open the GNOME mission guide</a>
         </section>
         <section id="download" className="os-build os-site-width" aria-labelledby="build-heading">
           <div>

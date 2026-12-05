@@ -183,7 +183,10 @@ export default function DesktopDemo() {
           </button>)}
         </div>
       </div>
-      <p>Browser simulation · No device access or payments</p>
+      <div className="nd-footer-links">
+        <p>Browser simulation · No device access or payments</p>
+        <a className="nd-link" href="./#first-mission">Run Disk + Note on GNOME <Icon name="arrow" /></a>
+      </div>
     </footer>
   </main>;
 }

@@ -43,7 +43,7 @@
 .os-desktop-shot img, .os-build img { display: block; width: 100%; height: auto; border-radius: 9px; }
 .os-desktop-shot figcaption { display: flex; align-items: center; gap: 9px; margin: 12px 2px 0; color: var(--site-muted); font: 12px/1.5 var(--mono, monospace); }
 .os-indicator { background: var(--nogra-blue, #3b82f6); border-radius: 50%; width: 7px; height: 7px; }
-.os-system, .os-build { border-top: 1px solid var(--site-edge); padding-block: clamp(40px,6vw,85px); }
+.os-system, .os-first-mission, .os-build { border-top: 1px solid var(--site-edge); padding-block: clamp(40px,6vw,85px); }
 .os-section-intro { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .os-site h2 { font-size: clamp(31px,3.8vw,52px); font-weight: 580; line-height: 1.13; letter-spacing: -.045em; }
 .os-section-intro p, .os-capabilities p { color: var(--site-muted); }
@@ -52,6 +52,13 @@
 .os-capabilities h3 { font-size: 22px; font-weight: 600; }
 .os-capabilities p { margin: 8px 0 16px; }
 .os-capabilities a, .os-boot-evidence a { color: var(--site-link); font-weight: 650; }
+.os-first-mission:focus-visible { outline: 2px solid var(--nogra-blue, #3b82f6); outline-offset: 6px; }
+.os-first-mission h2 { margin: 12px 0; }
+.os-first-mission ol { max-width: 76ch; margin-block: 18px; padding-inline-start: 24px; list-style: decimal; }
+.os-first-mission li { padding-inline-start: 5px; margin-block: 10px; }
+.os-first-mission li, .os-first-mission p:not(.os-kicker) { color: var(--site-muted); }
+.os-first-mission strong { color: var(--site-ink); }
+.os-first-mission a { color: var(--site-link); font-weight: 650; text-decoration: underline; text-underline-offset: .2em; }
 .os-build { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr); align-items: center; gap: clamp(26px,6vw,80px); }
 .os-build h2 { margin: 12px 0; }
 .os-release-status { width: fit-content; margin: 18px 0 26px; padding: 8px 13px; border: 1px solid #b9c9ed; border-radius: 8px; background: #edf2ff; color: #233879; font-weight: 650; }
