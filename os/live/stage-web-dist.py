@@ -38,11 +38,20 @@ def stage(src, dist, target):
                 raise ValueError(f"Unexpected file or directory in Mission Control dist: {name}")
 
     visit(dist)
-    (target / "assets").mkdir(parents=True, exist_ok=True)
+    # The GNOME user and the rootless Mission Control service both read this tree.
+    staged_directories = {Path("assets"), *(parent for name in files for parent in name.parents)}
+    for name in sorted(staged_directories, key=lambda path: len(path.parts)):
+        destination = target / name
+        if destination.is_symlink():
+            raise ValueError(f"Unexpected link in staged Mission Control directory: {name}")
+        destination.mkdir(parents=True, exist_ok=True)
+        destination.chmod(0o755)
     for name in files:
         destination = target / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_symlink():
+            raise ValueError(f"Unexpected link in staged Mission Control file: {name}")
         shutil.copyfile(dist / name, destination)
+        destination.chmod(0o644)
 
 
 if __name__ == "__main__":

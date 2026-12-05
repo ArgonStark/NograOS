@@ -7,6 +7,7 @@ fi
 src=$1
 root=$2
 buyer=$3
+umask 022
 test -s "$buyer/market-buyer.mjs" && test -s "$buyer/jsonc-parser.LICENSE" && test -s "$buyer/hol-search.mjs" || {
     echo 'Build the unsigned buyer and HOL search helpers with npm run build:native-buyer in apps/mission-control.' >&2; exit 1;
 }
