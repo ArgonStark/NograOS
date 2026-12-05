@@ -10,22 +10,24 @@ import { facilitatorPreflight } from '../packages/payments/facilitator-discovery
 import { verifyBuyerExpense } from '../packages/payments/buyer-expense.ts';
 import { type MirrorNodeReader, mirrorTransactionId } from '../packages/payments/mirror.ts';
 import { positiveTinybar } from '../packages/payments/tinybar.ts';
-import { fields, readJsonFields, readJsonObject } from '../packages/payments/json-response.ts';
+import { readJsonObject } from '../packages/payments/json-response.ts';
 import { createMarketServer, openMarketDatabase } from './market-http.ts';
 import { invokedDirectly } from './node-entrypoint.ts';
 
+import { canonicalModel, inspectSupply, legacyAlias, readRoster, type Supply } from './hosted-roster.ts';
 import { hostedApplicationId, hostedRevenueReport } from './hosted-revenue.ts';
 
 const network = 'hedera:mainnet';
 const asset = '0.0.0';
-const model = 'openrouter-haiku45';
+
 const resource = '/api/mainnet/inference';
-const reserveMicroUsd = 20_000n;
+
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const missing = () => json({ error: 'not_found' }, 404);
 const run = promisify(execFile);
 type Row = {
+  model: string;
   order_id: string;
   buyer_digest: string;
   buyer_account: string;
@@ -46,6 +48,8 @@ type Config = {
   amount: string;
   priceValidUntil: number;
   budget: bigint;
+  supply?: Supply[];
+  ready?: Set<string>;
 };
 type Delivered = {
   version: number;
@@ -71,6 +75,34 @@ export function initializeHostedMarket(db: DatabaseSync) {
     buyer_account TEXT NOT NULL, fee_payer TEXT NOT NULL, payment_url TEXT NOT NULL, checkout_until INTEGER NOT NULL, request_hash TEXT NOT NULL,
     verified_tx TEXT UNIQUE, consensus_timestamp TEXT, mirror_url TEXT, delivered_digest TEXT, public_sale INTEGER DEFAULT 0, next_check INTEGER NOT NULL DEFAULT 0
   )`);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const version = db.prepare('PRAGMA user_version').get()?.user_version;
+    if (version === 0) {
+      db.exec('ALTER TABLE hosted_orders ADD COLUMN policy_generation INTEGER NOT NULL DEFAULT 0');
+      db.exec(
+        `CREATE TABLE hosted_quote_policies (order_id TEXT PRIMARY KEY NOT NULL REFERENCES hosted_orders(order_id),
+        policy_json TEXT NOT NULL, policy_sha256 TEXT NOT NULL, reserve_microusd INTEGER NOT NULL)`,
+      );
+      db.exec('PRAGMA user_version=1');
+    } else if (version !== 1) throw new Error('Unsupported hosted market version');
+    // Rows newly created by a temporarily rolled-back #193 have no policy snapshot and keep generation zero.
+    const missing = ' FROM hosted_orders o LEFT JOIN hosted_quote_policies p USING(order_id) WHERE p.order_id IS NULL';
+    if (db.prepare('SELECT 1' + missing + ' AND (o.model<>? OR o.policy_generation<>0) LIMIT 1').get(legacyAlias)) {
+      throw new Error('Incomplete hosted model invoice');
+    }
+    const amounts = db.prepare('SELECT DISTINCT o.amount_atomic' + missing).all().map((row) =>
+      String(row.amount_atomic)
+    );
+    for (const terms of amounts.length ? readRoster(['--legacy', ...amounts]) : []) {
+      db.prepare('INSERT INTO hosted_quote_policies SELECT o.order_id,?,?,?' + missing + ' AND o.amount_atomic=?')
+        .run(terms.policy_json, terms.policy_sha256, terms.reserve_microusd, terms.amount_atomic);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function validateConfig(env: NodeJS.ProcessEnv): Config {
@@ -85,43 +117,26 @@ function validateConfig(env: NodeJS.ProcessEnv): Config {
   const priceValidUntil = Number(env.NOGRA_HOSTED_PRICE_VALID_UNTIL);
   if (
     origin.protocol !== 'https:' || origin.origin !== env.NOGRA_HOSTED_ORIGIN || !isCanonicalAccountId(recipient) ||
-    !isCanonicalAccountId(feePayer) || recipient === feePayer || !positiveTinybar(amount) ||
+    !isCanonicalAccountId(feePayer) || recipient === feePayer ||
+    (!env.NOGRA_HOSTED_MODEL_ROSTER && !positiveTinybar(amount)) ||
     !positiveTinybar(minimum) ||
-    BigInt(amount) < BigInt(minimum) || !positiveTinybar(budget) || BigInt(budget) < reserveMicroUsd ||
+    (amount !== undefined && (!positiveTinybar(amount) || BigInt(amount) < BigInt(minimum))) ||
+    !positiveTinybar(budget) ||
     !Number.isSafeInteger(priceValidUntil) || priceValidUntil > Math.floor(Date.now() / 1000) + 900 ||
     !env.NOGRA_OPENROUTER_KEY
   ) throw new Error('Invalid hosted market configuration');
-  return { origin: origin.origin, recipient, feePayer, amount, budget: BigInt(budget), priceValidUntil };
-}
-
-// These are metadata reads. The supplier credential is sent only to its fixed key endpoint.
-export async function assertSupplierReady(key: string, read: MirrorNodeReader = fetch) {
-  async function metadata(path: string, authenticated = false) {
-    const url = 'https://openrouter.ai' + path;
-    const headers: Record<string, string> = { accept: 'application/json' };
-    if (authenticated) headers.authorization = 'Bearer ' + key;
-    const response = await read(
-      new Request(url, { headers, redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(6000) }),
-    );
-    if (response.url && response.url !== url) throw new Error('Supplier origin mismatch');
-    return fields((await readJsonFields(response, 128 * 1024))?.get('data'));
-  }
-  const route = await metadata('/api/v1/models/anthropic/claude-haiku-4.5/endpoints');
-  const matches = route?.get('endpoints')?.children?.map(fields).filter((endpoint) => {
-    const price = fields(endpoint?.get('pricing'));
-    return endpoint?.get('tag')?.value === 'anthropic' && endpoint.get('status')?.value === 0 &&
-      price?.get('prompt')?.value === '0.000001' && price.get('completion')?.value === '0.000005' &&
-      [undefined, '0'].includes(price.get('request')?.value);
-  });
-  const account = await metadata('/api/v1/key', true);
-  const remaining = account?.get('limit_remaining');
-  if (
-    route?.get('id')?.value !== 'anthropic/claude-haiku-4.5' || matches?.length !== 1 ||
-    !account || !remaining || !(remaining.type === 'null' ||
-      (remaining.type === 'number' && remaining.value >= Number(reserveMicroUsd) / 1_000_000))
-  ) {
-    throw new Error('Hosted upstream unavailable');
-  }
+  const manifest = env.NOGRA_HOSTED_MODEL_ROSTER;
+  if (manifest && !env.NOGRA_HOSTED_MODEL_CATALOG) throw new Error('A local model catalog is required');
+  const supply = readRoster(manifest ? [manifest, env.NOGRA_HOSTED_MODEL_CATALOG!, minimum!] : ['--legacy', amount!]);
+  return {
+    origin: origin.origin,
+    recipient,
+    feePayer,
+    amount: supply[0].amount_atomic,
+    budget: BigInt(budget),
+    priceValidUntil,
+    supply,
+  };
 }
 
 // Operator-only classification, after independently verifying the buyer's identity and approving publication.
@@ -148,6 +163,9 @@ export function hostedMarketHandler(
   now = () => Math.floor(Date.now() / 1000),
 ) {
   initializeHostedMarket(db);
+  const supply = config.supply ?? readRoster(['--legacy', config.amount]);
+  const byModel = new Map(supply.map((policy) => [policy.model, policy]));
+  const ready = (policy: Supply) => config.ready === undefined || config.ready.has(policy.model);
   const lookup = (id: string) => db.prepare('SELECT * FROM hosted_orders WHERE order_id=?').get(id) as Row | undefined;
   const active = () => config.priceValidUntil > now() + 180 && config.priceValidUntil <= now() + 900;
   const inFlight = new Map<string, Promise<Delivered>>();
@@ -156,10 +174,13 @@ export function hostedMarketHandler(
     result_url: config.origin + resource + '/orders/' + id + '/result',
   });
   const hasAttempts = () => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='payment_attempts'").get();
-  const hasRoom = () => {
+  const reserved = () => {
     const paid = hasAttempts() ? ' OR EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id=o.order_id)' : '';
-    const n = db.prepare('SELECT COUNT(*) AS n FROM hosted_orders o WHERE checkout_until>?' + paid).get(now())!;
-    return (BigInt(String(n.n)) + 1n) * reserveMicroUsd <= config.budget;
+    const row = db.prepare(
+      'SELECT COALESCE(SUM(p.reserve_microusd),0) held FROM hosted_orders o JOIN hosted_quote_policies p USING(order_id) WHERE o.checkout_until>?' +
+        paid,
+    ).get(now())!;
+    return BigInt(String(row.held));
   };
   async function deliverVerified(row: Row): Promise<Response> {
     const id = row.order_id;
@@ -195,14 +216,6 @@ export function hostedMarketHandler(
         throw error;
       }
     }
-    if (
-      row.price_valid_until <= now() && active() && config.amount === row.amount_atomic &&
-      config.recipient === row.recipient
-    ) {
-      // Only renew the supplier rate. The settled buyer price and receiving account stay immutable.
-      db.prepare('UPDATE hosted_orders SET price_valid_until=? WHERE order_id=? AND verified_tx=?')
-        .run(config.priceValidUntil, id, tx);
-    }
     try {
       let work = inFlight.get(id);
       if (!work) {
@@ -212,7 +225,7 @@ export function hostedMarketHandler(
       const result = await work;
       if (
         result.version !== 2 || result.service_id !== 'text-inference' || result.order_id !== id ||
-        result.model !== model ||
+        result.model !== row.model ||
         typeof result.output_text !== 'string' || !result.output_text.trim() ||
         result.output_sha256 !== hash(result.output_text)
       ) {
@@ -247,19 +260,28 @@ export function hostedMarketHandler(
     const path = url.pathname;
     if (request.method === 'GET' && path === resource + '/revenue') return json(hostedRevenueReport(db));
     if (request.method === 'GET' && path === resource + '/offer') {
+      const used = reserved();
+      const canIssue = Number(db.prepare('SELECT COUNT(*) n FROM hosted_orders').get()?.n) < 1024;
+      const models = supply.map((policy) => ({
+        model: policy.model,
+        amount_atomic: policy.amount_atomic,
+        recipient: config.recipient,
+        fee_payer: config.feePayer,
+        max_prompt_bytes: policy.max_prompt_bytes,
+        max_output_tokens: policy.max_output_tokens,
+        available: canIssue && active() && ready(policy) && used + BigInt(policy.reserve_microusd) <= config.budget,
+        price_valid_until_unix_s: config.priceValidUntil,
+      }));
       return json({
         version: 1,
         network,
         asset,
         service_id: 'text-inference',
-        model,
-        upstream_model: 'anthropic/claude-haiku-4.5',
-        amount_atomic: config.amount,
-        recipient: config.recipient,
-        fee_payer: config.feePayer,
-        available: active() && hasRoom(),
+        seller: 'NograOS',
+        prompt_processing: 'external',
+        ...models[0],
         quote_url: config.origin + resource + '/quotes',
-        price_valid_until_unix_s: config.priceValidUntil,
+        models,
       });
     }
     const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -277,33 +299,42 @@ export function hostedMarketHandler(
         max = field('max_output_tokens'),
         ceiling = field('max_amount_atomic');
       const buyer = field('buyer_account');
+      const model = field('model');
       if (
         data?.size !== 10 || field('network') !== network || field('asset') !== asset || field('version') !== 2 ||
-        field('service_id') !== 'text-inference' || field('model') !== model || typeof id !== 'string' ||
+        field('service_id') !== 'text-inference' || typeof model !== 'string' || model.length > 169 ||
+        typeof id !== 'string' ||
         !/^mn_[a-zA-Z0-9_-]{1,61}$/.test(id) || typeof prompt !== 'string' || !prompt.isWellFormed() ||
         !prompt.trim() || Buffer.byteLength(prompt) > 8192 || !Number.isInteger(max) || max < 1 || max > 256 ||
-        !isCanonicalAccountId(buyer) || [config.recipient, config.feePayer].includes(buyer) || !positiveTinybar(ceiling)
+        !isCanonicalAccountId(buyer) || !positiveTinybar(ceiling)
       ) {
         return json({ error: 'invalid_hosted_order' }, 400);
       }
-      const fingerprint = hash(JSON.stringify([model, prompt, max, buyer, ceiling]));
+      const fingerprint = (pinnedModel: string) => hash(JSON.stringify([pinnedModel, prompt, max, buyer, ceiling]));
       let row = lookup(id), created = false;
       if (!row) {
-        if (BigInt(ceiling) < BigInt(config.amount)) return json({ error: 'budget_below_price' }, 422);
+        const policy = byModel.get(canonicalModel(model));
+        if (
+          !policy || [config.recipient, config.feePayer].includes(buyer) ||
+          Buffer.byteLength(prompt) > policy.max_prompt_bytes ||
+          max > policy.max_output_tokens
+        ) return json({ error: 'invalid_hosted_order' }, 400);
+        if (BigInt(ceiling) < BigInt(policy.amount_atomic)) return json({ error: 'budget_below_price' }, 422);
         db.exec('BEGIN IMMEDIATE');
         try {
           row = lookup(id);
           if (
-            !row && active() && hasRoom() && Number(db.prepare('SELECT count(*) n FROM hosted_orders').get()?.n) < 1024
+            !row && active() && ready(policy) && reserved() + BigInt(policy.reserve_microusd) <= config.budget &&
+            Number(db.prepare('SELECT count(*) n FROM hosted_orders').get()?.n) < 1024
           ) {
             db.prepare(`INSERT INTO hosted_orders (order_id,model,prompt,max_output_tokens,amount_atomic,recipient,
-              price_valid_until,buyer_digest,buyer_account,fee_payer,payment_url,checkout_until,request_hash)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+              price_valid_until,buyer_digest,buyer_account,fee_payer,payment_url,checkout_until,request_hash,policy_generation)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)`).run(
               id,
-              model,
+              policy.model,
               prompt,
               max,
-              config.amount,
+              policy.amount_atomic,
               config.recipient,
               config.priceValidUntil,
               digest,
@@ -311,8 +342,10 @@ export function hostedMarketHandler(
               config.feePayer,
               urls(id).payment_url,
               now() + 120,
-              fingerprint,
+              fingerprint(policy.model),
             );
+            db.prepare('INSERT INTO hosted_quote_policies VALUES (?,?,?,?)')
+              .run(id, policy.policy_json, policy.policy_sha256, policy.reserve_microusd);
             row = lookup(id);
             created = true;
           }
@@ -324,14 +357,19 @@ export function hostedMarketHandler(
         if (!row) return json({ error: 'hosted_capacity_unavailable' }, 503);
       }
       if (!sameBuyer(row)) return missing();
-      if (fingerprint !== row.request_hash) return json({ error: 'order_id_conflict' }, 409);
+      if (canonicalModel(row.model) !== canonicalModel(model) || fingerprint(row.model) !== row.request_hash) {
+        return json({ error: 'order_id_conflict' }, 409);
+      }
       if (now() >= row.checkout_until) return json({ error: 'quote_expired' }, 410);
       return json({
         version: 2,
         service_id: 'text-inference',
         network,
         asset,
-        model,
+        model: row.model,
+        recipient: row.recipient,
+        fee_payer: row.fee_payer,
+        prompt_processing: 'external',
         order_id: id,
         amount_atomic: row.amount_atomic,
         expires_at_unix_s: row.checkout_until,
@@ -346,9 +384,17 @@ export function hostedMarketHandler(
     if (endpoint === 'payment' && request.method === 'POST' && !request.body) {
       const replay = storedPaymentReplay(db, id, request);
       if (replay) return replay;
-      const usable = () =>
-        now() < row.checkout_until && row.price_valid_until > now() + 55 &&
-        row.fee_payer === config.feePayer && row.recipient === config.recipient && row.amount_atomic === config.amount;
+      const pin = db.prepare(`SELECT policy_json,policy_sha256 FROM hosted_quote_policies WHERE order_id=?
+        AND json_extract(policy_json,'$.model')=? AND CAST(json_extract(policy_json,'$.amount_atomic') AS TEXT)=?
+        AND json_extract(policy_json,'$.reserve_microusd')=reserve_microusd`).get(
+        id,
+        canonicalModel(row.model),
+        row.amount_atomic,
+      );
+      if (!pin || typeof pin.policy_json !== 'string' || hash(pin.policy_json) !== pin.policy_sha256) {
+        return json({ error: 'invoice_policy_mismatch' }, 409);
+      }
+      const usable = () => now() < row.checkout_until && row.price_valid_until > now() + 55;
       if (!usable()) return json({ error: 'quote_expired' }, 410);
       const f = facilitatorFor(row.buyer_account);
       const guarded: Facilitator = {
@@ -380,10 +426,15 @@ export function hostedMarketHandler(
   };
   async function recoverOne() {
     if (!hasAttempts()) return;
+    const spendExists = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='spend'").get();
+    const recoverable = spendExists
+      ? " AND NOT EXISTS (SELECT 1 FROM spend s WHERE s.order_id=o.order_id AND s.status<>'completed')"
+      : '';
     const row = db.prepare(`SELECT o.* FROM hosted_orders o JOIN payment_attempts a USING(order_id)
-      WHERE o.delivered_digest IS NULL AND o.next_check<=? ORDER BY o.next_check, o.order_id LIMIT 1`).get(now()) as
-      | Row
-      | undefined;
+      WHERE o.delivered_digest IS NULL AND o.next_check<=?${recoverable} ORDER BY o.next_check, o.order_id LIMIT 1`)
+      .get(now()) as
+        | Row
+        | undefined;
     if (!row) return;
     // A restart re-enters by order ID. The worker's durable spend claim prevents a second generation.
     db.prepare('UPDATE hosted_orders SET next_check=? WHERE order_id=?').run(now() + 30, row.order_id);
@@ -417,7 +468,18 @@ if (invokedDirectly(import.meta)) {
           (account, chain) => account === buyer ? resolveKey(account, chain) : Promise.resolve(null),
           fetch,
         );
-      await assertSupplierReady(process.env.NOGRA_OPENROUTER_KEY!);
+      const spent = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='spend'").get()
+        ? BigInt(
+          String(
+            db.prepare("SELECT COALESCE(SUM(reserved_microusd),0) total FROM spend WHERE status='completed'").get()
+              ?.total,
+          ),
+        )
+        : 0n;
+      const remaining = config.budget > spent ? config.budget - spent : 0n;
+      config.ready = await inspectSupply(process.env.NOGRA_OPENROUTER_KEY!, config.supply!, remaining).catch(() =>
+        new Set<string>()
+      );
       facilitatorFor(config.recipient); // Validate the facilitator credential before accepting orders.
       const worker = fileURLToPath(new URL('../workers/local/hosted_delivery.py', import.meta.url));
       const deliver = async (id: string) => {
@@ -427,8 +489,6 @@ if (invokedDirectly(import.meta)) {
           env: {
             PATH: process.env.PATH,
             NOGRA_OPENROUTER_KEY: process.env.NOGRA_OPENROUTER_KEY,
-            NOGRA_HOSTED_MIN_TINYBAR: process.env.NOGRA_HOSTED_MIN_TINYBAR,
-            NOGRA_HOSTED_BUDGET_MICROUSD: process.env.NOGRA_HOSTED_BUDGET_MICROUSD,
           },
         });
         return JSON.parse(stdout).result as Delivered;

@@ -1,16 +1,16 @@
 # Hosted inference for external buyers
 
-The staged Mainnet market serves the `openrouter-haiku45` alias through OpenRouter's Anthropic endpoint for `anthropic/claude-haiku-4.5`. The seller pins the origin, receiving account, facilitator fee payer, gross HBAR price, minimum acceptable HBAR price and aggregate supplier budget. One call accepts up to 8,192 UTF-8 bytes and 256 output tokens. Each call reserves 20,000 micro-USD against the lifetime budget. OpenRouter requests carry price ceilings of $1 per million input tokens, $5 per million output tokens and $0 per request. A paid prompt goes to OpenRouter and its Anthropic provider.
+NograOS sells hosted text generation in native HBAR on Hedera Mainnet. The public model directory at `/market/hosted-models.json` describes available technologies. NograOS publishes purchase terms for its admitted models through `GET /api/mainnet/inference/offer`. Each entry in `models` identifies the canonical model, exact price in tinybar, recipient, facilitator fee payer, prompt and output limits, expiry and current availability. Prompts are processed externally when an authorized invoice is fulfilled.
 
 ## Buyer agent
 
-Begin with an independently obtained seller HTTPS origin, recipient and fee payer. The public offer is `GET /api/mainnet/inference/offer`. Check `available`, `network`, `asset`, `upstream_model`, the amount and the expiry. The seller's offer describes current terms. Your own wallet's recipient, maximum tinybar and trusted Mainnet node IDs govern authorization.
+Begin with an independently obtained seller HTTPS origin, recipient and fee payer. The public offer is `GET /api/mainnet/inference/offer`. Choose the exact canonical ID in `models` and check its availability, limits, amount, expiry, network and asset. The seller's offer describes current terms. Your own wallet's recipient, maximum tinybar and trusted Mainnet node IDs govern authorization.
 
 1. Generate a private random 32-byte result token encoded as 64 lowercase hex characters and an order ID beginning with `mn_` (up to 64 characters total). Retain both for recovery. Use `Authorization: Bearer <token>` for quote, payment and result requests. Keep the token out of URLs and logs.
 2. Submit `POST /api/mainnet/inference/quotes` as JSON with exactly these fields. Replace the illustrative public account and budget with the buyer's own terms.
 
    ```json
-   {"version":2,"network":"hedera:mainnet","asset":"0.0.0","service_id":"text-inference","order_id":"mn_example","buyer_account":"0.0.1234","model":"openrouter-haiku45","prompt":"Describe Earthrise in one sentence.","max_output_tokens":32,"max_amount_atomic":"10000000"}
+   {"version":2,"network":"hedera:mainnet","asset":"0.0.0","service_id":"text-inference","order_id":"mn_example","buyer_account":"0.0.1234","model":"anthropic/claude-haiku-4.5","prompt":"Describe Earthrise in one sentence.","max_output_tokens":32,"max_amount_atomic":"10000000"}
    ```
 
 3. Check the returned URLs against the expected HTTPS origin and exact paths `/api/mainnet/inference/orders/{order_id}/payment` and `/api/mainnet/inference/orders/{order_id}/result`. Disable redirects. Empty-POST to the payment URL to obtain the 402 challenge. Pass this response and the buyer's independent terms to `prepareBuyerPaymentDraft` from `packages/payments/buyer-draft.ts`, with explicit `network: 'hedera:mainnet'`. Verify the draft's network, memo, recipient, fee payer, amount, budget and expiry with the buyer's wallet or its scoped authorization policy.
@@ -19,16 +19,29 @@ Begin with an independently obtained seller HTTPS origin, recipient and fee paye
 
 ## Operator
 
-Run Node 24, Python 3 and the locked dependencies from `packages/payments`. Use a dedicated owner-only database directory, a service-scoped OpenRouter key and the private Blocky402 Mainnet API credential. Supply these environment variables via service credentials.
+Run Node 24, Python 3 and the locked dependencies from `packages/payments`. Use a dedicated owner-only database directory, a funded service-scoped supplier key and the private Mainnet facilitator credential. Supply these environment variables via service credentials.
 
 | Variable | Value |
 |---|---|
 | `NOGRA_HOSTED_ORIGIN` | Exact public HTTPS origin |
 | `NOGRA_HOSTED_RECIPIENT`, `NOGRA_HOSTED_FEE_PAYER` | Distinct canonical Mainnet seller and Blocky402 fee-payer accounts |
-| `NOGRA_HOSTED_PRICE_TINYBAR`, `NOGRA_HOSTED_MIN_TINYBAR` | Approved invoice amount and merchant floor, accounting for HBAR/USD conversion, costs and margin |
+| `NOGRA_HOSTED_MODEL_ROSTER`, `NOGRA_HOSTED_MODEL_CATALOG` | Operator-owned private roster file and local copy of the public hosted-model catalog. Both are regular JSON files. |
+| `NOGRA_HOSTED_MIN_TINYBAR` | Merchant's minimum invoice price, accounting for HBAR conversion, supplier costs and margin. |
+| `NOGRA_HOSTED_PRICE_TINYBAR` | Legacy single-model price when no operator roster is configured. |
 | `NOGRA_HOSTED_PRICE_VALID_UNTIL` | Unix seconds for the operator's reviewed price expiry. New orders require 181–900 seconds remaining. Refresh the rate and restart before expiry to continue selling. |
 | `NOGRA_HOSTED_BUDGET_MICROUSD` | Lifetime supplier expense ceiling as a positive integer in micro-USD |
 | `NOGRA_OPENROUTER_KEY`, `BLOCKY402_API_KEY` | Supplier and facilitator keys held by the service |
+
+The private roster shape below illustrates two independent policy records. These example prices and caps require operator review before use.
+
+```json
+{"version":1,"models":[
+  {"model":"anthropic/claude-haiku-4.5","provider":"anthropic","provider_name":"Anthropic","input_usd_per_million":"1","output_usd_per_million":"5","context_tokens":200000,"max_prompt_bytes":8192,"max_output_tokens":256,"reserve_microusd":20000,"amount_atomic":"10000000"},
+  {"model":"openai/gpt-4.1-mini","provider":"openai","provider_name":"OpenAI","input_usd_per_million":"0.4","output_usd_per_million":"1.6","context_tokens":32768,"max_prompt_bytes":2048,"max_output_tokens":64,"reserve_microusd":1500,"amount_atomic":"5000000"}
+]}
+```
+
+Every roster model must appear as text chat in the supplied NograOS catalog. The buyer selects a model ID; only the private operator policy can choose the service endpoint's routing pin and spending limits. Scoping is limited to synchronous text chat. The route and authentication destination are fixed in the worker. Requests enforce one provider, required parameters, price ceilings, zero per-request charges and no fallback. Each reservation covers the rounded-up price of the prompt-byte allowance plus 64 framing tokens and the capped completion. Use a paid-tier inference key with a finite remaining allowance that covers the merchant budget. The owner verifies the commercial account balance separately before enabling sales. Keep its management credential outside the service.
 
 ```sh
 umask 077
@@ -37,7 +50,7 @@ node runtime/hosted-market.ts serve /absolute/private/mainnet/hosted.sqlite 4299
 
 The service binds loopback and checks the public seller account, facilitator fee-payer advertisement, OpenRouter key metadata and the upstream route and prices before serving. Route only the listed paths through the authorized HTTPS proxy, preserve the origin's Host header and replace `X-Nogra-Peer` with the authenticated proxy peer address. Keep request headers, buyer input and results private. Storage admission is bounded at 1,024 invoices; keep the accounting database across restarts. A new database starts a new supplier budget.
 
-Every confirmed sale requires a distinct signed buyer debit and Mainnet Mirror match for the exact order memo, native HBAR amount, fee payer and recipient. A local recovery loop also checks paid orders after client disconnects. The worker stores a supplier reservation before its single call. Reconcile interrupted, uncertain or failed calls with the provider before handling delivery or refunds. The operator's upstream key should have its own credit cap. A supplier error after dispatch can carry a charge. An expired rate on an already paid invoice may be refreshed at the same buyer price.
+Every confirmed sale requires a distinct signed buyer debit and Mainnet Mirror match for the exact order memo, native HBAR amount, fee payer and recipient. A local recovery loop also checks paid orders after client disconnects. The worker stores a supplier reservation before its single call. Reconcile interrupted, uncertain or failed calls with the provider before handling delivery or refunds. The operator's upstream key should have its own credit cap. A supplier error after dispatch can carry a charge. The quote freezes its policy, price, recipient and fee payer together. Existing invoices keep that commitment through roster changes. The worker checks the same saved policy in the transaction that claims the single upstream call. The offer expiry governs new authorizations. Previously paid orders can finish under their original upstream ceilings. A declined or ambiguous upstream delivery requires private reconciliation. Existing single-model orders and requests using the old alias remain readable.
 
 ## Public revenue evidence
 
