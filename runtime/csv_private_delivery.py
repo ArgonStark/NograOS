@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+from time import time
 
 from quote_http import PrivateOrderHandler
 
@@ -23,8 +24,13 @@ from workers.local.csv_summary import LIMITS, MAX_SECONDS
 
 SERVICE = "csv-summary"
 APPLICATION_ID = 0x4E435356  # NCSV
-MAX_BODY = 6 * LIMITS["max_input_bytes"] + 256
+MAX_BODY = 6 * LIMITS["max_input_bytes"] + 512
 MAX_RESULT_BYTES = 32_768
+EXECUTOR_TIMEOUT = MAX_SECONDS + 1
+MIN_REMAINING_SECONDS = EXECUTOR_TIMEOUT + 1
+MAX_DEADLINE = 2**53 - 1
+PRICE_TINYBAR = "100"
+BILLING = "unpaid_demo"
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 WORKER_KEYS = {"version", "service_id", "headers", "column_count", "row_count"}
 MISSING = (404, b'{"error":"result_unavailable"}', None)
@@ -35,6 +41,10 @@ class InvalidOrder(ValueError):
 
 
 class OrderConflict(ValueError):
+    pass
+
+
+class OfferRejected(ValueError):
     pass
 
 
@@ -86,11 +96,32 @@ def unique_fields(pairs):
     return fields
 
 
+def canonical_json(document):
+    return json.dumps(document, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def valid_deadline(value):
+    return type(value) is int and 1 <= value <= MAX_DEADLINE
+
+
+def valid_price(value):
+    return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value) is not None
+
+
 def read_order(raw):
     try:
         order = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
-        if (not isinstance(order, dict) or set(order) != {"version", "service_id", "order_id", "csv"}
-                or type(order["version"]) is not int or order["version"] != 1 or order["service_id"] != SERVICE
+        if not isinstance(order, dict) or type(order.get("version")) is not int:
+            raise ValueError
+        terms = None
+        keys = {"version", "service_id", "order_id", "csv"}
+        if order["version"] == 2:
+            keys |= {"price_tinybar", "deadline_unix_s"}
+            price, deadline = order.get("price_tinybar"), order.get("deadline_unix_s")
+            if not valid_price(price) or not valid_deadline(deadline):
+                raise ValueError
+            terms = {"billing": BILLING, "price_tinybar": price, "deadline_unix_s": deadline}
+        if (set(order) != keys or order["version"] not in (1, 2) or order["service_id"] != SERVICE
                 or not isinstance(order["order_id"], str) or not ID.fullmatch(order["order_id"])
                 or not isinstance(order["csv"], str)):
             raise ValueError
@@ -99,7 +130,7 @@ def read_order(raw):
             raise ValueError
     except (ValueError, RecursionError):
         raise InvalidOrder("invalid CSV demo order") from None
-    return order["order_id"], data
+    return order["order_id"], data, terms
 
 
 def valid_summary(summary):
@@ -116,7 +147,7 @@ def valid_summary(summary):
 
 def execute_csv(data):
     proc = subprocess.run([sys.executable, "-B", "-m", "workers.local.csv_summary"], cwd=ROOT, env={},
-                          input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=MAX_SECONDS + 1)
+                          input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=EXECUTOR_TIMEOUT)
     if proc.returncode == 2:
         raise InvalidOrder("invalid CSV")
     if proc.returncode or len(proc.stdout) > MAX_RESULT_BYTES:
@@ -130,8 +161,10 @@ def execute_csv(data):
     return result
 
 
-def submit(database, order_id, digest, data):
+def submit(database, order_id, digest, data, terms):
     fingerprint = hashlib.sha256(data).hexdigest()
+    if terms is not None:
+        fingerprint = hashlib.sha256(canonical_json({"csv_sha256": fingerprint, "quote": terms})).hexdigest()
     with demo_database(database, "rw") as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT buyer_digest,request_sha256 FROM csv_demo_orders WHERE order_id=?",
@@ -142,15 +175,48 @@ def submit(database, order_id, digest, data):
             return False
         if db.execute("SELECT 1 FROM csv_demo_orders WHERE buyer_digest=?", (digest,)).fetchone():
             raise OrderConflict("buyer capability already belongs to an order")
+        if terms is not None:
+            if terms["price_tinybar"] != PRICE_TINYBAR:
+                raise OfferRejected("price_changed")
+            if terms["deadline_unix_s"] - time() < MIN_REMAINING_SECONDS:
+                raise OfferRejected("deadline_too_close")
         summary = execute_csv(data)
-        result = json.dumps({**summary, "order_id": order_id}).encode("ascii")
+        result = {**summary, "order_id": order_id}
+        if terms is not None:
+            if time() >= terms["deadline_unix_s"]:
+                raise OfferRejected("deadline_too_close")
+            result.update(version=2, quote=terms, output_sha256=hashlib.sha256(canonical_json(summary)).hexdigest())
+        result = canonical_json(result)
         db.execute("INSERT INTO csv_demo_orders VALUES (?,?,?,?)", (order_id, digest, fingerprint, result))
     return True
+
+
+def valid_saved_result(result, order_id):
+    if not isinstance(result, dict) or result.pop("order_id", None) != order_id:
+        return False
+    if type(result.get("version")) is int and result["version"] == 2:
+        quote, output_hash = result.pop("quote", None), result.pop("output_sha256", None)
+        result["version"] = 1
+        return (isinstance(quote, dict) and set(quote) == {"billing", "price_tinybar", "deadline_unix_s"}
+                and quote["billing"] == BILLING and valid_price(quote["price_tinybar"])
+                and valid_deadline(quote["deadline_unix_s"]) and valid_summary(result)
+                and output_hash == hashlib.sha256(canonical_json(result)).hexdigest())
+    return valid_summary(result)
 
 
 def handler_for(database):
     class Handler(PrivateOrderHandler):
         result_routes = ("result",)
+
+        def do_GET(self):
+            if self.path != "/api/csv-offer":
+                return super().do_GET()
+            return self.reply(200, canonical_json({
+                "version": 2, "service_id": SERVICE, "price_tinybar": PRICE_TINYBAR, "billing": BILLING,
+                "limits": LIMITS, "worker_timeout_seconds": MAX_SECONDS,
+                "executor_timeout_seconds": EXECUTOR_TIMEOUT, "min_remaining_seconds": MIN_REMAINING_SECONDS,
+                "output_fields": ["headers", "column_count", "row_count"],
+            }))
 
         def lookup_result(self, order_id, digest, *, binding_only):
             with demo_database(database, "ro") as db:
@@ -161,8 +227,7 @@ def handler_for(database):
             data = row[1]
             if not isinstance(data, bytes) or len(data) > MAX_RESULT_BYTES:
                 raise ValueError("invalid saved CSV result")
-            result = json.loads(data)
-            if not isinstance(result, dict) or result.pop("order_id", None) != order_id or not valid_summary(result):
+            if not valid_saved_result(json.loads(data, object_pairs_hook=unique_fields), order_id):
                 raise ValueError("saved CSV result does not match the order")
             return 200, data, None
 
@@ -176,12 +241,14 @@ def handler_for(database):
             if raw is None:
                 return
             try:
-                order_id, data = read_order(raw)
-                created = submit(database, order_id, digest, data)
+                order_id, data, terms = read_order(raw)
+                created = submit(database, order_id, digest, data, terms)
             except InvalidOrder:
                 return self.reply(400, b'{"error":"invalid_order"}')
             except OrderConflict:
                 return self.reply(409, b'{"error":"order_id_conflict"}')
+            except OfferRejected as error:
+                return self.reply(422, canonical_json({"error": str(error)}))
             except (OSError, sqlite3.Error, subprocess.TimeoutExpired, ValueError):
                 return self.reply(503, b'{"error":"csv_unavailable"}')
             reply = json.dumps({"order_id": order_id, "status": "delivered"}).encode("ascii")

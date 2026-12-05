@@ -3,9 +3,11 @@ from contextlib import closing
 import http.client
 import json
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -20,8 +22,10 @@ ORDER_ID = "csv-demo-001"
 BUYER = "ca" * 32
 OTHER = "cb" * 32
 SUBMIT = "/api/csv-orders"
+OFFER = "/api/csv-offer"
 RESULT = f"/api/orders/{ORDER_ID}/result"
 ORDER = json.loads((demo.ROOT / "contracts/examples/csv-demo-order.json").read_text(encoding="utf-8"))
+UTF8_CSV = "شناسه,یادداشت\n۱,نمونه\n۲,آزمایش\n"
 
 
 def request(port, route=SUBMIT, *, method="POST", buyer=BUYER, body=None):
@@ -72,6 +76,101 @@ class CsvPrivateDeliveryTests(unittest.TestCase):
     def assert_empty(self):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM csv_demo_orders").fetchone()[0], 0)
+
+    def test_offer_rejects_price_change_and_too_little_time_before_running(self):
+        manifest = json.loads((demo.ROOT / "contracts/csv-summary.service.json").read_bytes())["services"][0]
+        with loopback_server(demo.handler_for(self.path)) as port:
+            code, headers, raw = request(port, OFFER, method="GET", buyer="")
+            self.assertEqual((code, headers["Cache-Control"]), (200, "no-store"))
+            offer = json.loads(raw)
+            self.assertEqual(offer, {
+                "version": 2, "service_id": manifest["id"], "price_tinybar": "100", "billing": "unpaid_demo",
+                "limits": manifest["input"]["limits"], "worker_timeout_seconds": manifest["worker"]["max_seconds"],
+                "executor_timeout_seconds": 2, "min_remaining_seconds": 3,
+                "output_fields": ["headers", "column_count", "row_count"],
+            })
+            with patch.object(demo, "execute_csv", side_effect=AssertionError("ran rejected order")), \
+                    patch.object(demo, "time", return_value=1000):
+                order = {**ORDER, "version": 2, "csv": UTF8_CSV, "price_tinybar": "100", "deadline_unix_s": 1002}
+                for candidate, error in ((order, "deadline_too_close"),
+                                         ({**order, "deadline_unix_s": 999}, "deadline_too_close"),
+                                         ({**order, "price_tinybar": "99", "deadline_unix_s": 1003}, "price_changed")):
+                    code, _, raw = request(port, body=candidate)
+                    self.assertEqual((code, json.loads(raw)), (422, {"error": error}))
+                self.assert_empty()
+
+    def test_priced_order_pins_utf8_result_and_terms_across_restart(self):
+        order = {**ORDER, "version": 2, "csv": UTF8_CSV, "price_tinybar": "100", "deadline_unix_s": 1003}
+        with patch.object(demo, "time", return_value=1000), \
+                patch.object(demo, "execute_csv", wraps=demo.execute_csv) as worker, \
+                loopback_server(demo.handler_for(self.path)) as port:
+            status, headers, _ = request(port, body=order)
+            self.assertEqual((status, headers["Link"]), (201, f'<{RESULT}>; rel="result"'))
+            status, headers, result = request(port, RESULT, method="GET")
+            self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+            self.assertEqual(json.loads(result), {
+                "version": 2, "service_id": "csv-summary", "order_id": ORDER_ID, "headers": ["شناسه", "یادداشت"],
+                "column_count": 2, "row_count": 2,
+                "quote": {"billing": "unpaid_demo", "price_tinybar": "100", "deadline_unix_s": 1003},
+                "output_sha256": "2a4a4a327289a99a4fb856046f316186b1f1c75e5944866d0cecf1f482b7e430",
+            })
+            worker.assert_called_once_with(UTF8_CSV.encode("utf-8"))
+
+        demo.initialize(self.path)
+        with patch.object(demo, "time", return_value=1004), \
+                patch.object(demo, "execute_csv", side_effect=AssertionError("re-executed")), \
+                loopback_server(demo.handler_for(self.path)) as port:
+            self.assertEqual(request(port, body=order)[0], 200)
+            for change in ({"price_tinybar": "101"}, {"deadline_unix_s": 1040}, {"csv": UTF8_CSV + "۳,دیگر\n"}):
+                self.assertEqual(request(port, body={**order, **change})[0], 409)
+            self.assertEqual(request(port, body=order, buyer=OTHER)[0], 409)
+            self.assertEqual(request(port, body={**ORDER, "csv": UTF8_CSV})[0], 409)
+            self.assertEqual(request(port, RESULT, method="GET", buyer=OTHER)[0], 404)
+            self.assertEqual(request(port, RESULT, method="GET")[::2], (200, result))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM csv_demo_orders").fetchone()[0], 1)
+        for secret in (BUYER.encode(), UTF8_CSV.encode(), "آزمایش".encode()):
+            self.assertNotIn(secret, self.path.read_bytes())
+
+    def test_priced_order_worker_disconnect_discards_attempt_and_accepts_retry(self):
+        order = {**ORDER, "version": 2, "csv": UTF8_CSV, "price_tinybar": "100",
+                 "deadline_unix_s": int(time.time()) + 60}
+
+        def disconnected(command, *, cwd, env, **_):
+            with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as child:
+                child.kill()
+                stdout, _ = child.communicate(timeout=2)
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+            return subprocess.CompletedProcess(command, child.returncode, stdout)
+
+        with loopback_server(demo.handler_for(self.path)) as port:
+            with patch.object(demo.subprocess, "run", side_effect=disconnected) as worker:
+                code, _, raw = request(port, body=order)
+                self.assertEqual((code, json.loads(raw)), (503, {"error": "csv_unavailable"}))
+                worker.assert_called_once()
+            self.assertEqual(request(port, RESULT, method="GET")[0], 404)
+            self.assert_empty()
+        demo.initialize(self.path)
+        with patch.object(demo, "execute_csv", wraps=demo.execute_csv) as worker, \
+                loopback_server(demo.handler_for(self.path)) as port:
+            self.assertEqual(request(port, body=order)[0], 201)
+            self.assertEqual(request(port, body=order)[0], 200)
+            self.assertEqual(request(port, RESULT, method="GET")[0], 200)
+            worker.assert_called_once()
+
+    def test_priced_order_rejects_invalid_input_and_a_late_result(self):
+        order = {**ORDER, "version": 2, "csv": UTF8_CSV, "price_tinybar": "100", "deadline_unix_s": 1003}
+        with loopback_server(demo.handler_for(self.path)) as port:
+            with patch.object(demo, "time", return_value=1000):
+                for change in ({"csv": "é" * 32769}, {"csv": 'x\n"broken'}, {"csv": "x\n" + "1\n" * 501},
+                               {"price_tinybar": 100}, {"deadline_unix_s": True}):
+                    code, _, raw = request(port, body={**order, **change})
+                    self.assertEqual((code, json.loads(raw)), (400, {"error": "invalid_order"}))
+            with patch.object(demo, "time", side_effect=[1000, 1003]):
+                code, _, raw = request(port, body=order)
+                self.assertEqual((code, json.loads(raw)), (422, {"error": "deadline_too_close"}))
+            self.assert_empty()
 
     def test_sample_replays_without_execution_after_restart(self):
         with loopback_server(demo.handler_for(self.path)) as port:

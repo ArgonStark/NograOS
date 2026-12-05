@@ -4,8 +4,11 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "service_id", "order_id", "headers", "column_count", "row_count"],
+  "if": { "properties": { "version": { "const": 2 } } },
+  "then": { "required": ["quote", "output_sha256"] },
+  "else": { "not": { "anyOf": [{ "required": ["quote"] }, { "required": ["output_sha256"] }] } },
   "properties": {
-    "version": { "const": 1 },
+    "version": { "enum": [1, 2] },
     "service_id": { "const": "csv-summary" },
     "order_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
     "headers": {
@@ -16,6 +19,17 @@
       "items": { "type": "string", "minLength": 1, "maxLength": 128 }
     },
     "column_count": { "type": "integer", "minimum": 1, "maximum": 32 },
-    "row_count": { "type": "integer", "minimum": 0, "maximum": 500 }
+    "row_count": { "type": "integer", "minimum": 0, "maximum": 500 },
+    "quote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["billing", "price_tinybar", "deadline_unix_s"],
+      "properties": {
+        "billing": { "const": "unpaid_demo" },
+        "price_tinybar": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+        "deadline_unix_s": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
+    "output_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
   }
 }
