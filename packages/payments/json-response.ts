@@ -39,7 +39,11 @@ export async function readJsonFields(response: Response, maxResponseBytes: numbe
   if (response.status !== 200 || response.redirected || !response.body ||
       !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) return null;
 
-  const json = await readBoundedText(response.body, maxResponseBytes);
+  return readJsonObject(response.body, maxResponseBytes);
+}
+
+export async function readJsonObject(body: ReadableStream<Uint8Array>, maxBytes: number) {
+  const json = await readBoundedText(body, maxBytes);
   if (json === null) return null;
   const errors: ParseError[] = [];
   const root = parseTree(json, errors, { disallowComments: true });

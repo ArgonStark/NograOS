@@ -1,6 +1,7 @@
 import type { Facilitator, Requirements } from './adapter.ts';
 import { amntFeePayer, amntOrigin } from './facilitator-discovery.ts';
 import { readJsonFields } from './json-response.ts';
+import type { HederaPaymentNetwork } from './mirror.ts';
 import { createSignedBodyVerifier, type AccountKeyResolver } from './signed-body.ts';
 
 export function createBlocky402Facilitator(
@@ -9,6 +10,16 @@ export function createBlocky402Facilitator(
   timeoutMs = 5_000,
 ): Facilitator {
   return hostedFacilitator('Blocky402', resolveKey, send, timeoutMs, blockyCredential());
+}
+
+export const blockyTestnetOrigin = 'https://api.testnet.blocky402.com';
+
+export function createBlocky402TestnetFacilitator(
+  resolveKey: AccountKeyResolver,
+  send: (request: Request) => Promise<Response>,
+  timeoutMs = 5_000,
+): Facilitator {
+  return hostedFacilitator('Blocky402', resolveKey, send, timeoutMs, undefined, 'hedera:testnet');
 }
 
 function blockyCredential() {
@@ -41,13 +52,16 @@ export function createHostedVerifyOnly(provider: 'blocky402' | 'amnt', resolveKe
 function hostedFacilitator(
   provider: 'Blocky402' | 'AMNT', resolveKey: AccountKeyResolver,
   send: (request: Request) => Promise<Response>, timeoutMs: number, blockyCredential?: string,
+  network: HederaPaymentNetwork = 'hedera:mainnet',
 ): Facilitator {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) {
     throw new RangeError(`${provider} timeout must be between 1 and 30000 ms`);
   }
   const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' });
   if (blockyCredential !== undefined) headers.set('X-Api-Key', blockyCredential);
-  const origin = provider === 'Blocky402' ? 'https://api.blocky402.com' : amntOrigin;
+  const origin = provider === 'Blocky402'
+    ? network === 'hedera:testnet' ? blockyTestnetOrigin : 'https://api.blocky402.com'
+    : amntOrigin;
 
   async function post(operation: 'verify' | 'settle', body: string) {
     const url = `${origin}/${operation}`;
@@ -84,7 +98,7 @@ function hostedFacilitator(
 
   const verifiedRequests = new WeakMap<object, { body: string; transactionId: string; payer: unknown }>();
   async function observeVerification(payment: Record<string, unknown>, requirements: Requirements) {
-    if (provider === 'AMNT' && requirements.extra.feePayer !== amntFeePayer) return null;
+    if (requirements.network !== network || (provider === 'AMNT' && requirements.extra.feePayer !== amntFeePayer)) return null;
     let body = '';
     let payer: unknown;
     let contradictory = false;
@@ -97,7 +111,7 @@ function hostedFacilitator(
         return value !== undefined && value !== null && value !== '';
       });
       return { isValid: result.get('isValid')?.value, payer };
-    });
+    }, network);
     const proof = await verify(payment, requirements);
     return proof ? { proof, body, payer, contradictory } : null;
   }
@@ -124,11 +138,11 @@ function hostedFacilitator(
       const result = await post('settle', verified.body);
       const checkPayer = provider === 'AMNT' || result.has('payer');
       if ((checkPayer && result.get('payer')?.value !== verified.payer) ||
-          result.get('success')?.value !== true || result.get('network')?.value !== 'hedera:mainnet' ||
+          result.get('success')?.value !== true || result.get('network')?.value !== network ||
           result.get('transaction')?.value !== verified.transactionId) {
         throw new Error(`${provider} settlement unconfirmed`);
       }
-      return { success: true, network: 'hedera:mainnet', transaction: verified.transactionId };
+      return { success: true, network, transaction: verified.transactionId };
     },
   };
 }
