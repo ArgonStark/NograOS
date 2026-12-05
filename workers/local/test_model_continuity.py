@@ -52,7 +52,7 @@ class ConfigTests(unittest.TestCase):
         expected = self.envfile.read_bytes()
         for path, alias, port in ((str(self.file), 'unknown', 8080), (str(self.file), 'nogra-local', 0),
                                   (str(self.file)+'\nNOGRA_AGENT_MODEL=x', 'nogra-local', 8080),
-                                  ('relative.gguf','nogra-local',8080), (str(self.root/'gone'), 'nogra-local',8080)):
+                                  (str(self.file)+'\uffff','nogra-local',8080), ('relative.gguf','nogra-local',8080), (str(self.root/'gone'), 'nogra-local',8080)):
             with self.subTest(path=path, alias=alias, port=port), self.assertRaises((ValueError, OSError)):
                 model_context.save_configuration(path, alias, port)
             self.assertEqual(self.envfile.read_bytes(), expected)
@@ -67,6 +67,14 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(model_context.owner_status(256)['reason'], 'weights_missing')
         with patch.dict(os.environ, {'NOGRA_AGENT_GGUF': str(self.root)}):
             self.assertEqual(model_context.owner_status(256)['reason'], 'weights_not_regular')
+
+    def test_shared_config_home_rejected(self):
+        config = self.root / 'config'
+        config.mkdir()
+        config.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, 'owner-controlled'):
+            model_context.save_configuration(str(self.file), 'nogra-local', 8080)
+        self.assertFalse(self.envfile.exists())
 
     def test_no_follow_for_profile_destination(self):
         self.envfile.parent.mkdir(parents=True)

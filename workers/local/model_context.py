@@ -53,9 +53,13 @@ def benchmark():
 
 def save_configuration(weights, alias, port):
     """Write the three supported systemd EnvironmentFile assignments for future owner requests."""
-    if not isinstance(weights, str) or not Path(weights).is_absolute() or any(
-            ord(ch) < 32 or ord(ch) == 127 or ch == '\ufeff' for ch in weights):
-        raise ValueError('Supply the absolute GGUF path used by the local server, without control characters.')
+    if not isinstance(weights, str) or not Path(weights).is_absolute():
+        raise ValueError('Supply the absolute GGUF path passed to the local server.')
+    # systemd EnvironmentFile requires UTF-8 scalar values and excludes BOM and Unicode noncharacters.
+    for ch in weights:
+        n = ord(ch)
+        if n < 32 or n == 127 or n == 0xfeff or 0xd800 <= n <= 0xdfff or 0xfdd0 <= n <= 0xfdef or n & 0xffff >= 0xfffe:
+            raise ValueError('The GGUF path contains a character unsupported in a model environment file.')
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError('The local model port must be 1..65535.')
     measured = benchmark()
@@ -70,8 +74,12 @@ def save_configuration(weights, alias, port):
     config = Path(os.environ.get('XDG_CONFIG_HOME', ''))
     if not config.is_absolute():
         config = Path.home() / '.config'
+    config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = config.stat()
+    if base.st_uid != os.getuid() or base.st_mode & 0o022:
+        raise ValueError('The user configuration home must be owner-controlled.')
     directory = config / 'nograos'
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         owner = os.fstat(fd)

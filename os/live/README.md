@@ -83,6 +83,12 @@ The CLI options `--model` and `--model-port` override these values. If the plann
 is unavailable, start the local server with the alias and port shown by the
 terminal, then enter the request again.
 
+For supervised missions on an installed desktop, save the existing measured GGUF and
+loopback endpoint once with `nogra-shell configure-model "$gguf" --port "$model_port"`.
+The user service loads this private selection after login. The owner shell's `model-status`
+command and the GNOME client can request the same `model.status` RPC when needed.
+[Owner configuration and readiness](../../workers/local/README.md#remember-a-local-model-for-the-installed-desktop)
+
 Before building the ISO, run the staged installer preflight with the compiled
 intake CLI and the production Mission Control bundle:
 
