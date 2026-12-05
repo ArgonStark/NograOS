@@ -249,7 +249,7 @@ socket, and one real local disk mission.
 
 ### Review a draft with a local and external model
 
-Open **Mission Control → Core → External collaborators**. Choose Anthropic, OpenAI or OpenRouter and enter a model ID. **Save provider** stores the selection in your private NograOS configuration. The API key can be entered in the masked field for one review or read from GNOME Keyring when the field is empty. Install `libsecret-tools` if you want to configure the optional keyring from a terminal.
+Open **Mission Control → Core → External collaborators**. Choose Anthropic, OpenAI or OpenRouter and enter a model ID. Set the outbound request byte ceiling and the model's output token limit. **Save provider** stores those settings in your private NograOS configuration. The API key can be entered in the masked field for one review or read from GNOME Keyring when the field is empty. Install `libsecret-tools` if you want to configure the optional keyring from a terminal.
 
 Enter a brief and draft with the local model. The window shows the exact request, destination, byte count and SHA-256. After you approve that request, the external reviewer returns a text critique and the local model produces a revision. The draft, critique, revision and provider-reported token usage are saved privately with one collaboration mission ID. Each authorization sends at most one external request. The collaboration can offer ideas about market or treasury work, and that text has no capability to issue orders, sign or broadcast transactions.
 

@@ -43,6 +43,19 @@ def collaborator_window(parent, Gtk, GLib):
     profile.pack_start(model, True, True, 0)
     save = Gtk.Button(label="Save provider")
     profile.pack_start(save, False, False, 0)
+    limits = Gtk.Box(spacing=8)
+    body.pack_start(limits, False, False, 0)
+
+    def limit(name, minimum, maximum, initial):
+        value = Gtk.SpinButton.new_with_range(minimum, maximum, 1)
+        value.set_value(initial)
+        value.get_accessible().set_name(name)
+        limits.pack_start(Gtk.Label(label=name), False, False, 0)
+        limits.pack_start(value, False, False, 0)
+        return value
+
+    input_cap = limit("Request bytes", 256, external_review.MAX_INPUT_CAP, 16384)
+    output_cap = limit("Output tokens", 1, external_review.MAX_OUTPUT_CAP, 1024)
 
     caption("Mission brief. Enter the context you want the local model to use for this review.")
     brief_view, brief = text_area("Mission brief", 75, True)
@@ -69,8 +82,9 @@ def collaborator_window(parent, Gtk, GLib):
     def set_busy(active):
         nonlocal busy
         busy = active
-        for control in (provider, model, key, draft, save, brief_view):
+        for control in (provider, model, key, draft, save, brief_view, input_cap):
             control.set_sensitive(not active)
+        output_cap.set_sensitive(not active and provider.get_active_id() != "a2a")
         send.set_sensitive(not active and current is not None)
 
     def job(operation, finish, failure):
@@ -95,20 +109,28 @@ def collaborator_window(parent, Gtk, GLib):
 
         Thread(target=invoke, daemon=True).start()
 
-    def change_target(_widget):
+    def invalidate(_widget):
         nonlocal current
         current = None
         send.set_sensitive(False)
+
+    def change_target(widget):
+        invalidate(widget)
         apply_a2a = provider.get_active_id() == "a2a"
         model.set_placeholder_text("Reviewed public A2A HTTPS endpoint" if apply_a2a else "Provider model ID")
         key.set_no_show_all(apply_a2a)
         key.set_visible(not apply_a2a)
+        output_cap.set_sensitive(not apply_a2a)
         key.set_text("")
+
+    def chosen_config():
+        return external_review.collaboration_config(provider.get_active_id(), model.get_text().strip(),
+                                                     max_input_bytes=input_cap.get_value_as_int(),
+                                                     max_output_tokens=output_cap.get_value_as_int())
 
     def save_provider(_button):
         try:
-            config = external_review.collaboration_config(provider.get_active_id(), model.get_text().strip())
-            external_review.save_config(config)
+            external_review.save_config(chosen_config())
         except (OSError, ValueError):
             state.set_text("Enter a supported provider and model ID or public A2A endpoint.")
         else:
@@ -117,7 +139,12 @@ def collaborator_window(parent, Gtk, GLib):
     def prepare(_button):
         nonlocal current
         current = None
-        target = provider.get_active_id(), model.get_text().strip()
+        try:
+            config = chosen_config()
+        except ValueError:
+            state.set_text("Enter a supported provider and model ID or public A2A endpoint.")
+            send.set_sensitive(False)
+            return
         start, end = brief.get_bounds()
         text = brief.get_text(start, end, False)
         result.set_text("")
@@ -129,7 +156,7 @@ def collaborator_window(parent, Gtk, GLib):
             result.set_text(external_review.preview(value))
             state.set_text("Nothing has been sent yet. Review the text and destination before approving.")
 
-        job(lambda: external_review.prepare(text, external_review.collaboration_config(*target)), show,
+        job(lambda: external_review.prepare(text, config), show,
             "The draft could not be prepared. Check the local model and provider settings.")
 
     def approve(_button):
@@ -162,7 +189,9 @@ def collaborator_window(parent, Gtk, GLib):
 
     provider.connect("changed", change_target)
     model.connect("changed", change_target)
-    brief.connect("changed", change_target)
+    brief.connect("changed", invalidate)
+    input_cap.connect("value-changed", invalidate)
+    output_cap.connect("value-changed", invalidate)
     save.connect("clicked", save_provider)
     draft.connect("clicked", prepare)
     send.connect("clicked", approve)
@@ -174,5 +203,7 @@ def collaborator_window(parent, Gtk, GLib):
     else:
         provider.set_active_id(config["provider"])
         model.set_text(config.get("endpoint") if config["provider"] == "a2a" else config["model"])
+        input_cap.set_value(config["max_input_bytes"])
+        output_cap.set_value(config["max_output_tokens"])
     change_target(provider)
     return dialog
