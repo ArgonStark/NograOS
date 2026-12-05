@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getCreate2Address, keccak256,
   namehash, parseAbi, toHex, zeroAddress, type Hex } from 'viem';
-import { draftAgentOwnerAction, deployments, inspectAgentSubname, type EnsOwnerReader } from './ens-owner-actions.ts';
+import { draftAgentOwnerAction, deployments, EnsOwnerRpcError, inspectAgentSubname,
+  type EnsOwnerReader } from './ens-owner-actions.ts';
 import { ethRegistryV2, universalResolver } from './mainnet.ts';
 
 const owner = '0x1111111111111111111111111111111111111111';
@@ -166,4 +167,11 @@ test('wrong chain, owner, reorg and simulation failure cannot produce a proposal
     await assert.rejects(draftAgentOwnerAction(fixture(flags).client, { name, expectedOwner:owner, operation:'deploy-registry' }, opts), {message});
   }
   await assert.rejects(draftAgentOwnerAction(fixture().client, {name, expectedOwner:delegate, operation:'deploy-registry'}, opts), /parent_owner_or_term_mismatch/);
+});
+
+test('transient transport error remains distinguishable from a contract revert', async () => {
+  const {client} = fixture();
+  client.simulate = async () => { throw new EnsOwnerRpcError('provider_unavailable'); };
+  await assert.rejects(draftAgentOwnerAction(client, {name, expectedOwner:owner, operation:'deploy-registry'}, opts),
+    EnsOwnerRpcError);
 });

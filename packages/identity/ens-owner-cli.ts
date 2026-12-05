@@ -1,25 +1,72 @@
 import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { parseArgs } from 'node:util';
-import { createPublicClient, getAddress, http, isAddress, type Abi, type Address } from 'viem';
+import { BlockNotFoundError, ContractFunctionRevertedError, createPublicClient, ExecutionRevertedError,
+  getAddress, http, HttpRequestError, isAddress, TimeoutError, type Abi, type Address } from 'viem';
 import { mainnet } from 'viem/chains';
-import { draftAgentOwnerAction, EnsOwnerError, inspectAgentSubname, operations, type EnsOwnerReader } from './ens-owner-actions.ts';
+import { draftAgentOwnerAction, EnsOwnerError, EnsOwnerRpcError, inspectAgentSubname, operations,
+  type EnsOwnerReader } from './ens-owner-actions.ts';
 import { NativeEnsSetupError } from './native-ens-setup.ts';
 
-function reader(url: string): EnsOwnerReader {
-  const client = createPublicClient({ chain: mainnet, batch: { multicall: { wait: 12 } }, transport: http(url, {
+type TransportMode = 'direct' | 'multicall' | 'json_batch';
+
+async function reader(url: string, mode: TransportMode, diagnostic: (phase: string, failure: string) => void) {
+  const client = createPublicClient({ chain: mainnet, cacheTime: 0,
+    batch: { multicall: mode === 'multicall' ? { wait: 12 } : false }, transport: http(url, {
+    batch: mode === 'json_batch' ? { batchSize: 8, wait: 12 } : false,
     timeout: 8500, retryCount: 0, fetchOptions: { redirect: 'error' },
   }), ccipRead: false });
-  return {
-    getChainId: () => client.getChainId(), getBlockNumber: () => client.getBlockNumber(),
-    async getBlock(args) {
-      const { number, hash, timestamp } = await client.getBlock(args);
-      if (number === null || hash === null) throw new Error('incomplete_block');
-      return { number, hash, timestamp };
-    },
-    getCode: args => client.getCode(args),
-    readContract: args => client.readContract({ ...args, abi: args.abi as Abi }),
-    simulate: async args => (await client.call({ ...args, value: 0n })).data,
+  const read = async <T>(phase: string, work: () => Promise<T>) => {
+    try { return await work(); }
+    catch (error) {
+      let failure = 'provider_unavailable';
+      let nested: unknown = error;
+      for (let depth = 0; nested instanceof Error && depth < 8; depth++) {
+        if (nested instanceof ExecutionRevertedError || nested instanceof ContractFunctionRevertedError) {
+          diagnostic(phase, 'execution_reverted');
+          throw error;
+        }
+        if (nested instanceof HttpRequestError && nested.status === 429) failure = 'rate_limited';
+        if (nested instanceof TimeoutError) failure = 'timed_out';
+        if (nested instanceof BlockNotFoundError) failure = 'block_not_found';
+        nested = nested.cause;
+      }
+      diagnostic(phase, failure);
+      throw new EnsOwnerRpcError('provider_unavailable');
+    }
   };
+  const block = async (blockNumber?: bigint) => {
+    const args = blockNumber === undefined ? { blockTag: 'latest' } as const : { blockNumber };
+    const { number, hash, timestamp } = await client.getBlock(args);
+    if (number === null || hash === null) throw new Error('incomplete_block');
+    return { number, hash, timestamp };
+  };
+  let firstChainId: number | undefined = await read('chain_id', () => client.getChainId());
+  if (firstChainId !== 1) throw new NativeEnsSetupError('wrong_network');
+  // Take the initial height and hash in one request. Measure its age after the response
+  // arrives so a valid new block mined while the request was in flight is not set in the future.
+  let firstBlock: Awaited<ReturnType<typeof block>> | undefined = await read('latest_block', () => block());
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  const chain: EnsOwnerReader = {
+    async getChainId() {
+      const observed = firstChainId;
+      firstChainId = undefined;
+      return observed ?? read('chain_id_recheck', () => client.getChainId());
+    },
+    async getBlockNumber() {
+      return firstBlock?.number ?? (await read('latest_block', () => block())).number;
+    },
+    async getBlock(args) {
+      const observed = firstBlock;
+      firstBlock = undefined;
+      if (observed?.number === args.blockNumber) return observed;
+      // The end-of-plan check always fetches the exact numbered block again.
+      return read('pinned_block_recheck', () => block(args.blockNumber));
+    },
+    getCode: args => read('contract_code', () => client.getCode(args)),
+    readContract: args => read('read_' + args.functionName, () => client.readContract({ ...args, abi: args.abi as Abi })),
+    simulate: async args => (await read('owner_simulation', () => client.call({ ...args, value: 0n, batch: false }))).data,
+  };
+  return { client: chain, now };
 }
 
 const usage = `Usage: npm run owner-action --prefix packages/identity -- inspect|ACTION SUBNAME [options]
@@ -27,12 +74,13 @@ const usage = `Usage: npm run owner-action --prefix packages/identity -- inspect
 Actions: ${operations.join(', ')}
 Drafts require --owner ADDRESS. register-child requires --expiry-unix SECONDS.
 grant/revoke require --delegate ADDRESS and --confirm-isolated-resolver.
-ENS_RPC_URL may select an HTTPS RPC. The CLI only reads or simulates against Ethereum Mainnet.`;
+ENS_RPC_URL may select an HTTPS RPC. Use --diagnose for RPC phases and failure codes without URLs.
+The CLI only reads or simulates against Ethereum Mainnet.`;
 
 async function run() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: {
     owner: { type: 'string' }, delegate: { type: 'string' }, 'expiry-unix': { type: 'string' },
-    'confirm-isolated-resolver': { type: 'boolean' }, help: { type: 'boolean' },
+    'confirm-isolated-resolver': { type: 'boolean' }, help: { type: 'boolean' }, diagnose: { type: 'boolean' },
   } });
   if (values.help) return console.log(usage);
   const [mode, name, extra] = positionals;
@@ -52,17 +100,27 @@ async function run() {
   }
   const endpoint = process.env.ENS_RPC_URL;
   if (endpoint && (!URL.canParse(endpoint) || new URL(endpoint).protocol !== 'https:')) throw new EnsOwnerError('invalid_rpc_url');
-  const endpoints = endpoint ? [endpoint] : ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org/', 'https://ethereum.publicnode.com'];
+  const endpoints: Array<{url: string; mode: TransportMode}> = endpoint ? [{ url: endpoint, mode: 'direct' }] : [
+    { url: 'https://ethereum-rpc.publicnode.com', mode: 'json_batch' },
+    { url: 'https://eth.drpc.org/', mode: 'multicall' },
+    { url: 'https://ethereum.publicnode.com', mode: 'direct' },
+  ];
   setDefaultAutoSelectFamilyAttemptTimeout(2000);
-  for (const url of endpoints) {
+  for (const [index, { url, mode }] of endpoints.entries()) {
+    const diagnostic = (phase: string, failure: string) => {
+      if (values.diagnose) console.error(JSON.stringify({ attempt: index + 1, mode, phase, failure }));
+    };
     try {
-      const client = reader(url), options = { now: BigInt(Math.floor(Date.now() / 1000)) };
+      const { client, now } = await reader(url, mode, diagnostic);
+      const options = { now };
       const result = operation && expectedOwner ? await draftAgentOwnerAction(client, {
         operation, name, expectedOwner, delegate, expiry: expiry === undefined ? undefined : BigInt(expiry),
         dedicatedResolverChecked: values['confirm-isolated-resolver'] === true,
       }, options) : await inspectAgentSubname(client, name, options);
       return console.log(JSON.stringify(result, null, 2));
     } catch (error) {
+      if (error instanceof EnsOwnerRpcError) continue;
+      if (error instanceof NativeEnsSetupError) diagnostic('pinned_observation', error.code);
       if (error instanceof EnsOwnerError || error instanceof NativeEnsSetupError &&
           !['rpc_unavailable', 'stale_observation', 'block_moved'].includes(error.code)) throw error;
     }

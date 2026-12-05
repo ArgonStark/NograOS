@@ -61,6 +61,7 @@ export interface EnsOwnerRequest {
   dedicatedResolverChecked?: boolean; expiry?: bigint;
 }
 export class EnsOwnerError extends Error {}
+export class EnsOwnerRpcError extends EnsOwnerError {}
 
 function address(value: unknown): Address {
   if (typeof value !== 'string' || !isAddress(value)) throw new EnsOwnerError('invalid_address');
@@ -153,7 +154,10 @@ async function deployedProxy(s: State, kind: Kind, owner: Address) {
   const info = await proxyInfo(s, kind, owner);
   let verified: unknown;
   try { verified = await s.read(info.factory, factoryAbi, 'verifyContract', [info.proxy]); }
-  catch { throw new EnsOwnerError(kind === 'registry' ? 'registry_proxy_unverified' : 'resolver_proxy_unverified'); }
+  catch (error) {
+    if (error instanceof EnsOwnerRpcError) throw error;
+    throw new EnsOwnerError(kind === 'registry' ? 'registry_proxy_unverified' : 'resolver_proxy_unverified');
+  }
   if (address(verified) !== address(info.implementation)) throw new EnsOwnerError('unexpected_proxy_implementation');
   return info.proxy;
 }
@@ -197,8 +201,10 @@ export async function draftAgentOwnerAction(client: EnsOwnerReader, request: Ens
     if (action === 'deploy-resolver') await ownerRegistry(s, owner);
     const kind = action === 'deploy-registry' ? 'registry' : 'resolver';
     const info = await proxyInfo(s, kind, owner);
-    if (!await code(info.factory) || !await code(info.implementation)) throw new EnsOwnerError('factory_or_implementation_missing');
-    if (await code(info.proxy)) throw new EnsOwnerError('predicted_proxy_already_deployed');
+    // proxyInfo already read proxyLogic from the official factory at this same block.
+    const [implementationPresent, proxyExists] = await Promise.all([code(info.implementation), code(info.proxy)]);
+    if (!implementationPresent) throw new EnsOwnerError('factory_implementation_missing');
+    if (proxyExists) throw new EnsOwnerError('predicted_proxy_already_deployed');
     const init = kind === 'registry'
       ? encodeFunctionData({ abi: registryInitAbi, functionName: 'initialize', args: [[{ account: owner, roleBitmap: registryOwnerRoles }]] })
       : encodeFunctionData({ abi: resolverAbi, functionName: 'initialize', args: [[{ account: owner, roleBitmap: resolverOwnerRoles }], []] });
@@ -252,7 +258,10 @@ export async function draftAgentOwnerAction(client: EnsOwnerReader, request: Ens
 
   let result: Hex | undefined;
   try { result = await client.simulate({ account: owner, to, data, ...ctx }); }
-  catch { throw new EnsOwnerError('simulation_reverted'); }
+  catch (error) {
+    if (error instanceof EnsOwnerRpcError) throw error;
+    throw new EnsOwnerError('simulation_reverted');
+  }
   if (expectedProxy && (!result || expectedProxy !== address(decodeFunctionResult({abi: factoryAbi, functionName: 'deployProxy', data: result})))) {
     throw new EnsOwnerError('deployment_simulation_address_mismatch');
   }
