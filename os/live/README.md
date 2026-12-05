@@ -169,3 +169,36 @@ The image installs Debian's `nodejs` runtime. The image build compiles the unsig
 In GNOME, open **Missions → Wallet → Create local wallet**. Confirm and enter a passphrase twice to create a private encrypted key under `$XDG_STATE_HOME/nograos/wallet` or the default user state directory. The passphrase travels only over the local helper's stdin. Later opens display a public EVM address with the key locked. Account registration, funding, recovery and transaction signing are separate actions. Run `python3 -B -m unittest discover -s os/live -p test_wallet_view.py` after building the helper to verify the local bridge with disposable state and synthetic inputs.
 
 In **Missions → Identity**, choose **Check a new .eth name**. Enter a public recipient address or use the locked local Wallet's public address. The preflight reads current Ethereum Mainnet availability and the registration price at a pinned block. It prepares no registration transaction. Ownership, commit, reveal and live registration require separate evidence and owner action.
+
+## Record the installed GNOME acceptance check
+
+This captures the offline desktop acceptance mission. The product demo requires a separate recording of the economic mission.
+
+Use a new offline QA VM installed from the exact accepted ISO. Boot its test disk after removing the installer ISO. Keep QEMU's display and monitor local and use `-nic none`. Use a fresh GNOME test account and synthetic inputs during capture. Set the display to at least 1280×800 so the graph, permissions and timeline fit. Retain the build provenance, ISO checksum and installed-disk acceptance privately.
+
+Add these arguments to the installed guest's QEMU invocation. The host paths should be in a private directory. The read-only share should contain only `test-native-missions.py` from the QA checkout.
+
+```sh
+-qmp "unix:$QA_DIR/monitor.sock,server=on,wait=off" \
+-device virtio-serial-pci \
+-chardev "file,id=nogra-capture,path=$QA_DIR/native-witness.jsonl" \
+-device "virtserialport,chardev=nogra-capture,name=org.nograos.qa.capture" \
+-virtfs "local,path=$QA_TOOLS,mount_tag=nogra-qa,security_model=none,readonly=on"
+```
+
+Generate a fresh 24-character hexadecimal capture nonce with `openssl rand -hex 12`. Run the following on the host after guest boot, with the full accepted source commit and SHA-256 from the exact ISO build. Wait for the recorder's ready message.
+
+```sh
+python3 -B os/live/record-native-demo.py "$ISO" "$QA_DIR/native-capture" \
+  --qmp "$QA_DIR/monitor.sock" --witness "$QA_DIR/native-witness.jsonl" \
+  --source "$ISO_SOURCE" --sha256 "$ISO_SHA256" --version "$ISO_VERSION" --nonce "$CAPTURE_NONCE"
+```
+
+In the disposable GNOME session, use its guest administrator to mount `nogra-qa` read-only under `/mnt/nogra-qa` (`mount -t 9p -o ro,trans=virtio nogra-qa /mnt/nogra-qa`). Give the QA user write access to this run's dedicated virtio capture device with `chown "$QA_UID" "$(readlink -f /dev/virtio-ports/org.nograos.qa.capture)"` from an authorized guest shell, with `QA_UID` set to the QA user's numeric UID. Then run the probe from a GNOME terminal **as the QA user** on the active display, with the same nonce as the host. The fixture runs on guest loopback and exercises the real installed Shell, supervisor, GTK graph, stored results and timeline.
+
+```sh
+NOGRA_DISPOSABLE_DEBIAN_QA=1 NOGRA_NATIVE_DEMO_NONCE="$CAPTURE_NONCE" \
+  python3 -B /mnt/nogra-qa/test-native-missions.py
+```
+
+Check for the `acceptance` marker and inspect both screenshots for the expected mission ID, statuses and guest display boundaries. The host tool makes `nativeDemoCapture.json` only after receiving both screenshots and the final acceptance marker. Its own output records the accepted ISO checksum, git source, mission ID and each PNG checksum. Follow [the recording attachment steps](../../deploy/web/README.md#native-gnome-demo-recording) after review.

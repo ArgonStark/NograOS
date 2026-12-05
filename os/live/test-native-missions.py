@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -62,7 +63,7 @@ class PlannerFixture(BaseHTTPRequestHandler):
             assert kind == "summary"
             if text == self.server.hold_document:
                 self.server.entered.set()
-                assert self.server.release.wait(24), "QA did not release its held planner reply"
+                assert self.server.release.wait(40), "QA did not release its held planner reply"
             if text == self.server.fail_once:
                 self.server.fail_once = None
                 self.send_json({"fixture": "one deliberate local error"}, 503)
@@ -71,7 +72,18 @@ class PlannerFixture(BaseHTTPRequestHandler):
         self.send_json({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(reply)}}]})
 
 
-def gtk_probe(mission_id):
+def capture_marker(scene, mission_id):
+    nonce = os.environ.get("NOGRA_NATIVE_DEMO_NONCE")
+    if nonce is None:
+        return
+    assert re.fullmatch(r"[0-9a-f]{24}", nonce), "Invalid native capture nonce"
+    port = Path("/dev/virtio-ports/org.nograos.qa.capture")
+    assert stat.S_ISCHR(port.stat().st_mode), "Missing dedicated QA capture port"
+    with port.open("w", encoding="ascii") as stream:
+        print(json.dumps({"nonce": nonce, "scene": scene, "mission": mission_id}), file=stream)
+
+
+def gtk_probe(mission_id, capture_scene=None):
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import GLib, Gtk
@@ -83,10 +95,31 @@ def gtk_probe(mission_id):
     page = reader.timeline(mission_id)
     expected_timeline = mission_view.timeline_text(page["events"])
     label, _ = mission_view.mission_summary(expected, time.time())
-    expected_title = f"NograOS Mission Control · #{mission_id} · {label}"
+    expected_titles = {f"{name} · #{mission_id} · {label}" for name in ("NograOS Missions", "NograOS Mission Control")}
     base = Gtk.Application
     outcome = {}
     timeout = time.monotonic() + 16
+    capture_error = None
+    focus_deadline = None
+
+    def capture(app):
+        nonlocal capture_error
+        try:
+            if not app.get_active_window().is_active():
+                if time.monotonic() < focus_deadline:
+                    return True
+                raise RuntimeError("The mission window did not reach the foreground for capture")
+            capture_marker(capture_scene, mission_id)
+        except Exception as exc:
+            capture_error = exc
+            app.quit()
+            return False
+        GLib.timeout_add_seconds(9, finish_capture, app)
+        return False
+
+    def finish_capture(app):
+        app.quit()
+        return False
 
     def descendants(widget):
         yield widget
@@ -104,12 +137,13 @@ def gtk_probe(mission_id):
             return super().run(args)
 
     def inspect(app):
+        nonlocal focus_deadline
         try:
             window = app.get_active_window()
-            if window is None or window.get_title() != expected_title:
+            if window is None or window.get_title() not in expected_titles:
                 if time.monotonic() < timeout:
                     return True
-                raise AssertionError(f"Expected {expected_title}, got {window.get_title() if window else None}")
+                raise AssertionError(f"Expected mission {mission_id} in state {label}, got {window.get_title() if window else None}")
             widgets = {widget.get_accessible().get_name(): widget for widget in descendants(window)
                        if isinstance(widget, (Gtk.TreeView, Gtk.TextView))}
             timeline = buffer_text(widgets["Recorded mission timeline"])
@@ -140,18 +174,28 @@ def gtk_probe(mission_id):
                            events=[event["type"] for event in page["events"]])
         except Exception as exc:
             outcome["error"] = str(exc) or type(exc).__name__
-        app.quit()
+        if capture_scene and "error" not in outcome:
+            window.present()
+            window.maximize()
+            focus_deadline = time.monotonic() + 6
+            GLib.timeout_add(450, capture, app)
+        else:
+            app.quit()
         return False
 
     Gtk.Application = ObservedApplication
     mission_view.main(["--mission-id", str(mission_id)])
+    assert capture_error is None, capture_error
     assert outcome and "error" not in outcome, outcome
     print(json.dumps(outcome), flush=True)
 
 
-def probe(mission_id):
-    result = subprocess.run([sys.executable, "-B", __file__, "probe", str(mission_id)],
-                            capture_output=True, text=True, timeout=25)
+def probe(mission_id, scene=None):
+    args = [sys.executable, "-B", __file__, "probe", str(mission_id)]
+    if scene and os.environ.get("NOGRA_NATIVE_DEMO_NONCE"):
+        args.append(scene)
+    result = subprocess.run(args,
+                            capture_output=True, text=True, timeout=35)
     assert result.returncode == 0, (result.stdout, result.stderr)
     return json.loads(result.stdout)
 
@@ -184,6 +228,10 @@ def run():
     from mission_view_client import MissionController
 
     assert os.environ.get("NOGRA_DISPOSABLE_DEBIAN_QA") == "1", "Run in a disposable Debian QA user session"
+    capturing = bool(os.environ.get("NOGRA_NATIVE_DEMO_NONCE"))
+    if capturing:
+        assert "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"), "Capture from a GNOME desktop session"
+        assert os.environ.get("XDG_SESSION_TYPE") in {"x11", "wayland"}, "Capture from a logged-in desktop display"
     reader = MissionController()
     with TemporaryDirectory(prefix="nogra-gnome-qa-") as temporary, ThreadingHTTPServer(
             ("127.0.0.1", 0), PlannerFixture) as model:
@@ -211,12 +259,24 @@ def run():
             launcher = "from gi.repository import Gio; " \
                        "app = Gio.DesktopAppInfo.new('nogra-first-boot.desktop'); assert app and app.launch([], None)"
             subprocess.run([sys.executable, "-B", "-c", launcher], check=True, timeout=12)
-            for _ in range(40):
-                window = subprocess.run(["xdotool", "search", "--name", "^NograOS Start$"], capture_output=True)
-                if window.returncode == 0:
-                    break
-                time.sleep(0.25)
-            assert window.returncode == 0, "NograOS Start did not open from the installed launcher"
+            if capturing:
+                # NameHasOwner works under both GNOME Wayland and Xorg. The
+                # screenshot probes below inspect the actual Missions widgets.
+                for _ in range(40):
+                    started = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+                        "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.NameHasOwner",
+                        "org.nograos.FirstBoot"], capture_output=True, timeout=3).stdout == b"(true,)\n"
+                    if started:
+                        break
+                    time.sleep(0.25)
+            else:
+                for _ in range(40):
+                    started = subprocess.run(["xdotool", "search", "--name", "^NograOS Start$"],
+                                             capture_output=True, timeout=3).returncode == 0
+                    if started:
+                        break
+                    time.sleep(0.25)
+            assert started, "NograOS Start did not open from the installed launcher"
             witness("first-boot", launched=True, ready=True, missing_model=True, missing_socket=True)
 
             def create(text):
@@ -231,7 +291,7 @@ def run():
             model.hold_document = note
             with resume_async(mission) as request:
                 assert model.entered.wait(16)
-                witness("gnome-running", **probe(mission))
+                witness("gnome-running", **probe(mission, "running"))
                 model.release.set()
                 stdout, stderr = request.communicate(timeout=20)
                 assert request.returncode == 0, stderr
@@ -240,7 +300,7 @@ def run():
             assert final["agents"][0]["result"]["total_bytes"] > 0
             assert final["agents"][1]["result"]["evidence"] == note
             assert shell("timeline", mission, "--after", 0) == reader.timeline(mission)
-            witness("gnome-completed-reopened", **probe(mission), disk=final["agents"][0]["result"], evidence=note)
+            witness("gnome-completed-reopened", **probe(mission, "completed"), disk=final["agents"][0]["result"], evidence=note)
 
             note = "Cancel this isolated QA document."
             cancelled = create(note)
@@ -268,11 +328,12 @@ def run():
             model.shutdown()
             worker.join()
             systems("unset-environment", "XDG_STATE_HOME", "NOGRA_AGENT_MODEL", "NOGRA_AGENT_MODEL_PORT")
+    capture_marker("accepted", 0)
     witness("acceptance", status="passed")
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["probe"]:
-        gtk_probe(int(sys.argv[2]))
+        gtk_probe(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None)
     else:
         run()

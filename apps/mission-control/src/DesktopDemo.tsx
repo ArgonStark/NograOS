@@ -5,6 +5,7 @@ import result from "../../../contracts/examples/result.json";
 import nativeEvidence from "./nativeMissionEvidence.json";
 import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
+import NativeDemoRecording, { nativeRecording } from "./NativeDemoRecording";
 import "./DesktopDemo.css";
 
 type App = "terminal" | "wallet" | "permissions" | "graph";
@@ -174,6 +175,14 @@ function Sidebar({ step, open }: { step: number; open: (id: App) => void }) {
 type Point = { x: number; y: number };
 
 export default function DesktopDemo() {
+  const [walkthrough, showWalkthrough] = useState(false);
+  if (nativeRecording && !walkthrough) {
+    return <NativeDemoRecording recording={nativeRecording} openWalkthrough={() => showWalkthrough(true)} />;
+  }
+  return <BrowserDesktopDemo openRecording={nativeRecording ? () => showWalkthrough(false) : undefined} />;
+}
+
+function BrowserDesktopDemo({ openRecording }: { openRecording?: () => void }) {
   const [stack, setStack] = useState<App[]>(["terminal"]);
   const [launcher, setLauncher] = useState(false);
   const [step, setStep] = useState(0);
@@ -249,6 +258,7 @@ export default function DesktopDemo() {
       <div className="nd-brand"><img className="nd-brandmark" src="/brand/nogra-mark.svg" alt="" width={25} height={25} />NograOS</div>
       <span className="nd-tag">Browser demo</span>
       <span className="nd-sys">GNOME · Browser walkthrough</span>
+      {openRecording && <button className="nd-recording-back" onClick={openRecording}>View GNOME recording</button>}
       <a className="nd-exit" href="./">Exit demo <Icon name="out" /></a>
     </header>
     <div className="nd-body">
