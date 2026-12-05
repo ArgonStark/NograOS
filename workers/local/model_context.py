@@ -90,6 +90,35 @@ def select_context(weights, port, context, prompt_tokens, output_tokens):
         return {**report, 'reason': 'model_or_weights_unavailable'}
 
 
+def owner_status(output_tokens):
+    """Owner socket view of the configured profile. No mission input is tokenized or sent."""
+    if type(output_tokens) is not int or not 1 <= output_tokens <= extract.MAX_OUTPUT_TOKENS:
+        raise ValueError(f'Output reserve must be 1..{extract.MAX_OUTPUT_TOKENS} tokens.')
+    result = {'status': 'unavailable', 'reason': None, 'model_id': None, 'profile_sha256': None,
+              'context_tokens': None, 'ready_slots': None, 'reserved_output_tokens': output_tokens, 'max_prompt_tokens': None,
+              'memory': None}
+    weights = Path(os.environ.get('NOGRA_AGENT_GGUF', ''))
+    if not weights.is_absolute():
+        return {**result, 'reason': 'weights_not_configured'}
+    if os.environ.get('NOGRA_AGENT_MODEL', 'nogra-local') != 'nogra-local':
+        return {**result, 'reason': 'model_alias_not_benchmarked'}
+    try:
+        port = int(os.environ.get('NOGRA_AGENT_MODEL_PORT', '8080'))
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        return {**result, 'reason': 'invalid_model_port'}
+    selected = select_context(weights, port, 'auto', 0, output_tokens)
+    if 'memory' in selected:
+        # Keep observed byte values separate from the benchmark's target context and slot count.
+        result['memory'] = {k: v for k, v in selected['memory'].items() if k.endswith('_bytes')}
+    if selected['decision'] != 'selected':
+        return {**result, 'reason': selected['reason']}
+    return {**result, 'status': 'ready', 'model_id': selected['model_id'], 'profile_sha256': selected['profile_sha256'],
+            'context_tokens': selected['selected_context_tokens'], 'ready_slots': selected['memory']['slots'],
+            'max_prompt_tokens': selected['max_prompt_tokens']}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gguf', required=True, type=Path, help='local model file (same absolute path as llama-server -m)')

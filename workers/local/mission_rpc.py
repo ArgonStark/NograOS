@@ -90,6 +90,9 @@ def cli(argv=None):
     suggest.add_argument("filename")
     suggest.add_argument("goal")
     actions.add_parser("recall").add_argument("query")
+    actions.add_parser("memory-search", help="find saved private mission checkpoints").add_argument("query")
+    readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
+    readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
     events = actions.add_parser("timeline", help="read recorded mission transitions")
     events.add_argument("mission_id", type=int)
     events.add_argument("--after", type=int, default=0, help="return events after this sequence number")
@@ -105,6 +108,10 @@ def cli(argv=None):
         if args.action == "run":
             print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
             result = call("resume", mission_id=result["mission_id"])
+    elif args.action == "model-status":
+        result = call("model.status", output_tokens=args.output_tokens)
+    elif args.action == "memory-search":
+        result = call("memory.search", query=args.query)
     elif args.action == "timeline":
         result = call("timeline", mission_id=args.mission_id, after=args.after)
     elif args.action == "recall":
@@ -133,6 +140,8 @@ def cli(argv=None):
     else:
         result = call(args.action, mission_id=args.mission_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.action == "model-status":
+        return int(result["status"] != "ready")
     if args.action == "discover-service":
         return int(result["status"] == "unavailable")
     if args.action == "workspace-test":
