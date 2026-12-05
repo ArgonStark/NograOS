@@ -37,7 +37,7 @@ install -m 644 "$src/workers/local/supervisor.py" "$lib/supervisor.py"
 install -m 644 "$src/workers/local/workspace_info.py" "$lib/workspace_info.py"
 install -m 644 "$src/workers/local/workspace_unittest.py" "$lib/workspace_unittest.py"
 install -m 644 "$src/workers/local/workspace_test_driver.py" "$lib/workspace_test_driver.py"
-for module in workspace_suggest workspace_change context_fit model_context; do
+for module in workspace_fix workspace_suggest workspace_change context_fit model_context; do
     install -m 644 "$src/workers/local/$module.py" "$lib/$module.py"
 done
 install -d "$lib/benchmarks"
