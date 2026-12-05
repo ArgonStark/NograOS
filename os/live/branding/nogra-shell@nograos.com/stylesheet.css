@@ -1,0 +1,51 @@
+/* Keep GNOME's own status and workspace controls. */
+#panel {
+    height: 32px;
+    background-color: rgba(11, 17, 32, 0.97);
+    border-bottom: 1px solid rgba(51, 65, 85, 0.84);
+    font-family: Inter, Sans-Serif;
+    font-size: 11pt;
+    color: #e5e7eb;
+}
+
+#panel .panel-button {
+    color: #e5e7eb;
+    padding: 0 11px;
+}
+
+#panel .panel-button:hover,
+#panel .panel-button:focus {
+    background-color: rgba(59, 130, 246, 0.18);
+    color: #e5e7eb;
+}
+
+#panel .panel-button:active,
+#panel .panel-button:checked {
+    background-color: rgba(99, 102, 241, 0.26);
+}
+
+#panel .system-status-icon {
+    icon-size: 15px;
+}
+
+#panel .clock-display .clock {
+    font-weight: 600;
+}
+
+#dashtodockContainer #dash .dash-background {
+    background-color: rgba(15, 23, 42, 0.93);
+    border: 1px solid rgba(51, 65, 85, 0.90);
+    border-radius: 17px;
+}
+
+#dashtodockContainer #dash .overview-icon {
+    border-radius: 10px;
+}
+
+#dashtodockContainer #dash .app-well-app:hover .overview-icon,
+#dashtodockContainer #dash .app-well-app:focus .overview-icon,
+#dashtodockContainer #dash .show-apps:hover .overview-icon,
+#dashtodockContainer #dash .show-apps:focus .overview-icon {
+    color: #e5e7eb;
+    background-color: rgba(59, 130, 246, 0.21);
+}

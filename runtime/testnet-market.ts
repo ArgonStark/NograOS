@@ -1,9 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { dirname, isAbsolute, resolve } from 'node:path';
-import { isIP } from 'node:net';
+import { resolve } from 'node:path';
+import { createMarketServer, openMarketDatabase } from './market-http.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createTestnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
@@ -13,6 +11,7 @@ import { blockyTestnetOrigin, createBlocky402TestnetFacilitator } from '../packa
 import { fields, readJsonFields, readJsonObject } from '../packages/payments/json-response.ts';
 import type { MirrorNodeReader } from '../packages/payments/mirror.ts';
 import { positiveTinybar } from '../packages/payments/tinybar.ts';
+import { leaderJsonChannel } from './leader-json-channel.ts';
 import { invokedDirectly } from './node-entrypoint.ts';
 
 const network = 'hedera:testnet';
@@ -77,30 +76,8 @@ export function initializeTestnetMarket(db: DatabaseSync) {
       expires_at INTEGER NOT NULL,
       result TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS testnet_leader_outputs (order_id TEXT PRIMARY KEY NOT NULL, input_sha256 TEXT NOT NULL);
   `);
-}
-
-function openTestnetMarket(file: string) {
-  const directory = dirname(file);
-  const owner = process.getuid?.();
-  const dir = lstatSync(directory);
-  if (!isAbsolute(file) || !dir.isDirectory() || owner === undefined || dir.uid !== owner || dir.mode & 0o077) {
-    throw new Error('Use an absolute Testnet database path with an owner-only parent directory.');
-  }
-  const fd = openSync(file, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== owner || stat.mode & 0o077) throw new Error('Expected owner-only SQLite storage.');
-  } finally { closeSync(fd); }
-  const db = new DatabaseSync(file);
-  try {
-    db.exec('PRAGMA busy_timeout=5000');
-    initializeTestnetMarket(db);
-    return db;
-  } catch (error) {
-    db.close();
-    throw error;
-  }
 }
 
 function normalize(document: string) {
@@ -121,6 +98,7 @@ function normalize(document: string) {
 export function testnetMarketHandler(
   db: DatabaseSync, config: Config, facilitator: Facilitator, mirror: MirrorNodeReader,
   clock = () => Math.floor(Date.now() / 1000), execute = normalize,
+  leader?: ReturnType<typeof leaderJsonChannel>,
 ) {
   initializeTestnetMarket(db);
   const resource = '/api/testnet/json';
@@ -136,7 +114,8 @@ export function testnetMarketHandler(
     if (path === resource + '/offer' && request.method === 'GET') {
       return json({ version: 1, service_id: service, network, asset, amount_atomic: price,
         quote_url: config.origin + resource + '/quotes', fee_payer: config.feePayer, recipient: config.recipient,
-        settlement_confirmation: 'testnet-mirror', live_mainnet_purchase: false });
+        settlement_confirmation: 'testnet-mirror', live_mainnet_purchase: false,
+        ...(leader ? {executor: 'enrolled-leader', available: leader.available()} : {}) });
     }
     const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') ?? '')?.[1];
     if (!token) return json({error: 'unauthorized'}, 401);
@@ -163,11 +142,18 @@ export function testnetMarketHandler(
       if (!row) {
         const used = db.prepare('SELECT count(*) AS total FROM testnet_json_orders').get()?.total;
         if (typeof used !== 'number' || used >= maxOrders) return json({error: 'testnet_order_limit'}, 503);
-        const result = execute(document);
+        let result;
+        try {result = leader ? await leader.execute(document) : execute(document);}
+        catch {return json({error: 'executor_unavailable'}, 503);}
         if (!result.valid) return json({error: 'invalid_json_document'}, 422);
-        created = db.prepare(`INSERT OR IGNORE INTO testnet_json_orders
-          SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM testnet_json_orders) < ?`)
-          .run(id, buyer, fingerprint, clock() + quoteSeconds, JSON.stringify(result), maxOrders).changes === 1;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          created = db.prepare(`INSERT OR IGNORE INTO testnet_json_orders
+            SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM testnet_json_orders) < ?`)
+            .run(id, buyer, fingerprint, clock() + quoteSeconds, JSON.stringify(result), maxOrders).changes === 1;
+          if (created && leader) db.prepare('INSERT INTO testnet_leader_outputs VALUES (?,?)').run(id, hash(document));
+          db.exec('COMMIT');
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
         row = lookup(id);
         if (!row) return json({error: 'testnet_order_limit'}, 503);
       }
@@ -206,68 +192,14 @@ export function testnetMarketHandler(
     if (!receipt) return missing();
     if (receipt.status !== 'settled') return json({status: 'pending_reconciliation', order_id: id, network}, 202);
     if (receipt.network !== network || receipt.recipient !== config.recipient || receipt.amount_atomic !== price) return missing();
-    return json({order_id: id, network, result: JSON.parse(row.result), receipt});
+    const provenance = db.prepare('SELECT input_sha256 FROM testnet_leader_outputs WHERE order_id=?').get(id);
+    return json({order_id: id, network, result: JSON.parse(row.result), receipt,
+      ...(provenance ? {execution: {executor: 'enrolled-leader', input_sha256: provenance.input_sha256}} : {})});
   };
 }
 
 export function createTestnetMarketServer(config: Config, handle: ReturnType<typeof testnetMarketHandler>) {
-  let windowMinute = -1;
-  const traffic = new Map<string, number>();
-  function quota(group: string, claimedPeer: string) {
-    const minute = Math.floor(Date.now() / 60000);
-    if (minute !== windowMinute) { windowMinute = minute; traffic.clear(); }
-    const peer = isIP(claimedPeer) ? claimedPeer : 'loopback';
-    const total = traffic.get(group) ?? 0;
-    const key = group + '/' + peer;
-    const count = traffic.get(key) ?? 0;
-    const [globalCap, peerCap] = group === 'quote' ? [12, 3] : group === 'payment' ? [48, 12] : [120, 45];
-    if (total >= globalCap || count >= peerCap) return false;
-    traffic.set(group, total + 1);
-    traffic.set(key, count + 1);
-    return true;
-  }
-  const server = createServer({ maxHeaderSize: 72 * 1024, headersTimeout: 5000,
-    requestTimeout: 10000, connectionsCheckingInterval: 1000 }, async (req, res) => {
-    try {
-      if (Object.values(req.headersDistinct).some(items => items?.length !== 1) ||
-          req.headers.host?.toLowerCase() !== new URL(config.origin).host ||
-          req.headers['transfer-encoding'] || !req.url?.startsWith('/') || req.url.startsWith('//')) {
-        res.writeHead(400, {connection: 'close'}).end();
-        return;
-      }
-      const size = req.headers['content-length'] ?? '0';
-      if (!/^(?:0|[1-9]\d{0,6})$/.test(size) || Number(size) > maxBodyBytes ||
-          (size !== '0' && (req.method !== 'POST' || req.url !== '/api/testnet/json/quotes'))) {
-        res.writeHead(413, {connection: 'close'}).end();
-        return;
-      }
-      const group = req.url === '/api/testnet/json/quotes' ? 'quote' : req.url.endsWith('/payment') ? 'payment' : 'status';
-      if (!quota(group, req.headers['x-nogra-peer']?.toString() ?? '')) {
-        res.writeHead(429, { 'cache-control': 'no-store', 'retry-after': '60', connection: 'close' }).end();
-        return;
-      }
-      const chunks: Buffer[] = [];
-      let seen = 0;
-      for await (const chunk of req) {
-        seen += chunk.length;
-        if (seen > maxBodyBytes) { res.writeHead(413, { connection: 'close' }).end(); return; }
-        chunks.push(chunk);
-      }
-      const response = await handle(new Request(config.origin + req.url, {
-        method: req.method,
-        headers: req.headers as Record<string, string>,
-        body: seen ? new Uint8Array(Buffer.concat(chunks)) : undefined,
-      }));
-      const body = Buffer.from(await response.arrayBuffer());
-      res.writeHead(response.status, { ...Object.fromEntries(response.headers), 'cache-control': 'no-store',
-        'content-length': body.length });
-      res.end(body);
-    } catch { res.writeHead(503, { 'cache-control': 'no-store' }).end(); }
-  });
-  server.maxHeadersCount = 0;
-  server.on('checkContinue', (_req, res) => res.writeHead(417, {connection: 'close'}).end());
-  server.on('checkExpectation', (_req, res) => res.writeHead(417, {connection: 'close'}).end());
-  return server;
+  return createMarketServer(config, handle, '/api/testnet/json/quotes');
 }
 
 if (invokedDirectly(import.meta)) {
@@ -278,9 +210,14 @@ if (invokedDirectly(import.meta)) {
     const resolveKey = createTestnetAccountKeyResolver(fetch);
     await assertTestnetFeePayer(config.feePayer, fetch);
     if (!await resolveKey(config.recipient, network)) throw new Error('Testnet recipient could not be verified.');
-    const db = openTestnetMarket(resolve(file));
+    const db = openMarketDatabase(resolve(file), initializeTestnetMarket);
     const facilitator = createBlocky402TestnetFacilitator(resolveKey, fetch);
-    const server = createTestnetMarketServer(config, testnetMarketHandler(db, config, facilitator, fetch));
+    const executor = process.env.NOGRA_TESTNET_JSON_EXECUTOR ?? 'local';
+    if (!['local', 'leader'].includes(executor)) throw new Error('Invalid Testnet JSON executor.');
+    const leader = executor === 'leader' ? leaderJsonChannel(process.env.NOGRA_TESTNET_WORKER_TOKEN ?? '') : undefined;
+    const channel = leader?.listen();
+    const server = createTestnetMarketServer(config, testnetMarketHandler(db, config, facilitator, fetch, undefined, undefined, leader));
+    server.once('close', () => channel?.close());
     server.once('close', () => db.close());
     server.once('error', () => { db.close(); process.exitCode = 1; });
     server.listen(Number(port), '127.0.0.1');

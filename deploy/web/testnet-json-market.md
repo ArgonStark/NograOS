@@ -38,3 +38,18 @@ For external testing, the HTTPS proxy must preserve the configured host and map 
 6. Read `GET` at the quoted `result_url` with the original bearer. The result remains private until the Testnet Mirror Node confirms a successful native transfer matching the stored transaction, order ID, recipient and amount. `202 pending_reconciliation` means repeat GET later. `200` returns the canonical JSON and Testnet receipt. A different bearer cannot read either.
 
 The [Blocky402 Testnet guide](https://blocky402.com/docs/testnet/) and [API reference](https://blocky402.com/docs/api-reference/) describe the x402 wire format. Testnet ledger entries are rehearsal evidence. Mainnet launch still requires a separately configured Mainnet facilitator, authorized funded accounts, live receipt verification, and buyer consent.
+
+## Serve from an enrolled Leader machine
+
+The default market runs the JSON worker locally. To deliver Leader capacity through the same public Testnet checkout, install the same release on the VPS and Leader. Add `NOGRA_TESTNET_JSON_EXECUTOR=leader` to the VPS market service's private environment. Supply a separate, random 32–128 character URL-safe `NOGRA_TESTNET_WORKER_TOKEN` to the VPS market and the enrolled Leader worker through their existing private enrollment channel. The VPS process adds a private listener on `127.0.0.1:18987`. Its existing public quote, payment and result paths stay intact. The worker channel is never a public proxy route.
+
+On Leader, configure the existing dedicated SSH identity and verified host pin in `~/.config/nogra-testnet/ssh.conf`. Authorize that identity for local forwarding to the single VPS loopback destination `127.0.0.1:18987`. In a mode-0600 `~/.config/nogra-testnet/leader.env`, set the Testnet worker token, `NOGRA_TESTNET_SSH_HOST` (the enrolled SSH host alias), and `NOGRA_TESTNET_RELEASE` (the absolute release directory). Install the supplied user units and start the worker.
+
+```sh
+install -d -m 700 ~/.config/systemd/user
+install -m 644 deploy/leader-testnet/*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now nogra-leader-json-worker.service
+```
+
+The worker checks the Linux-sandboxed executable before it advertises availability. A quote requires a fresh authenticated worker, the SHA-256 of the buyer's input and a completed canonical output. Only that private output is saved with the order. The buyer's result includes `execution.executor = "enrolled-leader"` and the input digest after Testnet Mirror verification. Existing orders keep their saved results. If the machine or tunnel goes offline, new quotes return 503 and existing paid outputs remain recoverable.

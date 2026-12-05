@@ -105,6 +105,38 @@ The `compute` section is for the private owner view. Match entries to the privat
 
 The digest check recomputes compact, sorted-key, UTF-8 JSON from `native.proof`. It checks consistency of the saved archive, which carries the source declared by its operator. Direct KVM verification still belongs to the physical rehearsal. A matching archived proof grants no capacity or purchase authority, and its CPU-metered price remains an estimate. Exit 1 from the combined report signals rejected Compute evidence or an existing service error. The other service entries remain available.
 
+## Private two-device buyer/seller path
+
+The seller exposes the same lease and native runner through one restricted SSH forced command under a regular seller account with KVM permission. Keep the dedicated journal and its directory private to that account, separate from the local QA journal. The private config carries `version: 1`, `scope: "staging_fixture"`, absolute paths for `database`, `observation`, `owner_policy` and `probe_dir`, the reviewed executable's `binary_sha256` and the `buyers` allowlist. Calibrate the observation and pin the probe as above. Refresh the observation when its offer expires. The installation provides both CLI commands. It leaves SSH and account setup to the operator.
+
+```text
+# seller ~/.ssh/authorized_keys (one line per buyer key)
+restrict,command="/usr/local/bin/nogra-compute-seller --buyer buyer-a /home/seller/compute/seller.json" ssh-ed25519 AAAA... buyer-a
+```
+
+Assign each key its own buyer identity. Keep the buyer key specific to this SSH path. Any command supplied by the buyer is refused with `exec_channel_refused`. The client sends a bounded request on stdin and disables agent use, forwarding and TTY. Pin the seller host key in a dedicated known_hosts file and verify the KVM binary checksum with the seller operator through a separate trusted channel.
+
+```sh
+compute() {
+    nogra-compute --host seller@seller.lan --identity "$HOME/.ssh/nogra_compute" \
+      --known-hosts "$HOME/.config/nograos/seller_known_hosts" --buyer-id buyer-a "$@"
+}
+umask 077
+compute offer > offer.json
+compute order --offer-file offer.json --order-id order-1 --seed 17 --max-cost-tinybar 1000 \
+  --binary-sha256 "$binary_pin"
+compute result --offer-file offer.json --order-id order-1 --seed 17 --max-cost-tinybar 1000 \
+  --binary-sha256 "$binary_pin"
+```
+
+For a source checkout, use `python3 -B runtime/compute_market_buyer.py` and `python3 -B runtime/compute_market_seller.py` with the same arguments. For a test with seed 17 use a fresh eligible offer and retain its original file. Repeat `order` with the same arguments after a lost response. Use `result` to poll without starting a run.
+
+A lease ID is derived from the authenticated buyer and order ID. Other buyer keys cannot look up that lease. The buyer verifies the requested seed, offer, execution limits, binary checksum, proof digest, timings and cost estimates from the saved offer and approved order. An exact retry returns the saved result even after the seller refreshes its observation. A changed order returns `lease_conflict`. An expired offer cannot start a new lease. The SSH session authenticates the parties. The binding digest verifies the envelope's integrity. This fixed Compute path records an estimate and leaves `realized_cost_tinybar` at null.
+
+```sh
+PYTHONPATH=runtime python3 -B -m unittest test_compute_market -v
+```
+
 ## Gate a future isolated CPU/RAM offer
 
 Keep the fixed `compute.sum32.v1` result in private QA until the owner reviews a separate rental profile. Pin vCPU count, RAM, CPU-time and wall-clock ceilings and enforce those limits on the host. Prove hard termination, VM and storage cleanup on completion, timeout, cancellation and restart. Keep guest networking and devices off unless explicitly reviewed for a new profile. Validate provider permission to rent the resource and operate the isolated worker, apply least privilege to the hypervisor identity and check tenant isolation. Prove that a replay cannot run again or bill twice. Settle or recognize realized cost only through a separately approved payment and receipt flow. This archive does not open a public service or broaden the fixed workload.

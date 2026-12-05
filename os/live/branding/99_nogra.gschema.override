@@ -1,3 +1,5 @@
+# Vendor defaults only: users' dconf choices always take precedence.
+# Nothing here is locked and nothing is re-applied at login.
 [org.gnome.desktop.background]
 picture-uri='file:///usr/share/backgrounds/nogra/nogra-light.svg'
 picture-uri-dark='file:///usr/share/backgrounds/nogra/nogra-orbit.jpg'
@@ -5,10 +7,11 @@ picture-options='zoom'
 
 [org.gnome.desktop.interface]
 color-scheme='prefer-dark'
+font-name='Inter 11'
 
 [org.gnome.shell]
-enabled-extensions=['dash-to-dock@micxgx.gmail.com']
-favorite-apps=['nogra-first-boot.desktop', 'nogra-mission-view.desktop', 'nogra-agent-terminal.desktop', 'nogra-market.desktop', 'org.gnome.Nautilus.desktop', 'firefox-esr.desktop']
+enabled-extensions=['dash-to-dock@micxgx.gmail.com', 'nogra-shell@nograos.com']
+favorite-apps=['nogra-mission-view.desktop', 'org.gnome.Nautilus.desktop', 'nogra-agent-terminal.desktop', 'firefox-esr.desktop']
 
 [org.gnome.shell.extensions.dash-to-dock]
 dock-position='LEFT'
@@ -17,3 +20,10 @@ extend-height=false
 dash-max-icon-size=40
 show-mounts=false
 show-trash=false
+show-apps-at-top=false
+running-indicator-style='DOTS'
+transparency-mode='FIXED'
+background-opacity=0.85
+custom-background-color=true
+background-color='#0f172a'
+apply-custom-theme=false

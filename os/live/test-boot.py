@@ -64,6 +64,8 @@ def main():
     parser.add_argument("--uefi", nargs=2, type=Path, metavar=("CODE", "VARS"),
                         help="OVMF code image and matching blank variable store")
     parser.add_argument("--launch", action="store_true", help="open Mission Control from the GNOME session")
+    parser.add_argument("--wait-for-menu-default", action="store_true",
+                        help="leave the boot menu untouched to test its automatic default")
     args = parser.parse_args()
     iso = args.iso.resolve(strict=True)
     out = args.output.resolve()
@@ -95,11 +97,11 @@ def main():
                 console = serial.read_bytes() if serial.exists() else b""
                 if all(marker in console for marker in markers):
                     break
-                # Both boot menus wait for Enter. OVMF logs its handoff to the
+                # Older images wait for Enter. OVMF logs its handoff to the
                 # bootloader; the BIOS stays silent until Linux starts.
                 in_menu = (b"BdsDxe: starting" in console and b"Linux version " not in console
                            if args.uefi else not console)
-                if in_menu and qmp.exists() and time.monotonic() >= next_menu_key:
+                if not args.wait_for_menu_default and in_menu and qmp.exists() and time.monotonic() >= next_menu_key:
                     qmp_command(qmp, {"execute": "send-key", "arguments": {
                         "keys": [{"type": "qcode", "data": "ret"}]}})
                     next_menu_key = time.monotonic() + 8
@@ -110,7 +112,8 @@ def main():
             qmp_command(qmp, {"execute": "screendump", "arguments": {"filename": str(out / "display.ppm")}})
             if args.launch:
                 open_mission_control(qmp, serial, out)
-            print(f"Guest ran the sample order and served its snapshot. Inspect {serial} and {out / 'display.ppm'}.")
+            boot = "The menu booted without an injected key. " if args.wait_for_menu_default else ""
+            print(f"{boot}Guest ran the sample order and served its snapshot. Inspect {serial} and {out / 'display.ppm'}.")
         finally:
             vm.terminate()
             try:

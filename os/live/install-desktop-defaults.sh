@@ -14,9 +14,14 @@ icons=$share/icons/hicolor/scalable/apps
 wallpapers=$share/gnome-background-properties
 schemas=$share/glib-2.0/schemas
 hooks=$config/hooks/normal
-install -d "$backgrounds" "$icons" "$wallpapers" "$schemas" "$hooks"
+shell_extension=nogra-shell@nograos.com
+shell_dir=$share/gnome-shell/extensions/$shell_extension
+install -d "$backgrounds" "$icons" "$wallpapers" "$schemas" "$hooks" "$shell_dir"
 install -m 644 "$assets/nogra-light.svg" "$assets/nogra-dark.svg" "$assets/nogra-orbit.jpg" "$backgrounds/"
 install -m 644 "$assets/nogra-os.svg" "$icons/"
 install -m 644 "$assets/nogra-wallpapers.xml" "$wallpapers/"
 install -m 644 "$assets/99_nogra.gschema.override" "$schemas/"
 install -m 755 "$assets/0950-nogra-desktop-defaults.hook.chroot" "$hooks/"
+
+install -m 644 "$assets/$shell_extension/metadata.json" "$assets/$shell_extension/extension.js" \
+    "$assets/$shell_extension/stylesheet.css" "$shell_dir/"

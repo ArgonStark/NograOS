@@ -1,0 +1,7 @@
+{
+  "uuid": "nogra-shell@nograos.com",
+  "name": "NograOS Desktop",
+  "description": "NograOS layout styling for the GNOME panel and left dock.",
+  "shell-version": ["48"],
+  "version": 1
+}

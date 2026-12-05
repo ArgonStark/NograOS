@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from threading import Thread
 
+from external_collaboration_view import collaborator_window
 from mission_view_client import OwnerInformation, SupervisorUnavailable, memory_query
 from model_context import MEASURED_CONTEXTS
 from native_style import style_window, styled
@@ -61,8 +62,8 @@ def model_memory_window(parent, Gtk, GLib):
     profiles = Gtk.ComboBoxText()
     profiles.append("configured", "Owner setting")
     profiles.append("auto", "Auto")
-    for window in MEASURED_CONTEXTS:
-        profiles.append(str(window), f"{window:,} tokens")
+    for context_tokens in MEASURED_CONTEXTS:
+        profiles.append(str(context_tokens), f"{context_tokens:,} tokens")
     profiles.set_active_id("configured")
     profiles.get_accessible().set_name("Model context")
     settings.pack_start(profiles, False, False, 0)
@@ -75,6 +76,9 @@ def model_memory_window(parent, Gtk, GLib):
     check = Gtk.Button.new_with_label("Check model")
     check.set_halign(Gtk.Align.START)
     model_card.pack_start(check, False, False, 0)
+    collaborators = Gtk.Button(label="External collaborators")
+    collaborators.set_halign(Gtk.Align.START)
+    model_card.pack_start(collaborators, False, False, 0)
     model = styled(Gtk.Label(label="Check local model readiness.", xalign=0, wrap=True, selectable=True), "nogra-muted")
     model.get_accessible().set_name("Local model readiness")
     model_card.pack_start(model, False, False, 0)
@@ -138,6 +142,7 @@ def model_memory_window(parent, Gtk, GLib):
              "Searching saved missions…", "Memory search unavailable. Check the owner supervisor and try again.")
 
     window.connect("destroy", close)
+    collaborators.connect("clicked", lambda _button: collaborator_window(window, Gtk, GLib).show_all())
     check.connect("clicked", check_model)
     search.connect("clicked", find)
     query.connect("activate", find)

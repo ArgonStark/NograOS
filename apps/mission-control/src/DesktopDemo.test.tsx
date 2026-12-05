@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import DesktopDemo from "./DesktopDemo";
+import { BrowserDesktopDemo as DesktopDemo } from "./DesktopDemo";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
 import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 
@@ -64,7 +64,7 @@ describe("browser desktop", () => {
     expect(screen.getByText(/No device access or payments/)).toBeVisible();
     expect(screen.getByRole("link", { name: "Exit demo" })).toHaveAttribute("href", "./");
     expect(screen.getByRole("link", { name: "Open Mission Control" })).toHaveAttribute("href", "?view=mission");
-    expect(screen.getByRole("link", { name: "Run Disk + Note on GNOME" })).toHaveAttribute("href", "./#first-mission");
+    expect(screen.queryByRole("link", { name: /Disk/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open Wallet" }));
     expect(screen.getByText(/No account is connected/)).toBeVisible();
     expect(screen.getByRole("link", { name: "Open read-only wallet" })).toHaveAttribute("href", "?view=wallet");
@@ -141,13 +141,11 @@ describe("browser desktop", () => {
     expect(screen.getByRole("region", { name: "Agent Terminal window" })).toHaveFocus();
   });
 
-  it("shows recorded native evidence separately from the browser sample", () => {
+  it("keeps offline disk evidence out of the published walkthrough", () => {
     render(<DesktopDemo />);
     fireEvent.click(screen.getByRole("button", { name: "Open Agent Graph" }));
-    const recorded = within(screen.getByRole("region", { name: "Recorded native run" }));
-    expect(recorded.getByText(/Physical Debian 13 GNOME session/)).toBeVisible();
-    expect(recorded.getByText(/Inspect mission #5 and code repair #8/)).toBeVisible();
-    expect(recorded.getByRole("link", { name: "Try a live inference quote" })).toHaveAttribute("href", "?view=inference");
+    expect(screen.queryByRole("region", { name: "Recorded native run" })).toBeNull();
+    expect(screen.queryByText(/Physical Debian 13 GNOME session/)).toBeNull();
     expect(screen.getByText(/Sample mission · fixture data/)).toBeVisible();
   });
 
