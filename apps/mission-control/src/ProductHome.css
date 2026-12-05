@@ -37,6 +37,7 @@
 .os-site .os-launch:hover { background: #1d368b; }
 .os-site .os-secondary { padding-block: 10px; color: var(--site-link); font-weight: 650; }
 .os-secondary:hover { text-decoration: underline; text-underline-offset: .25em; }
+.os-demo-note { margin-top: 12px; color: var(--site-muted); max-width: 46ch; font-size: 14px; }
 .os-desktop-shot { margin: 0; min-width: 0; }
 .os-desktop-shot a { display: block; padding: 6px; border: 1px solid #394765; background: #151b35; border-radius: 15px; box-shadow: 0 22px 57px #253c6533; }
 .os-desktop-shot img, .os-build img { display: block; width: 100%; height: auto; border-radius: 9px; }

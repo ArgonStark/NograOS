@@ -43,17 +43,18 @@ export default function ProductHome({ download = publishedIso }: { download?: Pa
               <a className="os-launch" href="?view=desktop">Launch desktop demo <span aria-hidden="true">↗</span></a>
               <a className="os-secondary" href="#download">Check download status</a>
             </div>
+            <p className="os-demo-note">Browser simulation with a sample mission. Device access and payments are disabled.</p>
           </div>
           <figure className="os-desktop-shot">
             <a href="?view=desktop" aria-label="Open the interactive desktop preview"><img src={desktopPreview} alt="The NograOS browser desktop with Agent Terminal open" width="1280" height="800" /></a>
-            <figcaption><span className="os-indicator" aria-hidden="true" /> Browser simulation · Sample mission</figcaption>
+            <figcaption><span className="os-indicator" aria-hidden="true" /> Sample mission in the browser desktop</figcaption>
           </figure>
         </section>
         <section id="system" className="os-system os-site-width" aria-labelledby="system-heading">
           <div className="os-section-intro"><h2 id="system-heading">Inside NograOS</h2><p>Follow a mission from its first quote to its result.</p></div>
           <div className="os-capabilities">
             <article><h3>Mission Control</h3><p>Inspect a sample order, its spending limit and the Guard decision before execution.</p><a href="?view=mission">Inspect a mission <span aria-hidden="true">→</span></a></article>
-            <article><h3>Service market</h3><p>Explore public contracts and samples, or learn how to request a document extraction quote. Purchases are disabled.</p><a href="?view=market">Browse services and quote guide <span aria-hidden="true">→</span></a></article>
+            <article><h3>Service market</h3><p>Browse public contracts and learn how to request a document extraction quote in tinybar on Hedera Mainnet. Purchases are disabled.</p><a href="?view=market">Browse services and quote guide <span aria-hidden="true">→</span></a></article>
             <article><h3>Agent identity</h3><p>Look up the agent’s Ethereum name and inspect its public records.</p><a href="?view=identity">View identity <span aria-hidden="true">→</span></a></article>
           </div>
         </section>

@@ -20,7 +20,7 @@ it("opens the product site with separate links to the desktop, mission viewer an
   render(<MissionControlRouter />);
   expect(await screen.findByRole("heading", { name: "An operating system for agents." })).toBeVisible();
   expect(screen.getByRole("link", { name: /Launch desktop demo/ })).toHaveAttribute("href", "?view=desktop");
-  expect(screen.getByText("Browser simulation · Sample mission")).toBeVisible();
+  expect(screen.getByText(/Browser simulation with a sample mission/)).toBeVisible();
   expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", "#download");
   expect(screen.getByRole("link", { name: /Browse services and quote guide/ })).toHaveAttribute("href", "?view=market");
   expect(screen.getByRole("link", { name: /Inspect a mission/ })).toHaveAttribute("href", "?view=mission");
@@ -29,6 +29,7 @@ it("opens the product site with separate links to the desktop, mission viewer an
   expect(screen.getByText("Public ISO download pending verification")).toBeVisible();
   expect(screen.queryByRole("link", { name: /Download ISO/ })).toBeNull();
   expect(screen.getByText(/Purchases are disabled/)).toBeVisible();
+  expect(screen.getByText(/tinybar on Hedera Mainnet/)).toBeVisible();
 });
 
 it("offers the checked ISO and checksum independently of the boot screenshot", async () => {

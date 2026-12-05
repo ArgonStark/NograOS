@@ -61,12 +61,16 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   expect(inference.queryByRole("region", { name: "Pricing quote" })).toBeNull();
   expect(inference.getByText(/invoke text-inference < contracts/)).toBeVisible();
   const publicQuote = within(evidence.getByRole("region", { name: "Public price quote" }));
+  expect(publicQuote.getByText(/tinybar on Hedera Mainnet/)).toBeVisible();
+  expect(publicQuote.getByText(/Quoting requires no wallet/)).toBeVisible();
+  expect(publicQuote.getByText(/Purchases, payment signatures and public execution are disabled/)).toBeVisible();
   fireEvent.click(publicQuote.getByText("How to request a quote"));
   expect(publicQuote.getByText("POST https://nograos.com/api/quotes")).toBeVisible();
-  expect(publicQuote.getByText(/only while worker capacity is offered/)).toBeVisible();
+  expect(publicQuote.getByText(/requires an offered worker slot/)).toBeVisible();
+  expect(publicQuote.getByText(/A 409 means capacity or a current sizing report is unavailable/)).toBeVisible();
   expect(publicQuote.getByText(/Keep the secret for this order/)).toBeVisible();
   expect(publicQuote.getByRole("link", { name: "Quote contract and curl example" }))
-    .toHaveAttribute("href", "/contracts/order-v1.md#public-price-quote");
+    .toHaveAttribute("href", "/contracts/order-v1.md");
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(evidence.getByText("loopback llama.cpp model")).toBeVisible();
   expect(csv.getByText("Python 3.9+")).toBeVisible();
