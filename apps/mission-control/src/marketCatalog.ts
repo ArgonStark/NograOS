@@ -1,4 +1,4 @@
-import pilotPolicy from "../../../contracts/text-inference-pilot.json";
+import pilotPolicy from "../../../contracts/text-inference-pilot.json" with { type: "json" };
 
 export const CATALOG = "/contracts/services.json";
 

@@ -27,7 +27,7 @@ systemctl --user daemon-reload
 systemctl --user start nogra-inference-sampler.service
 ```
 
-Stage the lane-aware gateway from the same revision. Preserve its buyer ledger and original primary intake and checkout settings. Use `NOGRA_BUYER_INFERENCE_INTAKE_PORT=18877` and `NOGRA_BUYER_INFERENCE_INTAKE_TOKEN` with the dedicated intake secret. Set `NOGRA_BUYER_INFERENCE_AVAILABILITY=1` to expose the sanitized observation after staging passes. Keep checkout at `challenge` in staging. Production rollout requires separate owner approval. Do not copy the disposable probe's fixture bindings to production.
+Stage the lane-aware gateway from the same revision. Preserve its buyer ledger and original primary intake and checkout settings. Use `NOGRA_BUYER_INFERENCE_INTAKE_PORT=18877` and `NOGRA_BUYER_INFERENCE_INTAKE_TOKEN` with the dedicated intake secret. Set `NOGRA_BUYER_INFERENCE_AVAILABILITY=1` to expose the sanitized observation after staging passes. Keep checkout at `challenge` in staging. Keep the disposable probe's fixture bindings in the test environment.
 
 ## Rehearse on loopback and cut over
 
@@ -47,7 +47,7 @@ node deploy/web/render-service-catalog.mjs --dedicated-inference-pilot > "$catal
 PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/rehearse-inference-catalog.py --dedicated-inference-pilot
 ```
 
-Install the exact rendered bytes on the staged web and A2A releases after the gateway checks pass. The renderer and Rust intake read the same [quote policy](../../../contracts/text-inference-pilot.json). The dedicated profile advertises 128 UTF-8 prompt bytes, 1–32 requested output tokens, 60–120 seconds for the delivery window and a fixed 15,000 tinybar estimate. Keep public purchase and public invocation false. Use the existing buyer route and log filter, keeping the inference listener and worker channel private. Submit production activation after the owner reviews these stage records.
+Install the exact rendered bytes on the staged web and A2A releases after the gateway checks pass. The renderer and Rust intake read the same [quote policy](../../../contracts/text-inference-pilot.json). The dedicated profile advertises 128 UTF-8 prompt bytes, 1–32 requested output tokens, 60–120 seconds for the delivery window and a fixed 15,000 tinybar estimate. Keep public purchase and public invocation false. Use the existing buyer route and log filter, keeping the inference listener and worker channel private. Promote the quote-only release after the staged checks pass.
 
 ## Back out while keeping reader access
 
