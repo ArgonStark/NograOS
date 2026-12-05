@@ -163,15 +163,17 @@ def resume_async(mission):
                 worker.terminate()
 
 
-def readiness(**overrides):
+def expect_readiness(expected, **overrides):
     command = subprocess.run([sys.executable, "-B", str(LIB / "first_boot.py"), "--check"],
                              env={**os.environ, **overrides}, capture_output=True, text=True, timeout=16)
     assert command.stdout, command.stderr
-    return {name: item["ready"] for name, item in json.loads(command.stdout).items()}
+    report = json.loads(command.stdout)
+    assert {name: item["ready"] for name, item in report.items()} == expected, report
 
 
 def systems(*args):
-    subprocess.run(["systemctl", "--user", *args], check=True, timeout=30)
+    environ = {key: value for key, value in os.environ.items() if key != "DBUS_SESSION_BUS_ADDRESS"}
+    subprocess.run(["systemctl", "--user", *args], env=environ, check=True, timeout=30)
 
 
 def run():
@@ -196,13 +198,15 @@ def run():
         socket_path = Path(os.environ["XDG_RUNTIME_DIR"]) / "nogra-supervisor.sock"
         assert stat.S_IMODE(socket_path.stat().st_mode) == 0o600
         try:
-            assert readiness() == {"supervisor": True, "model": True}
-            assert readiness(NOGRA_AGENT_MODEL="missing-alias") == {"supervisor": True, "model": False}
+            assert any(tool["id"] == "disk" for tool in shell("tools"))
+            expect_readiness({"supervisor": True, "model": True})
+            expect_readiness({"supervisor": True, "model": False}, NOGRA_AGENT_MODEL="missing-alias")
             missing = work / "no-socket"
             missing.mkdir(mode=0o700)
-            assert readiness(XDG_RUNTIME_DIR=str(missing)) == {"supervisor": False, "model": True}
-            with subprocess.Popen(["gio", "launch", "/usr/share/applications/nogra-first-boot.desktop"]) as launcher:
-                assert launcher.wait(timeout=12) == 0
+            expect_readiness({"supervisor": False, "model": True}, XDG_RUNTIME_DIR=str(missing))
+            launcher = "from gi.repository import Gio; " \
+                       "app = Gio.DesktopAppInfo.new('nogra-first-boot.desktop'); assert app and app.launch([], None)"
+            subprocess.run([sys.executable, "-B", "-c", launcher], check=True, timeout=12)
             for _ in range(40):
                 window = subprocess.run(["xdotool", "search", "--name", "^NograOS Start$"], capture_output=True)
                 if window.returncode == 0:

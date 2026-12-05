@@ -75,7 +75,7 @@ The graph lists the stored child IDs, roles, allowed tools and states. Select a 
 
 For a staging check, build `apps/mission-control/dist` and run `sh os/live/install-mission-control.sh "$PWD" "$STAGING_ROOT" "$PWD/apps/mission-control/dist"` from the repository root. Start the staged launchers from a Debian GNOME session with the existing `nogra-supervisor.socket` user unit and the model configured in the same user environment. The desktop programs are installed under `/usr/local`. The web dist stages public assets separately.
 
-After installing the staged files, run the private integration check as a disposable Debian QA user with a user systemd instance, GTK3, `gio`, `xvfb-run`, `xauth` and `xdotool` available.
+After installing the staged files, run the private integration check as a disposable Debian QA user with a user systemd instance, GTK3, `xvfb-run`, `xauth` and `xdotool` available.
 
 ```sh
 NOGRA_DISPOSABLE_DEBIAN_QA=1 xvfb-run -a python3 -B os/live/test-native-missions.py
