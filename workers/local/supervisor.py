@@ -10,6 +10,8 @@ import time
 
 import agent_terminal as terminal
 import hol_search
+import mission_memory
+import model_context
 import workspace_change
 import workspace_suggest
 import workspace_unittest
@@ -389,7 +391,7 @@ def dispatch(request):
     method = request.get("method")
     fields = {"create": {"goal","document","lifetime","allow_tools"}, "list": set(), "recall":{"query"},
               "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
-              "tools.list": set()}
+              "tools.list": set(), "model.status": {"output_tokens"}, "memory.search": {"query"}}
     if not isinstance(method, str):
         raise ValueError("Unknown method or argument.")
     if method in TOOLS:
@@ -397,6 +399,10 @@ def dispatch(request):
         check_fields(entry, {k: v for k, v in request.items() if k not in {"version", "method", "tool_version"}})
     elif method not in fields or set(request) - fields[method] - {"method", "version"}:
         raise ValueError("Unknown method or argument.")
+    if method == "model.status":
+        return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS))
+    if method == "memory.search":
+        return mission_memory.search(bounded_text(request.get("query"), 512).strip())
     if method == "timeline":
         return timeline(request.get("mission_id"), request.get("after", 0))
     if method == "tools.list":
