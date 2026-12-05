@@ -144,8 +144,11 @@ def gtk_probe(mission_id, capture_scene=None):
                 if time.monotonic() < timeout:
                     return True
                 raise AssertionError(f"Expected mission {mission_id} in state {label}, got {window.get_title() if window else None}")
+            chrome = window.get_titlebar()
+            assert isinstance(chrome, Gtk.HeaderBar)
+            assert chrome.get_title() == window.get_title()
             widgets = {widget.get_accessible().get_name(): widget for widget in descendants(window)
-                       if isinstance(widget, (Gtk.TreeView, Gtk.TextView))}
+                       if isinstance(widget, (Gtk.Button, Gtk.TreeView, Gtk.TextView))}
             timeline = buffer_text(widgets["Recorded mission timeline"])
             if timeline != expected_timeline and time.monotonic() < timeout:
                 return True
@@ -170,6 +173,9 @@ def gtk_probe(mission_id, capture_scene=None):
                 children.append(values)
                 row = model.iter_next(row)
             assert row is None
+            for agent in expected["agents"][:3]:
+                widgets[f"Inspect agent {agent['role']}"].clicked()
+                assert buffer_text(widgets["Selected child result"]) == mission_view.result_text(agent)
             outcome.update(id=mission_id, state=expected["status"], children=children,
                            events=[event["type"] for event in page["events"]])
         except Exception as exc:

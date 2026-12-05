@@ -105,9 +105,9 @@ def main(argv=None):
         window = Gtk.ApplicationWindow(application=application, title="NograOS Mission Control")
         window.set_default_size(1100, 720)
         window.set_size_request(760, 500)
-        style_window(window, Gtk)
+        style_window(window, Gtk, subtitle="Private supervisor")
         split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        split.set_position(246)
+        split.set_position(224)
         window.add(split)
         sidebar = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-sidebar")
         split.pack1(sidebar, resize=False, shrink=False)
@@ -168,7 +168,6 @@ def main(argv=None):
         layout.pack_start(header, False, False, 0)
         title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         title.pack_start(styled(label("Mission Control"), "nogra-heading"), False, False, 0)
-        title.pack_start(styled(label("Private supervisor"), "nogra-muted"), False, False, 0)
         header.pack_start(title, True, True, 0)
         owner_window = None
 
@@ -209,24 +208,35 @@ def main(argv=None):
         overview = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-status-card")
         detail.pack_start(overview, False, False, 0)
         mission_heading = Gtk.Box(spacing=5)
-        overview.pack_start(mission_heading, False, False, 0)
+        header_row = Gtk.Box(spacing=13)
+        overview.pack_start(header_row, False, False, 0)
+        marker = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "nogra-mission-marker")
+        marker.set_valign(Gtk.Align.CENTER)
+        marker.set_size_request(58, 58)
+        mission_icon = Gtk.Image.new_from_icon_name("view-grid-symbolic", Gtk.IconSize.DND)
+        marker.set_center_widget(mission_icon)
+        header_row.pack_start(marker, False, False, 0)
+        overview_title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        overview_title.set_valign(Gtk.Align.CENTER)
+        header_row.pack_start(overview_title, True, True, 0)
+        overview_title.pack_start(mission_heading, False, False, 0)
         mission_ref = styled(label(), "nogra-muted")
         mission_heading.pack_start(mission_ref, True, True, 0)
         mission_status = styled(label(), "nogra-status")
         mission_status.set_no_show_all(True)
         mission_heading.pack_end(mission_status, False, False, 0)
         goal = styled(label(wrap=True, selectable=True), "nogra-goal")
-        overview.pack_start(goal, False, False, 0)
+        overview_title.pack_start(goal, False, False, 0)
         scope = styled(label(wrap=True, selectable=True), "nogra-muted")
-        overview.pack_start(scope, False, False, 0)
+        overview_title.pack_start(scope, False, False, 0)
 
         facts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
-                            row_spacing=8, min_children_per_line=1, max_children_per_line=3)
+                            row_spacing=8, min_children_per_line=2, max_children_per_line=4)
         overview.pack_start(facts, False, False, 0)
 
         def fact(title):
             column = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "nogra-fact")
-            column.set_size_request(170, -1)
+            column.set_size_request(106, -1)
             facts.add(column)
             column.get_parent().set_can_focus(False)
             column.pack_start(caption(Gtk, title), False, False, 0)
@@ -234,6 +244,7 @@ def main(argv=None):
             column.pack_start(value, False, False, 0)
             return value
 
+        participants = fact("Agents")
         capabilities = fact("Granted tools")
         privacy = fact("External data")
         spending = fact("Spent / budget")
@@ -250,6 +261,11 @@ def main(argv=None):
         detail.pack_start(tabs, True, True, 0)
         graph_page = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8), "nogra-tab-content")
         tabs.append_page(graph_page, label("Agent graph"))
+        flow_panel = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "nogra-flow")
+        flow = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        flow.get_accessible().set_name("Mission flow")
+        flow_panel.pack_start(flow, False, False, 0)
+        graph_page.pack_start(flow_panel, False, False, 0)
         graphs = Gtk.TreeStore(str, str, str, str)
         graph = Gtk.TreeView(model=graphs, enable_search=False)
         graph.get_accessible().set_name("Agent graph")
@@ -322,11 +338,13 @@ def main(argv=None):
         def clear_detail(message):
             agents.clear()
             graphs.clear()
+            for node in flow.get_children():
+                flow.remove(node)
             mission_ref.set_text("")
             mission_status.hide()
             goal.set_text(message)
             scope.set_text("")
-            for value in (capabilities, privacy, spending):
+            for value in (participants, capabilities, privacy, spending):
                 value.set_text("—")
             show_notice(graph_note, "")
             result.get_buffer().set_text("")
@@ -347,17 +365,21 @@ def main(argv=None):
             allowed = ", ".join(mission["capabilities"]) or "None"
             external_data = "Allowed" if mission["external_data_allowed"] else "Disabled"
             scope.set_text(f"Created {utc(mission['created_at'])} · Deadline {utc(mission['deadline'])}")
+            participants.set_text(str(len(mission["agents"])))
             capabilities.set_text(allowed)
             privacy.set_text(external_data)
             spending.set_text(f"{mission['spent_tinybar']} / {mission['external_budget_tinybar']} tinybar")
             parent = graphs.append(None, (str(mission["mission_id"]), "Supervisor", allowed, state))
             selected = None
+            branches = []
             for child in mission["agents"]:
                 agents[child["id"]] = child
                 row = graphs.append(parent, (child["id"], child["role"], ", ".join(child["capabilities"]), child["status"]))
+                branches.append((child, row))
                 if child["id"] == previous_child or selected is None:
                     selected = row
             graph.expand_all()
+            draw_flow(state, branches)
             if selected is not None:
                 graph.get_selection().select_iter(selected)
             show_notice(graph_note, note)
@@ -365,6 +387,48 @@ def main(argv=None):
             if row is not None and model[row][0] == str(current_id):
                 model.set_value(row, 2, state)
             update_actions()
+
+        def draw_flow(state, branches):
+            def node(title, subtitle):
+                card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3), "nogra-flow-node")
+                card.set_valign(Gtk.Align.CENTER)
+                card.pack_start(styled(label(title), "nogra-section-title"), False, False, 0)
+                card.pack_start(styled(label(subtitle, wrap=True), "nogra-muted"), False, False, 0)
+                return card
+
+            def edge():
+                arrow = styled(label("→"), "nogra-flow-edge")
+                arrow.set_valign(Gtk.Align.CENTER)
+                return arrow
+
+            flow.pack_start(node("Goal", "Supervisor"), False, False, 0)
+            flow.pack_start(edge(), False, False, 0)
+            roles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            roles.set_size_request(198, -1)
+            flow.pack_start(roles, True, True, 0)
+            if not branches:
+                roles.pack_start(node("Agents", "None assigned"), False, False, 0)
+            for child, row in branches[:3]:
+                button = styled(Gtk.Button(), "nogra-flow-agent")
+                role = label(child["role"])
+                role.set_ellipsize(Pango.EllipsizeMode.END)
+                body = Gtk.Box(spacing=7)
+                body.pack_start(role, True, True, 0)
+                badge = styled(label(), "nogra-status")
+                child_state = child["status"]
+                tone = {"completed": "positive", "running": "activity", "failed": "warning"}
+                status(badge, child_state.capitalize(), tone.get(child_state, "neutral"))
+                body.pack_end(badge, False, False, 0)
+                button.add(body)
+                button.get_accessible().set_name(f"Inspect agent {child['role']}")
+                button.connect("clicked", lambda _button, selected=row: graph.get_selection().select_iter(selected))
+                roles.pack_start(button, False, False, 0)
+            if len(branches) > 3:
+                remaining = len(branches) - 3
+                roles.pack_start(styled(label(f"+{remaining} in agent list"), "nogra-muted"), False, False, 0)
+            flow.pack_end(node("Result", state), False, False, 0)
+            flow.pack_end(edge(), False, False, 0)
+            flow.show_all()
 
         def selected_child(selection):
             model, row = selection.get_selected()

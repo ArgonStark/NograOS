@@ -245,3 +245,127 @@
   border: 0;
   box-shadow: none;
 }
+
+/* Native window chrome: dark navy title bar for NograOS windows. */
+.nogra-native headerbar,
+.nogra-native .titlebar {
+  color: @nogra_text;
+  background-color: @nogra_sidebar;
+  background-image: none;
+  border-bottom: 1px solid @nogra_border;
+  box-shadow: none;
+  min-height: 38px;
+  padding: 0 8px;
+}
+
+.nogra-native headerbar:backdrop,
+.nogra-native .titlebar:backdrop {
+  background-color: #0d1424;
+  color: @nogra_muted;
+}
+
+.nogra-native headerbar .title {
+  color: @nogra_text;
+  font-weight: 700;
+  font-size: 11pt;
+}
+
+.nogra-native headerbar .subtitle {
+  color: @nogra_muted;
+  font-size: 9pt;
+}
+
+.nogra-native headerbar button.titlebutton {
+  background-color: transparent;
+  border-color: transparent;
+  padding: 3px;
+  min-height: 20px;
+  min-width: 20px;
+}
+
+.nogra-native headerbar button.titlebutton:hover {
+  background-color: #1f314b;
+}
+
+/* Compact, permanent sidebar spacing. */
+.nogra-native .nogra-sidebar button.nogra-nav {
+  min-height: 28px;
+  border-radius: 8px;
+}
+
+.nogra-native .nogra-sidebar treeview.view {
+  background-color: @nogra_sidebar;
+}
+
+.nogra-native .nogra-sidebar scrolledwindow {
+  border-radius: 8px;
+  border: 1px solid alpha(@nogra_border, 0.7);
+}
+
+/* Graph and status panels. */
+.nogra-native .nogra-tab-content treeview.view {
+  background-color: @nogra_card;
+  border-radius: 8px;
+}
+
+.nogra-native .nogra-tab-content textview text {
+  font-family: "JetBrains Mono", "DejaVu Sans Mono", Monospace;
+  font-size: 10pt;
+}
+
+.nogra-native scrollbar slider {
+  background-color: #33435c;
+  border-radius: 6px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+.nogra-native scrollbar,
+.nogra-native scrollbar trough {
+  background-color: transparent;
+  border: 0;
+}
+
+.nogra-native tooltip,
+.nogra-native tooltip.background {
+  color: @nogra_text;
+  background-color: #17243a;
+}
+
+.nogra-native .nogra-mission-marker {
+  color: #b6c8ff;
+  background-color: #111b30;
+  border: 3px solid #384b83;
+  border-top-color: @nogra_blue;
+  border-right-color: @nogra_indigo;
+  border-radius: 30px;
+}
+
+.nogra-native .nogra-flow {
+  background-color: #101827;
+  border: 1px solid @nogra_border;
+  border-radius: 9px;
+  padding: 8px;
+}
+
+.nogra-native .nogra-flow-node {
+  background-color: #1c283b;
+  border: 1px solid #3b4c68;
+  border-radius: 8px;
+  padding: 7px;
+  min-width: 62px;
+}
+
+.nogra-native .nogra-flow-edge {
+  color: #94a8ef;
+  font-size: 15pt;
+}
+
+.nogra-native button.nogra-flow-agent {
+  background-image: linear-gradient(110deg, #1d2b45, #232941);
+  padding: 3px 6px;
+}
+
+.nogra-native button.nogra-flow-agent:hover {
+  border-color: #657fca;
+}

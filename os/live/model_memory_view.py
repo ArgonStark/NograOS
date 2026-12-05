@@ -61,8 +61,8 @@ def model_memory_window(parent, Gtk, GLib):
     profiles = Gtk.ComboBoxText()
     profiles.append("configured", "Owner setting")
     profiles.append("auto", "Auto")
-    for window in MEASURED_CONTEXTS:
-        profiles.append(str(window), f"{window:,} tokens")
+    for context_tokens in MEASURED_CONTEXTS:
+        profiles.append(str(context_tokens), f"{context_tokens:,} tokens")
     profiles.set_active_id("configured")
     profiles.get_accessible().set_name("Model context")
     settings.pack_start(profiles, False, False, 0)
