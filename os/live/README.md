@@ -21,6 +21,8 @@ Boot the live entry. In the serial terminal, check the sample order ID, the quot
 
 In a new GNOME session, check the NograOS wallpaper under Appearance and the Start, Missions, Agent Terminal and Inference Market launchers in the Activities dash. Fresh sessions default to dark appearance. Both wallpapers follow the appearance selected in GNOME. Inspect the defaults with `gsettings get org.gnome.desktop.interface color-scheme`, `gsettings get org.gnome.desktop.background picture-uri`, `gsettings get org.gnome.desktop.background picture-uri-dark` and `gsettings get org.gnome.shell favorite-apps`.
 
+New images built with the NograOS menu hook offer **NograOS Live**, **NograOS Live (safe graphics)** and **Install NograOS (manual)** in BIOS and UEFI. Live starts after eight seconds unless you choose another entry. Safe graphics adds `nomodeset`. The interactive Debian Installer retains graphical, text, speech, expert and rescue choices. The build checks the generated menus and referenced files before producing the ISO checksum. The next image requires independent VM tests for the menu choices and an interactive install to a disposable disk. [Debian Live boot menus](https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-binary.en.html)
+
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
 
 On a build host without Node.js, run `npm ci && npm run build` in `apps/mission-control` on a machine with the same source revision. Pass the resulting dist directory as the second argument to `build.sh`.
