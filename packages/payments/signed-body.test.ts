@@ -10,8 +10,9 @@ import { createBlocky402Facilitator } from './blocky402.ts';
 import { proto } from '@hiero-ledger/proto';
 import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hiero-ledger/sdk';
 import Long from 'long';
-import { createPaymentEndpoint } from './adapter.ts';
+import { createPaymentEndpoint, testnetMarketApplicationId } from './adapter.ts';
 import { createMainnetAccountKeyResolver } from './account-key.ts';
+import { createBlocky402TestnetFacilitator } from './hosted-facilitator.ts';
 import { createSignedBodyVerifier } from './signed-body.ts';
 
 const buyer = generateKeyPairSync('ed25519');
@@ -456,4 +457,41 @@ test('uncertain hosted settlement stays pending through restart with exactly one
       assert.deepEqual(urls, ['https://api.blocky402.com/verify', 'https://api.blocky402.com/settle'], name);
     } finally { db.close(); }
   }
+});
+
+test('Testnet cryptoTransfer verifies through the pinned unauthenticated facilitator and waits for Mirror', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`PRAGMA application_id=${testnetMarketApplicationId};`);
+  let reads = 0;
+  const calls: string[] = [];
+  const facilitator = createBlocky402TestnetFacilitator(async (account, network) => {
+    reads++;
+    assert.equal(network, 'hedera:testnet');
+    return account === buyerAccount ? buyer.publicKey : null;
+  }, async req => {
+    assert.equal(req.headers.get('x-api-key'), null);
+    const url = new URL(req.url);
+    assert.equal(url.origin, 'https://api.testnet.blocky402.com');
+    const body = await req.json();
+    assert.equal(body.paymentRequirements.network, 'hedera:testnet');
+    assert.equal(body.paymentRequirements.extra.assetTransferMethod, 'cryptoTransfer');
+    calls.push(url.pathname);
+    if (url.pathname === '/verify') return Response.json({isValid: true, payer: buyerAccount});
+    return Response.json({success: true, network: 'hedera:testnet', transaction: transactionId});
+  });
+  const handle = createPaymentEndpoint({...quote, network: 'hedera:testnet'}, facilitator, db);
+  const challenge = await handle(request());
+  assert.throws(() => prepareBuyerPaymentDraft(challenge, {...quote, buyerAccount, payTo: quote.recipient,
+    maxTinybar: quote.amountAtomic, nodeAccountIds: ['0.0.3']}), /conflicts/);
+  const draft = prepareBuyerPaymentDraft(challenge, { ...quote, network: 'hedera:testnet', buyerAccount,
+    payTo: quote.recipient, maxTinybar: quote.amountAtomic, nodeAccountIds: ['0.0.3'] });
+  assert.equal(draft.review.network, 'hedera:testnet');
+  const payment = await makePayment(handle, encodeTransactions(signedTransaction()));
+  const wrong = {...payment, accepted: {...payment.accepted, network: 'hedera:mainnet'}};
+  assert.equal((await handle(request(wrong))).status, 402);
+  assert.equal(reads, 0);
+  assert.equal((await handle(request(payment))).status, 202);
+  assert.deepEqual(calls, ['/verify', '/settle']);
+  assert.equal(reads, 1);
 });

@@ -1,0 +1,12 @@
+@market_testnet path /api/testnet/json/offer /api/testnet/json/quotes /api/testnet/json/orders/*
+handle @market_testnet {
+    reverse_proxy 127.0.0.1:4297 {
+        header_up X-Nogra-Peer {http.request.remote.host}
+    }
+}
+@market_sellers path /api/sellers/v1/catalog /api/sellers/v1/submissions /api/sellers/v1/submissions/*
+handle @market_sellers {
+    reverse_proxy 127.0.0.1:4298 {
+        header_up X-Nogra-Peer {http.request.remote.host}
+    }
+}
