@@ -85,6 +85,8 @@ def advance(db, mid, approval=None):
         raise ValueError('Expected the SHA-256 of the reviewed proposal.')
     with supervisor.execution_lock(db, mid):
         result = get(db, mid)
+        if approval is not None and approval != result.get('proposal', {}).get('proposal_sha256'):
+            raise ValueError('Approval differs from the reviewed proposal.')
         if result.get('finished') or not supervisor.active(db, mid):
             return get(db, mid)
         row = db.execute('SELECT f.project,f.filename,g.goal,f.report,f.replacement FROM workspace_fixes f '
@@ -92,8 +94,6 @@ def advance(db, mid, approval=None):
         project, filename, goal, encoded, replacement = row
         report = json.loads(encoded)
         proposal = report.get('proposal')
-        if approval is not None and (not proposal or approval != proposal['proposal_sha256']):
-            raise ValueError('Approval differs from the reviewed proposal.')
         if proposal and approval is None:
             return get(db, mid)
         for key in ('baseline', 'candidate', 'reason', 'detail'):
@@ -137,4 +137,8 @@ def dispatch(request):
         mid = request.get('mission_id')
         if type(mid) is not int or not 1 <= mid < 2**63-1:
             raise ValueError('Invalid mission ID.')
-        return get(db, mid) if method == 'workspace.fix.get' else advance(db, mid, request.get('approve'))
+        if method == 'workspace.fix.get':
+            return get(db, mid)
+        if 'approve' in request and request['approve'] is None:
+            raise ValueError('Expected the SHA-256 of the reviewed proposal.')
+        return advance(db, mid, request.get('approve'))

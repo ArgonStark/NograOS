@@ -216,3 +216,40 @@ nogra-shell workspace-suggest "$project" project.py 'Correct the off-by-one erro
 Save the JSON outside the temporary project. Only the selected filename, its source and the owner's goal enter the local model prompt. The helper also hashes the project's eligible source files locally to detect changes during generation. The result includes the complete proposed replacement, unified diff, base SHA and proposal SHA. Read the diff, including any newline changes. Use the existing approval command above only after reviewing the proposal. To preserve the returned replacement byte-for-byte, `jq -j '.replacement' suggestion.json` writes it to standard output without appending a newline. On an installed system the approval helper is at `/usr/local/lib/nogra/workspace_change.py`.
 
 An unavailable model, conflicting workspace snapshot, over-budget prompt, unfinished response, invalid Python or unchanged replacement ends the request. Suggestion generation has no apply or test step. The owner chooses whether to approve and test a new copy.
+
+### Verify a proposed fix in a disposable Python workspace
+
+Start a coding mission from the private owner shell. The directory uses the existing sandbox
+profile (an owner-controlled direct child of `/tmp` with top-level Python sources and
+`test_project.py`). Select a source basename and describe the desired change.
+
+```sh
+nogra-shell workspace-fix /tmp/my-example project.py 'Make total return the sum without the extra one.'
+nogra-shell workspace-fix-get 1
+nogra-shell workspace-fix-resume 1 --approve "$proposal_sha256"
+nogra-shell timeline 1
+```
+
+Substitute the returned mission ID. Read the unified diff and original file hash before
+setting `proposal_sha256` to the exact proposal SHA. The installed model uses the same pinned loopback profile
+as `workspace-suggest`. The ID is printed as soon as the private mission is created. A
+prepared proposal is reusable after restarting the shell, within the mission lifetime.
+For a model that was unavailable, retry preparation with `workspace-fix-resume ID`.
+
+Approval binds the selected directory, all eligible filenames and contents, and the replacement
+bytes. The first sandbox tests the original snapshot; the second tests a separate snapshot with
+the proposed change. Both report the runner's typed outcome, exit code and bounded output.
+Read both reports: a passing candidate establishes red-to-green only when the original checks
+failed and the test itself was unchanged. Each snapshot uses the existing five-second child
+limit, 16 KiB output limit and local Bubblewrap isolation.
+
+The private report keeps the diff and results under the same ID. The timeline carries stage
+names and timestamps. A completed comparison is replayable without executing again. An
+unavailable sandbox, timeout or output limit leaves a typed report; retry the same reviewed
+proposal once the condition clears. Use `nogra-shell cancel ID` to revoke the mission.
+For another edit, create another mission. Applying a change to the original project remains
+a separate owner action.
+
+The offline fixture suite is `python3 -B -m unittest discover -s workers/local -p test_workspace_fix.py`.
+On a Linux host with the measured loopback model, set `NOGRA_AGENT_GGUF` to its configured
+file and `NOGRA_FIX_MODEL_SMOKE=1` to include the real-model owner-socket comparison.
