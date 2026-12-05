@@ -133,13 +133,15 @@ def profile(port, model):
                               "tokenize": TOKENIZE_OPTIONS, "request_format": completion_request("", {"text": ""}, model)}))
 
 
-def prompt_tokens(port, messages, *, chat_template_kwargs=None):
+def prompt_tokens(port, messages, *, chat_template_kwargs=None, before_tokenize=None):
     template = {"messages": messages}
     if chat_template_kwargs is not None:
         template["chat_template_kwargs"] = chat_template_kwargs
     prompt = request_json(port, "/apply-template", template)["prompt"]
     if not isinstance(prompt, str) or not prompt.strip():
         raise Unavailable("invalid_templated_prompt")
+    if before_tokenize is not None:
+        before_tokenize()
     tokens = request_json(port, "/tokenize", {"content": prompt, **TOKENIZE_OPTIONS})["tokens"]
     if not isinstance(tokens, list) or not tokens or any(type(t) is not int or t < 0 for t in tokens):
         raise Unavailable("invalid_tokenization")

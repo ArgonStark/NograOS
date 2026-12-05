@@ -121,6 +121,19 @@ def check_server_path(port, weights):
         raise context_fit.Unavailable('server_weights_path_mismatch')
 
 
+def measure_profile(weights, port):
+    """Common profile evidence. Callers that will infer must hold the reservation themselves."""
+    measured = benchmark()
+    model = measured['result']['model']
+    check_server_path(port, weights)
+    verify_weights(weights, measured['gguf_sha256'])
+    observed = context_fit.profile(port, model)
+    if observed != measured['result']['profile_sha256']:
+        raise context_fit.Unavailable('unbenchmarked_profile')
+    check_server_path(port, weights)
+    return measured, observed, capacity.measure()
+
+
 def select_context(weights, port, context, prompt_tokens, output_tokens):
     if (type(port) is not int or not 1 <= port <= 65535
             or type(prompt_tokens) is not int or not 0 <= prompt_tokens <= 2**31 - 1
@@ -134,16 +147,7 @@ def select_context(weights, port, context, prompt_tokens, output_tokens):
     if prompt_tokens + output_tokens > context_fit.CONTEXT_TOKENS:
         return {**report, 'reason': 'token_budget_exceeds_context'}
     try:
-        measured = benchmark()
-        model = measured['result']['model']
-        # Avoid hashing a large file when the endpoint is offline or points at a different file.
-        check_server_path(port, weights)
-        verify_weights(weights, measured['gguf_sha256'])
-        observed = context_fit.profile(port, model)
-        if observed != measured['result']['profile_sha256']:
-            raise context_fit.Unavailable('unbenchmarked_profile')
-        check_server_path(port, weights)
-        memory = capacity.measure()
+        measured, observed, memory = measure_profile(weights, port)
         report['memory'] = memory
         if memory['slots'] != 1:
             return {**report, 'reason': memory['reason']}
@@ -152,7 +156,7 @@ def select_context(weights, port, context, prompt_tokens, output_tokens):
             pass
         return {**report, 'decision': 'selected', 'selected_context_tokens': context_fit.CONTEXT_TOKENS,
                 'max_prompt_tokens': context_fit.CONTEXT_TOKENS - output_tokens,
-                'model_id': measured['result']['model_id'], 'model': model, 'profile_sha256': observed,
+                'model_id': measured['result']['model_id'], 'model': measured['result']['model'], 'profile_sha256': observed,
                 'gguf_sha256': measured['gguf_sha256']}
     except context_fit.Unavailable as exc:
         return {**report, 'reason': str(exc)}
