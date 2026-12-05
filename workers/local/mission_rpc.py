@@ -41,7 +41,7 @@ def call(method, **params):
     if not root or not Path(root).is_absolute():
         raise ValueError("No user runtime directory. Start a login session.")
     with socket.socket(socket.AF_UNIX) as sock:
-        lengthy = {"resume", "workspace.suggest", "workspace.fix.resume", "sentinel.tick"}
+        lengthy = {"resume", "workspace.suggest", "workspace.fix.resume", "sentinel.tick", "collaboration.local"}
         sock.settimeout(RESUME_RPC_TIMEOUT_S if method in lengthy else 160)
         sock.connect(str(Path(root) / "nogra-supervisor.sock"))
         with sock.makefile("rwb") as stream:
