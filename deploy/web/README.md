@@ -12,6 +12,19 @@ Clients can follow the `rel="service-desc"` link on the built homepage to `/cont
 
 After building, run `python3 deploy/web/test_public_contracts.py` from the repository root to verify the files over local HTTP.
 
+## ISO downloads
+
+Stage each verified ISO and its `.iso.sha256` file as regular files under `/srv/nograos/downloads`.
+Use the immutable basename `NograOS-RC<version>-<short-source-sha>-amd64.iso` and keep private
+staging files outside this directory. Import [release-downloads.caddy](release-downloads.caddy)
+inside the site's existing Caddy block, validate the configuration and reload Caddy. Existing
+buyer and Agent Card routes use their existing services.
+
+Before enabling the link in `releaseStatus.ts`, verify the origin file with `sha256sum`, check
+the public `HEAD` length and checksum file, and require `206 Partial Content` for
+`Range: bytes=0-63`. The returned bytes must match the verified ISO. Keep the public checksum
+file and the site link on the same release basename.
+
 For a staging comparison, start the A2A directory on loopback with `node packages/a2a-service-directory/server.mjs --port 18771`. From the repository root, compare its reply with the built web catalog and exercise the buyer quote opt-in in disposable SQLite.
 
 ```sh
