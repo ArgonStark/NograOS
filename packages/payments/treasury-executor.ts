@@ -11,11 +11,12 @@ import {
 import { fields, readBoundedText, readJsonFields } from './json-response.ts';
 import { mainnetMirror } from './mirror.ts';
 import type { MirrorNodeReader } from './mirror.ts';
-import { decideTreasury, sha256, verifyEvidence } from './treasury-agent.ts';
+import { decideTreasury, sha256, tightenPolicy, verifyEvidence } from './treasury-agent.ts';
 import { readPolicy, route } from './treasury-decision.ts';
 import { scanMarketEvents } from './treasury-events.ts';
 import type { MarketEvents } from './treasury-events.ts';
-import { observeTreasury } from './treasury-observer.ts';
+import { observeTreasury, readTreasuryAccount } from './treasury-observer.ts';
+import type { AccountState } from './treasury-observer.ts';
 import { v2AmountOut, v2SwapCalldata, VENUES } from './treasury-venues.ts';
 import type { Venue } from './treasury-venues.ts';
 import type { TreasuryObservation } from './treasury-observer.ts';
@@ -88,7 +89,8 @@ export function readApproval(value: unknown, evidence: Evidence) {
       approval!.intent_sha256 !== evidence.report.intent_sha256 ||
       BOUND_FIELDS.some(field => approval![field] !== intent[field])) fail('approval_evidence_mismatch');
   const lifetime = approval!.expires_at_unix_s - approval!.approved_at_unix_s;
-  if (!Number.isSafeInteger(approval!.approved_at_unix_s) || !Number.isSafeInteger(lifetime) ||
+  if (!Number.isSafeInteger(approval!.approved_at_unix_s) || !Number.isSafeInteger(approval!.expires_at_unix_s) ||
+      !Number.isSafeInteger(approval!.expires_at_unix_s * 1000) || !Number.isSafeInteger(lifetime) ||
       lifetime < 30 || lifetime > MAX_APPROVAL_SECONDS || !/^[0-9a-f]{32}$/.test(approval!.nonce)) {
     fail('approval_lifetime_invalid');
   }
@@ -103,19 +105,63 @@ export function signApproval(approvalSha256: string, key: PrivateKey) {
   return Buffer.from(key.sign(Buffer.from(approvalSha256, 'hex'))).toString('hex');
 }
 
+function approvedTarget(evidence: Evidence): string | undefined {
+  const objective = evidence.report.objective;
+  if (objective == null) return undefined;
+  const target = objective.target_usdc_atomic;
+  if (typeof target !== 'string' || !/^(?:0|[1-9]\d{0,17})$/.test(target)) fail('invalid_approved_usdc_target');
+  return target;
+}
+
+function checkTarget(target: string | undefined, account: AccountState | string) {
+  if (target === undefined) return;
+  if (typeof account === 'string') return fail('usdc_target_recheck_unavailable');
+  if (BigInt(account.usdc_atomic) >= BigInt(target)) fail('usdc_target_met');
+}
+
+function checkCalendar(previous: MarketEvents | null | undefined, current: MarketEvents | null) {
+  const digest = previous?.operator_calendar_sha256;
+  if (digest === undefined) {
+    if (previous?.signals.some(signal => signal.source === 'operator_calendar')) fail('operator_calendar_reapproval_required');
+    return;
+  }
+  if (!current?.operator_calendar_sha256) fail('operator_calendar_required');
+  if (current!.operator_calendar_sha256 !== digest) fail('operator_calendar_changed');
+}
+
+async function currentMarket(evidence: Evidence, calendar?: string) {
+  if (calendar === undefined) checkCalendar(evidence.report.market_events, null);
+  const events = await scanMarketEvents(Date.now(), { calendar });
+  checkCalendar(evidence.report.market_events, events);
+  if (events.posture.level === 'halt') fail('market_event_halt');
+  return events;
+}
+
 // Re-decide with the approved policy and size; the fresh quote may only tighten the approved minimum.
 export function freshIntent(approval: Approval, evidence: Evidence, observation: TreasuryObservation, nowMs: number,
   events: MarketEvents | null = null) {
   if (nowMs >= approval.expires_at_unix_s * 1000) fail('approval_expired');
+  checkCalendar(evidence.report.market_events, events);
+  const target = approvedTarget(evidence);
+  checkTarget(target, observation.account);
+  const need = observation.need;
+  if (target !== undefined && need?.target_usdc_atomic !== target) fail('usdc_target_recheck_unavailable');
   const policy = readPolicy(JSON.stringify(evidence.report.operator_policy));
-  const { report } = decideTreasury(policy, approval.payer_account, [approval.amount_in_tinybar], observation,
-    'mainnet_read_only', nowMs, { venues: [approval.venue as Venue], events, ownerApproved: true });
+  const venue = approval.venue ?? 'saucerswap-v1';
+  const fixedSize = { ...observation, need: need ? { ...need, amount_in_tinybar: null } : need };
+  const { report } = decideTreasury(policy, approval.payer_account, [approval.amount_in_tinybar], fixedSize,
+    'mainnet_read_only', nowMs, { venues: [venue], events, ownerApproved: true });
   const intent = report.intent;
   if (!intent) throw Object.assign(new ExecutorError('fresh_decision_hold'), { reasons: report.reasons });
-  if (intent.recipient_evm !== approval.recipient_evm || intent.router !== approval.router) fail('route_changed');
+  if (intent.recipient_evm !== approval.recipient_evm || intent.router !== approval.router ||
+      intent.amount_in_tinybar !== approval.amount_in_tinybar) fail('route_changed');
   if (BigInt(intent.maximum_total_debit_tinybar) > BigInt(approval.maximum_total_debit_tinybar)) fail('spend_above_approval');
   if (BigInt(intent.minimum_out_usdc_atomic) < BigInt(approval.minimum_out_usdc_atomic)) fail('price_below_approval');
-  return { intent, report };
+  const eventDeadline = events?.posture.execute_before?.starts_at;
+  const deadline = Math.min(intent.deadline_unix_s, approval.expires_at_unix_s,
+    eventDeadline ? Math.floor(Date.parse(eventDeadline) / 1000) : Infinity);
+  if (!Number.isSafeInteger(deadline) || nowMs >= deadline * 1000) fail('swap_deadline_passed');
+  return { intent: { ...intent, deadline_unix_s: deadline }, report };
 }
 
 const word = (value: bigint | string) => BigInt(value).toString(16).padStart(64, '0');
@@ -289,12 +335,29 @@ export const mainnetSubmitter: Submitter = async tx => {
   }
 };
 
+function checkSubmissionWindow(approvalExpiresAt: number, swapDeadline: number, nowMs: number) {
+  if (!Number.isSafeInteger(nowMs) || !Number.isSafeInteger(approvalExpiresAt) ||
+      !Number.isSafeInteger(approvalExpiresAt * 1000) ||
+      nowMs >= approvalExpiresAt * 1000) fail('approval_expired');
+  if (!Number.isSafeInteger(swapDeadline) || !Number.isSafeInteger(swapDeadline * 1000) ||
+      nowMs >= swapDeadline * 1000) fail('swap_deadline_passed');
+}
+
 export async function submitSigned(tx: Transaction, approvalSha256: string, prepared: Prepared,
-  log: ReturnType<typeof journal>, submit: Submitter, nowMs: number, signed: (tx: Transaction) => Promise<boolean>) {
+  log: ReturnType<typeof journal>, submit: Submitter, signed: (tx: Transaction) => Promise<boolean>,
+  { approvalExpiresAt, now = Date.now, recheck }: {
+    approvalExpiresAt: number; now?: () => number; recheck?: () => Promise<void>;
+  }) {
   if (!matchesPrepared(tx, prepared)) fail('signed_transaction_mismatch');
-  if (nowMs >= prepared.deadline_unix_s * 1000) fail('swap_deadline_passed');
+  const checkWindow = () => checkSubmissionWindow(approvalExpiresAt, prepared.deadline_unix_s, now());
+  checkWindow();
   if (!await signed(tx)) fail('payer_signature_missing');
-  log.claim(approvalSha256, prepared, nowMs);
+  checkWindow();
+  if (recheck) await recheck();
+  checkWindow();
+  log.claim(approvalSha256, prepared, now());
+  // An exclusive claim might wait on local I/O. Never submit an expired swap after claiming.
+  checkWindow();
   let status = 'UNKNOWN';
   try {
     status = (await submit(tx)).status;
@@ -302,7 +365,7 @@ export async function submitSigned(tx: Transaction, approvalSha256: string, prep
     fail('submission_failed');
   } finally {
     log.append({ stage: 'submitted', approval_sha256: approvalSha256, transaction_id: prepared.transaction_id,
-      status, at: new Date().toISOString() });
+      status, at: new Date(now()).toISOString() });
   }
   return { transaction_id: prepared.transaction_id, status };
 }
@@ -313,13 +376,21 @@ function readJson(path: string) {
 
 const usage = `Usage:
   node treasury-executor.ts approve EVIDENCE.json CONFIRM_12_HEX [TTL_SECONDS]
-  node treasury-executor.ts prepare EVIDENCE.json APPROVAL.json JOURNAL.jsonl UNSIGNED.b64
-  node treasury-executor.ts submit EVIDENCE.json APPROVAL.json JOURNAL.jsonl SIGNED.b64
-  node treasury-executor.ts execute EVIDENCE.json APPROVAL.json JOURNAL.jsonl   (key in HEDERA_TREASURY_KEY)`;
+  node treasury-executor.ts prepare EVIDENCE.json APPROVAL.json JOURNAL.jsonl UNSIGNED.b64 [--calendar EVENTS.json]
+  node treasury-executor.ts submit EVIDENCE.json APPROVAL.json JOURNAL.jsonl SIGNED.b64 [--calendar EVENTS.json]
+  node treasury-executor.ts execute EVIDENCE.json APPROVAL.json JOURNAL.jsonl [--calendar EVENTS.json]   (key in HEDERA_TREASURY_KEY)`;
 
 if (import.meta.main) {
-  const [command, evidencePath, second, journalPath, bytesPath, ...extra] = process.argv.slice(2);
+  const [command, ...args] = process.argv.slice(2);
   try {
+    const calendarIndex = args.indexOf('--calendar');
+    let calendar: string | undefined;
+    if (calendarIndex >= 0) {
+      if (command === 'approve' || args.length !== calendarIndex + 2 || !args[calendarIndex + 1]) fail('usage');
+      calendar = args[calendarIndex + 1];
+      args.splice(calendarIndex, 2);
+    }
+    const [evidencePath, second, journalPath, bytesPath, ...extra] = args;
     if (!evidencePath || extra.length) fail('usage');
     const evidence = readJson(evidencePath) as Evidence;
     if (command === 'approve') {
@@ -347,15 +418,18 @@ if (import.meta.main) {
         tx = Transaction.fromBytes(Buffer.from(readFileSync(bytesPath, 'utf8').trim(), 'base64'));
       } else {
         // The market is re-read just before signing: a halt stops the swap, a cautious posture tightens it.
-        const events = await scanMarketEvents(Date.now());
+        const events = await currentMarket(evidence, calendar);
+        const limits = tightenPolicy(evidence.report.operator_policy, events);
         const observation = await observeTreasury(approval.payer_account, [approval.amount_in_tinybar], undefined, fetch,
-          8_000, { maxNetworkFeeTinybar: approval.maximum_network_fee_tinybar });
+          8_000, { targetUsdcAtomic: approvedTarget(evidence), quoteTargetSize: false,
+            slippageBps: limits.max_slippage_bps, maxNetworkFeeTinybar: approval.maximum_network_fee_tinybar });
         const now = Date.now();
         const { intent } = freshIntent(approval, evidence, observation, now, events);
         ({ tx, prepared } = buildSwap(intent, approval_sha256, now - 5_000, events.posture.avoid_nodes));
         const simulation = await simulateSwap(prepared, approval.recipient_evm);
         log.append({ stage: 'prepared', approval_sha256, prepared, simulation, at: new Date(now).toISOString() });
         if (!simulation.ok) throw Object.assign(new ExecutorError('simulation_failed'), { reasons: [simulation.reason] });
+        checkSubmissionWindow(approval.expires_at_unix_s, prepared.deadline_unix_s, Date.now());
       }
       if (command === 'prepare') {
         writeFileSync(bytesPath, Buffer.from(tx.toBytes()).toString('base64') + '\n', { flag: 'wx' });
@@ -365,8 +439,16 @@ if (import.meta.main) {
           const key = process.env.HEDERA_TREASURY_KEY ?? fail('key_missing');
           tx = await tx.sign(PrivateKey.fromString(key));
         }
-        const result = await submitSigned(tx, approval_sha256, prepared!, log, mainnetSubmitter, Date.now(),
-          signedTx => payerSigned(signedTx, approval.payer_account));
+        const recheck = command !== 'submit' ? undefined : async () => {
+          const events = await currentMarket(evidence, calendar);
+          const next = events.posture.execute_before?.starts_at;
+          if (next && prepared.deadline_unix_s * 1000 > Date.parse(next)) fail('market_event_deadline_changed');
+          const target = approvedTarget(evidence);
+          if (target !== undefined) checkTarget(target, await readTreasuryAccount(approval.payer_account));
+        };
+        const result = await submitSigned(tx, approval_sha256, prepared!, log, mainnetSubmitter,
+          signedTx => payerSigned(signedTx, approval.payer_account),
+          { approvalExpiresAt: approval.expires_at_unix_s, recheck });
         console.log(JSON.stringify({ approval_sha256, ...result }, null, 2));
         process.exitCode = result.status === 'SUCCESS' ? 0 : 1;
       }

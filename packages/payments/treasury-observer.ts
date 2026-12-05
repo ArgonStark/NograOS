@@ -43,7 +43,8 @@ export type TreasuryObservation = {
   gas_price_tinybar?: number | null;
 };
 
-export type ObserveOptions = { targetUsdcAtomic?: string; slippageBps?: number; v2?: boolean; maxNetworkFeeTinybar?: string };
+export type ObserveOptions = { targetUsdcAtomic?: string; slippageBps?: number; v2?: boolean;
+  quoteTargetSize?: boolean; maxNetworkFeeTinybar?: string };
 
 // HBAR that V1 needs to deliver `outNeeded` USDC (getAmountsIn), rounded up to a whole HBAR.
 export function hbarForUsdc(outNeeded: bigint, reserveHbar: bigint, reserveUsdc: bigint) {
@@ -188,7 +189,7 @@ export async function observeTreasury(
       BigInt(quotes[0].whbar_reserve_tinybar), BigInt(quotes[0].usdc_reserve_atomic)) : null;
     need = { target_usdc_atomic: options.targetUsdcAtomic, deficit_usdc_atomic: deficit.toString(),
       amount_in_tinybar: size?.toString() ?? null };
-    if (size !== null && !amounts.includes(size.toString()) && amounts.length < 4) {
+    if (options.quoteTargetSize !== false && size !== null && !amounts.includes(size.toString()) && amounts.length < 4) {
       quotes = await readMainnetTreasuryQuotes([...amounts, size.toString()], quotes[0].block_number, read, timeoutMs);
     }
   }

@@ -80,7 +80,7 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
 
   const checks = [
     { name: 'prepared_within_approval', ok: prepared.payable_tinybar === approval.amount_in_tinybar &&
-      (prepared.venue ?? 'saucerswap-v1') === approval.venue &&
+      (prepared.venue ?? 'saucerswap-v1') === (approval.venue ?? 'saucerswap-v1') &&
       prepared.contract === approval.router &&
       BigInt(prepared.minimum_out_usdc_atomic) >= BigInt(approval.minimum_out_usdc_atomic) &&
       BigInt(prepared.max_fee_tinybar) <= BigInt(approval.maximum_network_fee_tinybar) &&

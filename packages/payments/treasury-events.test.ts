@@ -225,6 +225,16 @@ test('operator calendar: a known event within a day asks to act before it; malfo
   assert.deepEqual(assessPosture(signals, [], now).execute_before, { signal: signals[0].id, starts_at: '2027-01-15T14:00:00.000Z' });
 });
 
+test('a calendar remains bound to decision evidence when it emits no events', async () => {
+  const calendar = fileURLToPath(new URL('./examples/treasury-events-calendar.example.json', import.meta.url));
+  const upcoming = await scanMarketEvents(now, { read: chainReader(flat), calendar });
+  const historical = await scanMarketEvents(now + 7 * 24 * HOUR, { read: chainReader(flat), calendar });
+  assert.match(upcoming.operator_calendar_sha256!, /^[a-f0-9]{64}$/);
+  assert.equal(upcoming.operator_calendar_sha256, historical.operator_calendar_sha256);
+  assert.equal(historical.signals.some(signal => signal.source === 'operator_calendar'), false);
+  assert.equal((await scanMarketEvents(now, { read: chainReader(flat) })).operator_calendar_sha256, undefined);
+});
+
 test('whole market: Bitcoin, Ether and total value moves, stablecoin pegs, sentiment and pool drift', () => {
   const calm = { btc_24h_pct: 1, eth_24h_pct: -2, hbar_24h_pct: 0, hbar_usd: 0.01, usdc_usd: 1, usdt_usd: 1,
     total_cap_24h_pct: 0.5, fear_greed: 50 };
