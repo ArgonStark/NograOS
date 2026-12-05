@@ -1,15 +1,65 @@
-import { render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { MissionControlRouter } from "./MissionControlRouter";
+import ProductHome from "./ProductHome";
+import { bootCapture, verifiedBoot } from "./releaseStatus";
 
-afterEach(() => window.history.replaceState({}, "", "/"));
+const testIso = {
+  version: "QA fixture",
+  url: "https://downloads.example.test/nograos.iso",
+  bytes: 536870912,
+  sha256: "ab".repeat(32),
+};
+
+afterEach(() => {
+  window.history.replaceState({}, "", "/");
+  vi.unstubAllGlobals();
+});
 
 it("opens the product site with separate links to the desktop, mission viewer and boot evidence", async () => {
   render(<MissionControlRouter />);
   expect(await screen.findByRole("heading", { name: "An operating system for agents." })).toBeVisible();
   expect(screen.getByRole("link", { name: /Launch desktop demo/ })).toHaveAttribute("href", "?view=desktop");
+  expect(screen.getByText(/Browser simulation with a sample mission/)).toBeVisible();
+  expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", "#download");
+  expect(screen.getByRole("link", { name: /Browse services and quote guide/ })).toHaveAttribute("href", "?view=market");
   expect(screen.getByRole("link", { name: /Inspect a mission/ })).toHaveAttribute("href", "?view=mission");
-  expect(screen.getByRole("link", { name: /Read the boot report/ })).toHaveAttribute("href", expect.stringContaining("os/live/README.md"));
+  expect(screen.getByRole("link", { name: /Read the boot report/ })).toHaveAttribute("href", verifiedBoot.report);
+  expect(screen.getByRole("link", { name: /GNOME screenshot/ })).toHaveAttribute("download", bootCapture.filename);
+  expect(screen.getByText("Public ISO download pending verification")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Download ISO/ })).toBeNull();
+  expect(screen.getByText(/Purchases are disabled/)).toBeVisible();
+  expect(screen.getByText(/tinybar on Hedera Mainnet/)).toBeVisible();
+});
+
+it("offers the checked ISO and checksum independently of the boot screenshot", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  render(<ProductHome download={testIso} />);
+  expect(screen.getByRole("link", { name: /Download ISO/ })).toHaveAttribute("href", testIso.url);
+  expect(screen.getByText("QA fixture · 536,870,912 bytes")).toBeVisible();
+  expect(screen.getByText(testIso.sha256)).toBeVisible();
+  expect(screen.getByRole("link", { name: /GNOME screenshot/ })).not.toHaveAttribute("href", testIso.url);
+  fireEvent.click(screen.getByRole("button", { name: "Copy checksum" }));
+  expect(await screen.findByText("SHA-256 copied.")).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith(testIso.sha256);
+});
+
+it.each([
+  { url: "http://downloads.example.test/nograos.iso" },
+  { url: "https://test:password@downloads.example.test/nograos.iso" },
+  { bytes: 0 },
+  { sha256: undefined },
+  { sha256: "ab".repeat(31) },
+  { sha256: "ab".repeat(32) + "\n" },
+  { sha256: "xx".repeat(32) },
+  { version: " " },
+])("keeps the waiting state when the ISO metadata is unusable (%j)", (invalid) => {
+  render(<ProductHome download={{ ...testIso, ...invalid }} />);
+  expect(screen.getByText("Public ISO download pending verification")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Download ISO/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy checksum" })).toBeNull();
+  expect(screen.getByRole("link", { name: /GNOME screenshot/ })).toBeVisible();
 });
 
 it("retains explicit access to Mission Control", async () => {

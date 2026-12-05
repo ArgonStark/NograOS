@@ -12,7 +12,7 @@ def stage(src, dist, target):
     contracts = json.loads((src / "runtime/public-contract-files.json").read_text())
     public = {Path("contracts") / name: src / "contracts" / name for name in contracts}
     fonts = src / "apps/mission-control/public/fonts"
-    for font in [fonts / "OFL.txt", *fonts.glob("*.woff2")]:
+    for font in [fonts / "OFL.txt", fonts / "Inter-OFL.txt", *fonts.glob("*.woff2")]:
         public[Path("fonts") / font.name] = font
     # Brand files: the page logo and the favicon. They ship from the app's public/ folder.
     app_public = src / "apps/mission-control/public"

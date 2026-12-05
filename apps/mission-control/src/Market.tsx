@@ -35,7 +35,7 @@ function ServiceCard({ service }: { service: Service }) {
     </dl>
     {quote && <section className="market-example" aria-label="Public price quote">
       <h3>Public price quote</h3>
-      <p>Get a price for your documents in tinybar. Purchases and payment signatures are disabled.</p>
+      <p>Request a document extraction price in tinybar on Hedera Mainnet using an order bearer. Quoting requires no wallet. Purchases, payment signatures and public execution are disabled.</p>
       <details className="market-contract">
         <summary>How to request a quote</summary>
         <ol>
@@ -43,9 +43,9 @@ function ServiceCard({ service }: { service: Service }) {
           <li>Submit the sample order with your ID, documents and spending ceiling as JSON. Put the secret in the <code>Authorization: Bearer</code> header.</li>
         </ol>
         <pre dir="ltr">{quote.method} {quote.url}</pre>
-        <p>After approval, an unsigned x402 challenge is available only while worker capacity is offered. Use the same bearer and an empty body.</p>
+        <p>An approved quote records a price and deadline. An unsigned x402 challenge also requires an offered worker slot. Use the same bearer and an empty body. A 409 means capacity or a current sizing report is unavailable.</p>
         <pre dir="ltr">{quote.unsigned_challenge.method} {quote.unsigned_challenge.url_template}</pre>
-        <a href={contractPath(quote.instructions)}>Quote contract and curl example</a>
+        <a href={contractPath(quote.instructions.split("#")[0])}>Quote contract and curl example</a>
       </details>
     </section>}
     {inferenceQuote && <section className="market-example" aria-label="Pricing quote">
