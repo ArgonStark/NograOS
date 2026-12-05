@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "compute.sum32.v1",
+  "workload": "sum-descending-u32",
+  "iterations": 16777216,
+  "vcpus": 1,
+  "guest_ram_bytes": 16384,
+  "worker_cpu_seconds": 1,
+  "wall_seconds": 3,
+  "guest_result_bytes": 4,
+  "network": false,
+  "guest_devices": []
+}
