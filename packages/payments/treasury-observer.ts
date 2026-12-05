@@ -5,6 +5,7 @@ import type { MirrorNodeReader } from './mirror.ts';
 import { blockTimeNs, route } from './treasury-decision.ts';
 import type { Observation, ProviderFailure } from './treasury-decision.ts';
 import { readMainnetTreasuryQuotes } from './treasury-mirror.ts';
+import { readV2Quotes } from './treasury-venues.ts';
 
 // Bonzo Lend Mainnet, from https://docs.bonzo.finance/hub/developer/bonzo-lend/lend-contracts
 export const bonzo = {
@@ -29,11 +30,24 @@ export type AccountState = {
 
 export type BonzoReserve = { reserve: string; active: boolean; frozen: boolean; block_number: number };
 
+export type Need = { target_usdc_atomic: string; deficit_usdc_atomic: string; amount_in_tinybar: string | null };
+
 export type TreasuryObservation = {
   quotes: Observation[] | ProviderFailure;
   account: AccountState | ProviderFailure;
   bonzo: BonzoReserve | ProviderFailure;
+  v2?: Record<string, string> | ProviderFailure;
+  need?: Need | null;
 };
+
+export type ObserveOptions = { targetUsdcAtomic?: string; slippageBps?: number; v2?: boolean };
+
+// HBAR that V1 needs to deliver `outNeeded` USDC (getAmountsIn), rounded up to a whole HBAR.
+export function hbarForUsdc(outNeeded: bigint, reserveHbar: bigint, reserveUsdc: bigint) {
+  if (outNeeded <= 0n || outNeeded >= reserveUsdc) return null;
+  const exact = reserveHbar * outNeeded * 10_000n / ((reserveUsdc - outNeeded) * BigInt(10_000 - route.swap_fee_bps)) + 1n;
+  return (exact + 99_999_999n) / 100_000_000n * 100_000_000n;
+}
 
 class InvalidMirrorResponse extends Error {}
 
@@ -137,14 +151,35 @@ export function readBonzoReserve(blockNumber: number, read: MirrorNodeReader = f
 
 export async function observeTreasury(
   account: string, amounts: readonly string[], blockNumber?: number,
-  read: MirrorNodeReader = fetch, timeoutMs = 8_000,
+  read: MirrorNodeReader = fetch, timeoutMs = 8_000, options: ObserveOptions = {},
 ): Promise<TreasuryObservation> {
-  const quotes = await readMainnetTreasuryQuotes(amounts, blockNumber, read, timeoutMs);
-  const block = typeof quotes === 'string' ? undefined : quotes[0].block_number;
-  const [state, reserve] = await Promise.all([
+  const [first, state] = await Promise.all([
+    readMainnetTreasuryQuotes(amounts, blockNumber, read, timeoutMs),
     readTreasuryAccount(account, read, timeoutMs),
-    block === undefined ? Promise.resolve<ProviderFailure>(quotes as ProviderFailure)
-      : readBonzoReserve(block, read, timeoutMs),
   ]);
-  return { quotes, account: state, bonzo: reserve };
+  let quotes = first;
+  let need: Need | null = null;
+  // With a USDC target the agent sizes the shortfall itself and quotes that size at the same block.
+  if (options.targetUsdcAtomic !== undefined && typeof quotes !== 'string' && typeof state !== 'string') {
+    const deficit = BigInt(options.targetUsdcAtomic) - BigInt(state.usdc_atomic);
+    const slippage = BigInt(options.slippageBps ?? 0);
+    const size = deficit > 0n ? hbarForUsdc((deficit * 10_000n + 9_999n - slippage) / (10_000n - slippage),
+      BigInt(quotes[0].whbar_reserve_tinybar), BigInt(quotes[0].usdc_reserve_atomic)) : null;
+    need = { target_usdc_atomic: options.targetUsdcAtomic, deficit_usdc_atomic: deficit.toString(),
+      amount_in_tinybar: size?.toString() ?? null };
+    if (size !== null && !amounts.includes(size.toString()) && amounts.length < 4) {
+      quotes = await readMainnetTreasuryQuotes([...amounts, size.toString()], quotes[0].block_number, read, timeoutMs);
+    }
+  }
+  const block = typeof quotes === 'string' ? undefined : quotes[0];
+  const sizes = typeof quotes === 'string' ? [] : quotes.map(quote => quote.quoted_in_tinybar);
+  const [reserve, v2Quotes] = await Promise.all([
+    block === undefined ? Promise.resolve<ProviderFailure>(quotes as ProviderFailure)
+      : readBonzoReserve(block.block_number, read, timeoutMs),
+    options.v2 === false ? Promise.resolve(undefined)
+      : block === undefined || typeof state === 'string' ? Promise.resolve<ProviderFailure>('provider_unavailable')
+      : readV2Quotes(sizes, state.evm_address, block.block_number,
+        Number(block.block_timestamp.split('.')[0]), read, timeoutMs),
+  ]);
+  return { quotes, account: state, bonzo: reserve, v2: v2Quotes, need };
 }

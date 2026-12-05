@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { isCanonicalAccountId } from './account-key.ts';
 import { readEstimateFile } from './read-estimate-file.ts';
-import { readPolicy, route } from './treasury-decision.ts';
+import { blockTimeNs, readPolicy, route } from './treasury-decision.ts';
 import { chooseTreasuryAction } from './treasury-mandate.ts';
 import { bonzo, observeTreasury } from './treasury-observer.ts';
 import type { TreasuryObservation } from './treasury-observer.ts';
 import { positiveTinybar } from './tinybar.ts';
+import { VENUES } from './treasury-venues.ts';
+import type { Venue } from './treasury-venues.ts';
 
 type Policy = ReturnType<typeof readPolicy>;
 type Source = 'mainnet_read_only' | 'fixture';
@@ -34,57 +37,161 @@ function bonzoOption(observation: TreasuryObservation) {
   return { ...base, status: 'not_selected', reasons: ['objective_requires_usdc'], reserve };
 }
 
+// Venues for one size may disagree by at most this much before the agent distrusts both quotes.
+export const MAX_VENUE_DIVERGENCE_BPS = 150n;
+// Reasons that belong to the size or the account, not to one venue's quote.
+const SIZE_REASONS = new Set(['spend_limit', 'hbar_reserve_floor', 'treasury_balance_unavailable', 'stale_quote',
+  'invalid_block_time', 'insufficient_pool_liquidity']);
+
+const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+
+type Decide = { venues?: readonly Venue[] };
+
 export function decideTreasury(
   policy: Policy, account: string, amounts: readonly string[], observation: TreasuryObservation,
-  source: Source, nowMs: number,
+  source: Source, nowMs: number, { venues = ['saucerswap-v1', 'saucerswap-v2'] }: Decide = {},
 ) {
   if (!isCanonicalAccountId(account) || !account.startsWith('0.0.')) throw new RangeError('Expected a 0.0.N account.');
   const state = typeof observation.account === 'string' ? null : observation.account;
   const blockers = accountBlockers(policy, observation);
+  const need = observation.need ?? null;
+  const sizes = need?.amount_in_tinybar && !amounts.includes(need.amount_in_tinybar) && amounts.length < 4
+    ? [...amounts, need.amount_in_tinybar] : [...amounts];
   // The observed balance replaces the operator's static figure; the treasury account receives the USDC.
   const mandate = chooseTreasuryAction(
     { ...policy, available_tinybar: state?.hbar_tinybar ?? null, recipient: account },
-    amounts, observation.quotes, source, nowMs,
+    sizes, observation.quotes, source, nowMs,
   ).report;
+  const quote = typeof observation.quotes === 'string' ? null : observation.quotes[0];
+  const reserveHbar = quote ? BigInt(quote.whbar_reserve_tinybar) : 0n;
+  const reserveUsdc = quote ? BigInt(quote.usdc_reserve_atomic) : 0n;
+  const blockTime = quote ? blockTimeNs(quote.block_timestamp) : null;
+  const deadline = blockTime === null ? null : Number((() => {
+    const byQuote = blockTime + BigInt(policy.max_quote_age_seconds) * 1_000_000_000n;
+    const byTtl = BigInt(nowMs) * 1_000_000n + BigInt(policy.intent_ttl_seconds) * 1_000_000_000n;
+    return (byQuote < byTtl ? byQuote : byTtl) / 1_000_000_000n;
+  })());
+  const fee = BigInt(policy.max_network_fee_tinybar);
+  const feeUsdc = quote ? ceilDiv(fee * reserveUsdc, reserveHbar) : 0n;
+  const slip = BigInt(policy.max_slippage_bps);
+  const deficit = need ? BigInt(need.deficit_usdc_atomic) : null;
 
-  const swaps = mandate.candidates.map(candidate => {
-    const reasons = candidate.decision === 'conditional_proposal'
-      ? blockers : [...candidate.reasons, ...blockers];
-    return {
-      option: 'saucerswap_v1_hbar_to_usdc',
-      protocol: route.protocol,
-      contract: route.router,
-      amount_in_tinybar: candidate.amount_in_tinybar,
-      status: reasons.length ? 'blocked' : 'eligible',
-      reasons: reasons.length ? [...new Set(reasons)] : ['policy_limits_met'],
-      estimate: candidate.estimate,
-    };
+  const options = mandate.candidates.flatMap(candidate => {
+    const amount = BigInt(candidate.amount_in_tinybar);
+    const mid = quote ? amount * reserveUsdc / reserveHbar : 0n;
+    const sizeReasons = candidate.reasons.filter(reason => SIZE_REASONS.has(reason) ||
+      reason.startsWith('provider_'));
+    const v1Out = quote && typeof observation.quotes !== 'string'
+      ? BigInt(observation.quotes.find(q => q.quoted_in_tinybar === candidate.amount_in_tinybar)!.quoted_out_usdc_atomic)
+      : null;
+    const v2Raw = typeof observation.v2 === 'object' ? observation.v2[candidate.amount_in_tinybar] : undefined;
+    const v2Out = v2Raw === undefined ? null : BigInt(v2Raw);
+    const divergence = v1Out !== null && v2Out !== null && v1Out > 0n && v2Out > 0n
+      ? ceilDiv((v1Out > v2Out ? v1Out - v2Out : v2Out - v1Out) * 10_000n, v1Out > v2Out ? v1Out : v2Out) : null;
+
+    return venues.map(venue => {
+      const out = venue === 'saucerswap-v1' ? v1Out : v2Out;
+      const venueReasons: string[] = venue === 'saucerswap-v1'
+        ? candidate.reasons.filter(reason => !SIZE_REASONS.has(reason) && reason !== 'policy_limits_met' &&
+          reason !== 'owner_approval_required')
+        : out === null ? [typeof observation.v2 === 'string' ? observation.v2 : 'venue_not_observed'] : [];
+      let estimate = null;
+      if (out !== null && quote) {
+        const minOut = ceilDiv(out * (10_000n - slip), 10_000n);
+        const net = minOut - feeUsdc;
+        // Cost against the V1 mid price, venue fee included; impact is that cost minus the venue fee.
+        const costBps = mid > out ? ceilDiv((mid - out) * 10_000n, mid) : 0n;
+        const impactBps = costBps > BigInt(VENUES[venue].fee_bps) ? costBps - BigInt(VENUES[venue].fee_bps) : 0n;
+        estimate = {
+          quoted_out_usdc_atomic: out.toString(),
+          minimum_out_usdc_atomic: minOut.toString(),
+          net_at_limits_usdc_atomic: net.toString(),
+          cost_vs_mid_bps: Number(costBps),
+          price_impact_bps: Number(impactBps),
+          venue_divergence_bps: divergence === null ? null : Number(divergence),
+        };
+        if (venue === 'saucerswap-v2') {
+          if (out === 0n || net < BigInt(policy.min_net_usdc_atomic)) venueReasons.push('net_below_floor');
+          if (impactBps > BigInt(policy.max_price_impact_bps)) venueReasons.push('price_impact_limit');
+        }
+      }
+      if (divergence !== null && divergence > MAX_VENUE_DIVERGENCE_BPS) venueReasons.push('venue_price_divergence');
+      if (deficit !== null && deficit <= 0n) venueReasons.push('usdc_target_met');
+      const reasons = [...new Set([...sizeReasons, ...venueReasons, ...blockers])];
+      return {
+        option: `${venue.replace('-', '_')}_hbar_to_usdc`,
+        venue,
+        contract: VENUES[venue].router,
+        amount_in_tinybar: candidate.amount_in_tinybar,
+        need_based: candidate.amount_in_tinybar === need?.amount_in_tinybar,
+        status: reasons.length ? 'blocked' : 'eligible',
+        reasons: reasons.length ? reasons : ['policy_limits_met'],
+        estimate,
+      };
+    });
   });
-  // The smallest eligible size meets the USDC floor while committing the least HBAR.
-  const selected = swaps.find(option => option.status === 'eligible');
-  const intent = selected && mandate.intent?.amount_in_tinybar === selected.amount_in_tinybar
-    ? { ...mandate.intent, payer_account: account, recipient_evm: state!.evm_address } : null;
-  const observedQuote = typeof observation.quotes === 'string' ? null : observation.quotes[0];
 
+  // Size: with a USDC target, the smallest eligible size whose guaranteed output covers the shortfall;
+  // otherwise the smallest eligible size. Venue: the higher guaranteed output for that size.
+  const eligible = options.filter(option => option.status === 'eligible');
+  const covers = (option: typeof options[number]) =>
+    deficit === null || BigInt(option.estimate!.minimum_out_usdc_atomic) >= deficit;
+  const pool = eligible.some(covers) ? eligible.filter(covers) : eligible;
+  const smallest = pool.reduce<bigint | null>((min, option) =>
+    min === null || BigInt(option.amount_in_tinybar) < min ? BigInt(option.amount_in_tinybar) : min, null);
+  const contenders = pool.filter(option => smallest !== null && BigInt(option.amount_in_tinybar) === smallest)
+    .sort((a, b) => Number(BigInt(b.estimate!.minimum_out_usdc_atomic) - BigInt(a.estimate!.minimum_out_usdc_atomic)));
+  const chosen = contenders[0];
+  const runnerUp = chosen && options.find(option => option !== chosen &&
+    option.amount_in_tinybar === chosen.amount_in_tinybar && option.estimate);
+
+  const intent = chosen && deadline !== null && state && quote ? {
+    scope: source,
+    action: 'swap_exact_hbar_for_usdc',
+    venue: chosen.venue,
+    network: route.network,
+    router: VENUES[chosen.venue].router,
+    pool: VENUES[chosen.venue].pool,
+    input_asset: route.input_asset,
+    output_asset: route.output_asset,
+    amount_in_tinybar: chosen.amount_in_tinybar,
+    maximum_network_fee_tinybar: policy.max_network_fee_tinybar,
+    maximum_total_debit_tinybar: (BigInt(chosen.amount_in_tinybar) + fee).toString(),
+    minimum_out_usdc_atomic: chosen.estimate!.minimum_out_usdc_atomic,
+    recipient: account,
+    deadline_unix_s: deadline,
+    quote_block_hash: quote.block_hash,
+    payer_account: account,
+    recipient_evm: state.evm_address,
+  } : null;
+
+  const why = [];
+  if (chosen) {
+    why.push(deficit !== null && covers(chosen) ? 'covers_usdc_shortfall' : 'smallest_eligible_amount');
+    if (deficit !== null && !covers(chosen)) why.push('partial_cover');
+    why.push(runnerUp ? 'best_execution_across_venues' : 'only_eligible_venue', 'owner_approval_required');
+  }
   const report = {
     kind: 'treasury_agent_decision_v1',
     source,
     evaluated_at: new Date(nowMs).toISOString(),
     network: route.network,
-    block: observedQuote && {
-      number: observedQuote.block_number, hash: observedQuote.block_hash, timestamp: observedQuote.block_timestamp,
-    },
-    pool: observedQuote && {
-      whbar_reserve_tinybar: observedQuote.whbar_reserve_tinybar, usdc_reserve_atomic: observedQuote.usdc_reserve_atomic,
-    },
+    block: quote && { number: quote.block_number, hash: quote.block_hash, timestamp: quote.block_timestamp },
+    pool: quote && { whbar_reserve_tinybar: quote.whbar_reserve_tinybar, usdc_reserve_atomic: quote.usdc_reserve_atomic },
     account: state ?? { account, failure: observation.account },
+    objective: need,
     decision: intent ? 'proposal' : 'hold',
-    selected: intent ? `saucerswap_v1_hbar_to_usdc:${intent.amount_in_tinybar}` : 'hold',
-    reasons: intent ? ['smallest_eligible_amount', 'owner_approval_required']
-      : [...new Set(swaps.flatMap(option => option.reasons))].sort(),
+    selected: intent ? `${chosen!.option}:${intent.amount_in_tinybar}` : 'hold',
+    reasons: intent ? why : [...new Set(options.flatMap(option => option.reasons))].sort(),
+    best_execution: intent && runnerUp ? {
+      chosen: chosen!.venue, alternative: runnerUp.venue,
+      gain_usdc_atomic: (BigInt(chosen!.estimate!.minimum_out_usdc_atomic) -
+        BigInt(runnerUp.estimate!.minimum_out_usdc_atomic)).toString(),
+    } : null,
     options: [
-      { option: 'hold', status: 'available', reasons: ['no_spend'], limits: 'keeps HBAR; no USDC working capital' },
-      ...swaps,
+      { option: 'hold', status: 'available', reasons: deficit !== null && deficit <= 0n ? ['usdc_target_met'] : ['no_spend'],
+        limits: 'keeps HBAR; no USDC working capital' },
+      ...options,
       bonzoOption(observation),
     ],
     operator_policy: policy,
@@ -101,21 +208,125 @@ export function verifyEvidence(evidence: unknown) {
     value.report.intent_sha256 === (value.report.intent ? sha256(value.report.intent) : null);
 }
 
-if (import.meta.main) {
-  const [command, policyFile, account, ...requested] = process.argv.slice(2);
-  try {
-    if (command !== 'decide' || !policyFile || !isCanonicalAccountId(account)) throw new RangeError();
-    const policy = readPolicy(readEstimateFile(policyFile));
-    const amounts = requested.length ? requested : [policy.amount_in_tinybar];
-    if (amounts.length > 4 || !amounts.every(positiveTinybar) || new Set(amounts).size !== amounts.length) {
-      throw new RangeError();
+const usdc = (atomic: string | null | undefined) => atomic == null ? '—'
+  : (Number(BigInt(atomic)) / 1e6).toFixed(6);
+const hbar = (tinybar: string) => (Number(BigInt(tinybar)) / 1e8).toString();
+
+// A plain-text view of the decision for an operator or a demo; the JSON evidence stays the record.
+export function explain(evidence: ReturnType<typeof decideTreasury>) {
+  const { report } = evidence;
+  const lines = [
+    `NograOS treasury · ${report.network} · block ${report.block?.number ?? '—'} · ${report.evaluated_at}`,
+    `Account ${report.account.account}: ${'hbar_tinybar' in report.account ? hbar(report.account.hbar_tinybar) + ' HBAR, ' +
+      usdc(report.account.usdc_atomic) + ' USDC' : 'unavailable'}`,
+  ];
+  if (report.objective) {
+    lines.push(`Target ${usdc(report.objective.target_usdc_atomic)} USDC · shortfall ${usdc(report.objective.deficit_usdc_atomic)}` +
+      (report.objective.amount_in_tinybar ? ` · needs about ${hbar(report.objective.amount_in_tinybar)} HBAR` : ''));
+  }
+  lines.push('', 'Option                         Size HBAR   Min USDC     Net USDC   Cost bps  Status    Reasons');
+  for (const option of report.options) {
+    const o = option as { option: string; amount_in_tinybar?: string; status: string; reasons: string[];
+      estimate?: { minimum_out_usdc_atomic: string; net_at_limits_usdc_atomic: string; cost_vs_mid_bps: number } | null;
+      need_based?: boolean };
+    const chosen = report.intent && o.amount_in_tinybar === report.intent.amount_in_tinybar &&
+      o.option.startsWith(report.intent.venue.replace('-', '_'));
+    lines.push([
+      ((chosen ? '▶ ' : '  ') + o.option + (o.need_based ? ' *' : '')).padEnd(31),
+      (o.amount_in_tinybar ? hbar(o.amount_in_tinybar) : '—').padStart(9),
+      usdc(o.estimate?.minimum_out_usdc_atomic).padStart(10),
+      usdc(o.estimate?.net_at_limits_usdc_atomic).padStart(12),
+      String(o.estimate?.cost_vs_mid_bps ?? '—').padStart(9),
+      ' ' + (chosen ? 'SELECTED' : o.status).padEnd(9),
+      o.reasons.join(', '),
+    ].join(' '));
+  }
+  lines.push('');
+  if (report.intent) {
+    lines.push(`Decision: swap ${hbar(report.intent.amount_in_tinybar)} HBAR on ${report.intent.venue} ` +
+      `for at least ${usdc(report.intent.minimum_out_usdc_atomic)} USDC (${report.reasons.join(', ')}).`);
+    if (report.best_execution) {
+      lines.push(`Best execution: ${report.best_execution.chosen} beats ${report.best_execution.alternative} by ` +
+        `${usdc(report.best_execution.gain_usdc_atomic)} USDC guaranteed.`);
     }
-    const evidence = decideTreasury(policy, account, amounts, await observeTreasury(account, amounts),
-      'mainnet_read_only', Date.now());
-    console.log(JSON.stringify(evidence, null, 2));
-    process.exitCode = evidence.report.intent ? 0 : 1;
-  } catch {
-    console.error('Usage: node treasury-agent.ts decide POLICY.json ACCOUNT_ID [AMOUNT_TINYBAR ...]');
+    lines.push(`Approve with: node treasury-executor.ts approve EVIDENCE.json ${report.intent_sha256!.slice(0, 12)}`);
+  } else {
+    lines.push(`Decision: hold (${report.reasons.join(', ')}).`);
+  }
+  if (report.objective) lines.push('* sized by the agent from the USDC shortfall');
+  return lines.join('\n');
+}
+
+function parseArgs(args: string[]) {
+  const options: { target?: string; every?: number; out?: string } = {};
+  const rest: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const flag = args[index];
+    if (flag === '--target-usdc' || flag === '--every' || flag === '--out') {
+      const value = args[++index];
+      if (value === undefined) throw new RangeError();
+      if (flag === '--target-usdc') {
+        if (!/^(?:0|[1-9]\d{0,17})$/.test(value)) throw new RangeError();
+        options.target = value;
+      } else if (flag === '--every') {
+        if (!/^[1-9]\d{0,4}$/.test(value) || Number(value) < 15) throw new RangeError();
+        options.every = Number(value);
+      } else options.out = value;
+    } else rest.push(flag);
+  }
+  return { options, rest };
+}
+
+async function decideLive(policy: Policy, account: string, amounts: string[], target?: string) {
+  const observation = await observeTreasury(account, amounts, undefined, fetch, 8_000,
+    { targetUsdcAtomic: target, slippageBps: policy.max_slippage_bps });
+  return decideTreasury(policy, account, amounts, observation, 'mainnet_read_only', Date.now());
+}
+
+const usage = `Usage:
+  node treasury-agent.ts decide POLICY.json ACCOUNT_ID [--target-usdc ATOMIC] [AMOUNT_TINYBAR ...]
+  node treasury-agent.ts explain EVIDENCE.json
+  node treasury-agent.ts watch POLICY.json ACCOUNT_ID --every SECONDS --out EVIDENCE.json [--target-usdc ATOMIC] [AMOUNT ...]`;
+
+if (import.meta.main) {
+  const [command, ...args] = process.argv.slice(2);
+  try {
+    if (command === 'explain') {
+      if (args.length !== 1) throw new RangeError();
+      const evidence = JSON.parse(readFileSync(args[0], 'utf8'));
+      if (!verifyEvidence(evidence)) throw new RangeError('evidence_hash_mismatch');
+      console.log(explain(evidence));
+    } else if (command === 'decide' || command === 'watch') {
+      const { options, rest: [policyFile, account, ...requested] } = parseArgs(args);
+      if (!policyFile || !isCanonicalAccountId(account) || (command === 'watch') !== (options.every !== undefined) ||
+          (command === 'watch' && !options.out)) throw new RangeError();
+      const policy = readPolicy(readEstimateFile(policyFile));
+      const amounts = requested.length ? requested : [policy.amount_in_tinybar];
+      if (amounts.length > (options.target ? 3 : 4) || !amounts.every(positiveTinybar) ||
+          new Set(amounts).size !== amounts.length) throw new RangeError();
+      if (command === 'decide') {
+        const evidence = await decideLive(policy, account, amounts, options.target);
+        console.log(JSON.stringify(evidence, null, 2));
+        process.exitCode = evidence.report.intent ? 0 : 1;
+      } else {
+        // Observe on an interval and stop at the first proposal; the owner still has to approve it.
+        for (;;) {
+          const evidence = await decideLive(policy, account, amounts, options.target);
+          const { report } = evidence;
+          console.log(`${report.evaluated_at} block ${report.block?.number ?? '—'} ${report.decision}: ` +
+            (report.intent ? report.selected : report.reasons.join(', ')));
+          if (report.intent) {
+            writeFileSync(options.out!, JSON.stringify(evidence, null, 2) + '\n');
+            console.log('\n' + explain(evidence));
+            break;
+          }
+          await new Promise(resolve => setTimeout(resolve, options.every! * 1000));
+        }
+      }
+    } else throw new RangeError();
+  } catch (error) {
+    console.error(error instanceof RangeError && error.message === 'evidence_hash_mismatch'
+      ? JSON.stringify({ error: 'evidence_hash_mismatch' }) : usage);
     process.exitCode = 2;
   }
 }
