@@ -21,7 +21,7 @@ async function signNewTransfer() {
   const payment = { ...draft.envelope, payload: { transaction: Buffer.from(signed.toBytes()).toString('base64') } };
   const transactionId = draft.review.transactionId;
   // Prove the replacement is a valid independent payment for the original quote.
-  assert.deepEqual(await verify(payment, payment.accepted), { signedOrderId: expected.orderId, transactionId });
+  assert.deepEqual(await verify(payment, payment.accepted), { signedOrderId: expected.orderId, transactionId, buyerAccount: expected.buyerAccount });
   return { transactionId, signature: Buffer.from(JSON.stringify(payment)).toString('base64') };
 }
 

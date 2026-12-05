@@ -21,6 +21,7 @@ if (process.argv.length !== 4 || !path || !/^[a-zA-Z0-9_-]{1,64}$/.test(orderId)
     console.log(JSON.stringify({
       order_id: orderId, status,
       transaction_id: transactionId && mirrorTransactionId(transactionId) ? transactionId : null,
+      ...(receipt && 'buyer_binding' in receipt ? { buyer_binding: receipt.buyer_binding } : {}),
     }));
     process.exitCode = status === 'settled' ? 0 : status === 'pending_reconciliation' ? 3 : 4;
   } catch {

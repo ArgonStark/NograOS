@@ -123,6 +123,7 @@ test('disposable buyer signs every node-specific body and exact bytes reach host
     }]);
     assert.deepEqual(calls.settle, [{ transaction }]);
     assert.deepEqual(calls.resolved, [buyerAccount]);
+    assert.equal(db.prepare('SELECT buyer_account FROM payment_buyer_bindings WHERE order_id=?').get(quote.orderId)?.buyer_account, buyerAccount);
   } finally {
     db.close();
   }

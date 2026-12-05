@@ -141,6 +141,6 @@ export function createSignedBodyVerifier(
     if (typeof hosted !== 'object' || hosted === null ||
         !('isValid' in hosted) || hosted.isValid !== true ||
         !('payer' in hosted) || hosted.payer !== first.buyer) return null;
-    return { signedOrderId: requirements.extra.orderId, transactionId: first.transactionId };
+    return { signedOrderId: requirements.extra.orderId, transactionId: first.transactionId, buyerAccount: first.buyer };
   };
 }

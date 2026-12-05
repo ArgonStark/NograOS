@@ -52,7 +52,7 @@ const facilitator = {
   async verify(payment, terms) {
     record.run('verify');
     const proof = verifySigned ? await verifySigned(payment, terms)
-      : { signedOrderId: terms.extra.orderId, transactionId: '0.0.20@1700000000.000000001' };
+      : { signedOrderId: terms.extra.orderId, transactionId: '0.0.20@1700000000.000000001', buyerAccount: '0.0.91' };
     if (proof) transactions.set(payment, proof.transactionId);
     return proof;
   },
@@ -221,7 +221,10 @@ class CheckoutHttpTests(CapacityFixture):
     def test_signed_payment_handed_off_by_authenticated_claim(self):
         self.exercise_signed_delivery(worker_claim=True)
 
-    def exercise_signed_delivery(self, *, worker_claim):
+    def test_signed_payment_recovers_from_mirror_then_delivers_privately(self):
+        self.exercise_signed_delivery(worker_claim=True, mirror_recovery=True)
+
+    def exercise_signed_delivery(self, *, worker_claim, mirror_recovery=False):
         order = json.loads((ROOT / "contracts/examples/order.json").read_text())
         order["delivery_window_secs"] = 180
         order_id = order["order_id"]
@@ -259,15 +262,49 @@ class CheckoutHttpTests(CapacityFixture):
             input=json.dumps({"challenge": headers["payment-required"], "expected": expected_terms}).encode()))
         original, fresh = proofs["original"], proofs["fresh"]
         key = json.dumps(proofs["publicKey"])
-        with self.listening(FIXTURE_BUYER_JWK=key) as port:
-            # Drop the connection after the settlement commits, without reading any response.
+        with self.listening("pending" if mirror_recovery else "settled", FIXTURE_BUYER_JWK=key) as port:
+            # Drop the connection after the signed attempt commits, without reading any response.
             with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as buyer:
                 buyer.request("POST", path, headers={"Host": HOST, "Payment-Signature": original["signature"]})
                 until = time.monotonic() + 5
                 status_query = "SELECT status FROM payment_attempts WHERE order_id=?"
-                while self.db.execute(status_query, (order_id,)).fetchone() != ("settled",):
-                    self.assertLess(time.monotonic(), until, "first payment did not settle")
+                expected_status = "pending_reconciliation" if mirror_recovery else "settled"
+                while self.db.execute(status_query, (order_id,)).fetchone() != (expected_status,):
+                    self.assertLess(time.monotonic(), until, "first payment did not reach expected status")
                     time.sleep(0.01)
+
+        if mirror_recovery:
+            # Reopen the ledger in the reconciler after checkout shuts down. Its
+            # in-memory Mirror response must contain the originally signed debit.
+            reconcile = """
+import { DatabaseSync } from 'node:sqlite';
+import { reconcilePayment } from './packages/payments/adapter.ts';
+import { mirrorTransactionId } from './packages/payments/mirror.ts';
+const [file, orderId, transactionId, principal, buyer] = process.argv.slice(1);
+const [seconds, nanos] = transactionId.split('@')[1].split('.');
+const record = {
+  transaction_id: mirrorTransactionId(transactionId),
+  nonce: 0, scheduled: false, name: 'CRYPTOTRANSFER', result: 'SUCCESS',
+  consensus_timestamp: (BigInt(seconds) + 1n).toString() + '.' + nanos,
+  memo_base64: Buffer.from(orderId).toString('base64'),
+  token_transfers: [], nft_transfers: [], staking_reward_transfers: [], charged_tx_fee: 7,
+  transfers: [[buyer, -Number(principal)], ['0.0.10', Number(principal)], ['0.0.20', -7], ['0.0.3', 7]]
+    .map(([account, amount]) => ({account, amount, is_approval: false})),
+};
+const db = new DatabaseSync(file);
+try {
+  const receipt = await reconcilePayment(db, orderId, async () => Response.json({transactions: [record]}));
+  console.log(receipt.status);
+} finally { db.close(); }
+"""
+            args = ["node", "--input-type=module", "-e", reconcile, str(self.file), order_id,
+                    original["transactionId"], admitted["quote"]["amount_atomic"]]
+            self.assertEqual(subprocess.check_output([*args, "0.0.99"], cwd=ROOT, text=True).strip(),
+                             "pending_reconciliation")
+            empty = {"queued": [], "needs_review": [], "missing_tables": []}
+            self.assertEqual(recover_settled(self.db, expected_terms["payTo"], intake_bin), empty)
+            self.assertEqual(subprocess.check_output([*args, expected_terms["buyerAccount"]], cwd=ROOT, text=True).strip(),
+                             "settled")
 
         expected_result = json.loads((ROOT / "contracts/examples/result.json").read_text())
         recipient = expected_terms["payTo"]

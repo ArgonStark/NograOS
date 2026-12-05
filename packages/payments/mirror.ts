@@ -81,15 +81,3 @@ export async function readNativeHbarPayment(read: MirrorNodeReader, transactionI
     return null;
   }
 }
-
-export async function confirmsNativeHbarPayment(
-  read: MirrorNodeReader, transactionId: string, orderId: string, recipient: string, amountAtomic: string,
-): Promise<boolean> {
-  const record = await readNativeHbarPayment(read, transactionId, orderId);
-  if (!record) return false;
-  let credit = 0n;
-  for (const transfer of record.transfers) {
-    if (transfer.account === recipient) credit += transfer.amount;
-  }
-  return credit === BigInt(amountAtomic);
-}

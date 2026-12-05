@@ -30,7 +30,7 @@ const resourceUrl = 'https://worker.example/jobs/' + orderId;
 const quote = {orderId, amountAtomic, resourceUrl, asset:'0.0.0', recipient:'0.0.1234', feePayer:'0.0.5678'};
 let settleCalls = 0;
 const handle = createPaymentEndpoint(quote, {
-  async verify() { return {transactionId: transaction, signedOrderId: orderId}; },
+  async verify() { return {transactionId: transaction, signedOrderId: orderId, buyerAccount: '0.0.91'}; },
   async settle() { settleCalls++; return {success: mode === 'settled', network:'hedera:mainnet', transaction}; },
 }, db);
 let challenge;
