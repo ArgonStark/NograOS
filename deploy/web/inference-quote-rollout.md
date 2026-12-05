@@ -179,3 +179,11 @@ For a separate v2 intake, preserve its database and keep using a lane-aware gate
 ## Loopback rehearsal record
 
 At `91546f2` with Node 24.1.0, Caddy served the staged catalog bytes and the A2A SDK returned the matching catalog at default, opt-in and rollback. The stale reference failed with the expected catalog mismatch. The gateway smoke quoted 5,400 tinybar, observed `available` and then `unavailable` after the heartbeat expired, returned 503 for v2 payment and preserved the v1 quote and authorized result through rollback.
+
+## Inference Market browser preflight
+
+The Inference Market reads the same-origin `GET /contracts/services.json`. With the default catalog, the local profile and pinned Acer benchmark are visible. With the opt-in catalog, the browser adds a v2 quote form and private result reader. Check that the quote form appears only after staging the opt-in pair above. Use the same price and deadline across refreshes, and remove the sampler to observe capacity expiry. The browser has no payment action. It keeps the original per-order bearer in memory through retries and filter changes. Use the [buyer CLI](../../packages/payments/README.md#quote-a-text-inference-order) when recovery must survive closing the tab.
+
+The Acer measurement recorded 306 ms, with 19 prompt tokens and two completion tokens on the pinned Qwen3.5 2B profile. Treat this as a historical result. Current production capacity requires a healthy enrolled sampler, private ingress and the pinned model profile. Use the [separate lane procedure](#stage-a-separate-v2-intake) when extraction must keep its own capacity. A shared queue serialized v1 and v2 even with two model ports in the rehearsal.
+
+External listings use an explicit read-only provider snapshot. To refresh it during review, run `node apps/mission-control/scripts/refresh-rhizo-inference.mjs` and inspect the artifact before publishing. The browser sends no prompts or wallet data to Rhizo. The catalog advertises USD price units, assets and networks. Exact native HBAR amount is established by the provider's x402 challenge. Confirm output reuse, retention, subprocessors and the buyer's data-sharing authority before any supplier execution or cost claim. [Supplier review](../../packages/payments/supplier-input.md) · [Rhizo catalog](https://api.rhizo.reza.dev/v1/models)

@@ -155,7 +155,13 @@ export function Market() {
           <h1>Marketplace</h1>
           <p>Browse NograOS services, check where they run, and find their contracts.</p>
         </div>
-        <nav className="market-links" aria-label="Market resources"><a href="?view=mission">Mission Control</a><a href="?view=identity">Agent identity</a><a href="?view=wallet">Wallet</a><a href={CATALOG}>Catalog JSON</a></nav>
+        <nav className="market-links" aria-label="Market resources">
+          <a className="product-button" href="?view=inference">Inference Market <span aria-hidden="true">→</span></a>
+          <a href="?view=mission">Mission Control</a>
+          <a href="?view=identity">Agent identity</a>
+          <a href="?view=wallet">Wallet</a>
+          <a href={CATALOG}>Catalog JSON</a>
+        </nav>
       </div>
       {failed ? <section className="card error" role="alert">
         <h2>Could not load the service catalog</h2>

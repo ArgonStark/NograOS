@@ -9,6 +9,7 @@ import { fetchResult } from "./result";
 import { fetchSnapshot, isValidOrderId, type RuntimeError } from "./runtime";
 import { parseSnapshotText } from "./snapshot";
 import type { Snapshot, Source } from "./types";
+import "./MissionControl.css";
 
 interface RuntimeView {
   kind: "runtime";
@@ -192,60 +193,63 @@ export function App({ load = fetchSnapshot, loadResult = fetchResult, now = Date
   }
 
   return (
-    <div className="shell">
-      <header className="top">
-        <Brand title="Mission Control" />
-        <div className="top-actions">
-          <a className="market-link" href="?view=market">Market</a>
-          <span className="readonly">Read-only</span>
-          <button type="button" className="btn" onClick={() => fileInput.current?.click()}>
-            Open snapshot…
-          </button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".json,application/json"
-            hidden
-            aria-label="Snapshot file"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) void openFile(file);
-            }}
-          />
-        </div>
-      </header>
-
-      <div className="layout">
-        <aside className="side">
-          <RuntimeForm onOpen={openRuntime} initialOrder={initialOrder ?? ""} />
-          <SamplePicker selectedId={view.kind === "mission" ? view.sampleId : null} onSelect={showDemo} />
-        </aside>
-        <main>
-          {view.kind === "mission" && <MissionView snapshot={view.snapshot} source={view.source} />}
-          {view.kind === "error" && (
-            <section className="card error" role="alert" aria-labelledby="err-h">
-              <h2 id="err-h">Could not open {view.fileName}</h2>
-              <p>Nothing from this file is shown. The mission that was open before has been cleared.</p>
-              <ul className="errors">
-                {view.errors.map((e) => (
-                  <li key={e}>{e}</li>
-                ))}
-              </ul>
-              <button type="button" className="btn" onClick={() => showDemo(DEMO_SAMPLES[0].id)}>
-                Back to demo samples
-              </button>
-            </section>
-          )}
-          {view.kind === "runtime" && (
-            <RuntimePanel
-              view={view}
-              onRefresh={() => openRuntime(view.orderId)}
-              onOpenResult={openResult}
-              onCloseResult={closeResult}
+    <div className="mission-console">
+      <div className="shell">
+        <header className="top">
+          <Brand title="Mission Control" />
+          <div className="top-actions">
+            <a className="market-link" href="?view=market">Market</a>
+            <a className="mission-source-link" href="#mission-sources">Change source</a>
+            <span className="readonly">Read-only</span>
+            <button type="button" className="btn" onClick={() => fileInput.current?.click()}>
+              Open snapshot…
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              aria-label="Snapshot file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void openFile(file);
+              }}
             />
-          )}
-        </main>
+          </div>
+        </header>
+
+        <div className="layout">
+          <aside id="mission-sources" className="side" aria-label="Mission sources">
+            <RuntimeForm onOpen={openRuntime} initialOrder={initialOrder ?? ""} />
+            <SamplePicker selectedId={view.kind === "mission" ? view.sampleId : null} onSelect={showDemo} />
+          </aside>
+          <main id="mission-content" className="mission-workspace">
+            {view.kind === "mission" && <MissionView snapshot={view.snapshot} source={view.source} />}
+            {view.kind === "error" && (
+              <section className="card error" role="alert" aria-labelledby="err-h">
+                <h2 id="err-h">Could not open {view.fileName}</h2>
+                <p>Nothing from this file is shown. The mission that was open before has been cleared.</p>
+                <ul className="errors">
+                  {view.errors.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+                <button type="button" className="btn" onClick={() => showDemo(DEMO_SAMPLES[0].id)}>
+                  Back to demo samples
+                </button>
+              </section>
+            )}
+            {view.kind === "runtime" && (
+              <RuntimePanel
+                view={view}
+                onRefresh={() => openRuntime(view.orderId)}
+                onOpenResult={openResult}
+                onCloseResult={closeResult}
+              />
+            )}
+          </main>
+        </div>
       </div>
     </div>
   );
