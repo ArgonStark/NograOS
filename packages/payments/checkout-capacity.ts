@@ -34,6 +34,12 @@ const baseCheckoutWindow = `
     AND typeof(w.available_until_s)='integer' AND w.available_until_s>=c.deadline_s
     AND NOT EXISTS (SELECT 1 FROM deliveries WHERE state IN ('queued','running') OR order_id=c.order_id)`;
 
+const liveOffer = `h.owner=c.owner AND typeof(h.fresh_until_s)='integer'
+    AND h.fresh_until_s>unixepoch('subsec') AND h.fresh_until_s<=unixepoch()+15
+    AND typeof(h.max_window_s)='integer' AND h.max_window_s BETWEEN 1 AND 300
+    AND json_type(a.request_json,'$.delivery_window_secs')='integer'
+    AND json_extract(a.request_json,'$.delivery_window_secs') BETWEEN 1 AND h.max_window_s`;
+
 export function currentCheckoutWindow(db: DatabaseSync) {
   // Legacy/manual databases have no heartbeat table. Once enrolled, an empty
   // table fails closed even when a previous offer/reservation covers the order.
@@ -41,18 +47,15 @@ export function currentCheckoutWindow(db: DatabaseSync) {
   if (!enrolled) return baseCheckoutWindow;
   return baseCheckoutWindow + `
     AND EXISTS (SELECT 1 FROM worker_offer_heartbeat h JOIN checkout_bindings b ON b.order_id=c.order_id
-      WHERE h.slot=w.slot AND h.owner=c.owner AND h.profile=b.profile_sha
-        AND typeof(h.fresh_until_s)='integer' AND h.fresh_until_s>unixepoch('subsec')
-        AND h.fresh_until_s<=unixepoch()+15
-        AND typeof(h.max_window_s)='integer' AND h.max_window_s BETWEEN 1 AND 300
-        AND json_type(a.request_json,'$.delivery_window_secs')='integer'
-        AND json_extract(a.request_json,'$.delivery_window_secs') BETWEEN 1 AND h.max_window_s)`;
+      WHERE h.slot=w.slot AND h.profile=b.profile_sha AND ${liveOffer})`;
 }
 
-// Called synchronously under the adapter's BEGIN IMMEDIATE. The same lock protects
-// the reservation, admission bytes, worker report and the first attempt insertion.
-export function reserveCheckout(db: DatabaseSync, quote: {orderId: string; amountAtomic: string; asset: string},
-                                profile: string | undefined, acquire: boolean): boolean {
+type CapacityQuote = {orderId: string; amountAtomic: string; asset: string};
+
+// The write path runs under the adapter's BEGIN IMMEDIATE. Preview uses the same
+// admission, sizing and slot conditions with a SELECT and never reserves the slot.
+function checkoutSlot(db: DatabaseSync, quote: CapacityQuote, profile: string | undefined,
+                      acquire: boolean, write: boolean): boolean {
   if (!digest(profile)) return false;
   const row = db.prepare(`SELECT CAST(a.request_json AS BLOB) AS request, CAST(a.snapshot_json AS BLOB) AS snapshot,
       c.request_sha,c.snapshot_sha,
@@ -85,16 +88,35 @@ export function reserveCheckout(db: DatabaseSync, quote: {orderId: string; amoun
   if (!binding && !acquire) return false;
   if (binding && (!record(binding) || binding.request_sha !== row.request_sha || binding.snapshot_sha !== row.snapshot_sha ||
                   binding.profile_sha !== profile)) return false;
-  const slot = db.prepare(`UPDATE worker_capacity SET reserved_order=?, reserved_until_s=? WHERE slot=1
+  const available = `WHERE slot=1
     AND typeof(available_until_s)='integer' AND available_until_s>=? AND ?<=?
     AND ((reserved_order=? AND typeof(reserved_until_s)='integer' AND reserved_until_s>?) OR
       (? AND ((reserved_order IS NULL AND reserved_until_s IS NULL) OR
         (typeof(reserved_order)='text' AND typeof(reserved_until_s)='integer' AND reserved_until_s<=?))))
-    AND NOT EXISTS (SELECT 1 FROM deliveries WHERE state IN ('queued','running') OR order_id=?)`).run(
-      quote.orderId, terms.deadline_unix_s, terms.deadline_unix_s, now + terms.estimated_seconds, terms.deadline_unix_s,
-      quote.orderId, now, Number(acquire), now, quote.orderId);
+    AND NOT EXISTS (SELECT 1 FROM deliveries WHERE state IN ('queued','running') OR order_id=?)`;
+  const args = [terms.deadline_unix_s, now + terms.estimated_seconds, terms.deadline_unix_s,
+    quote.orderId, now, Number(acquire), now, quote.orderId];
+  if (!write) return !!db.prepare('SELECT 1 FROM worker_capacity ' + available).get(...args);
+  const slot = db.prepare('UPDATE worker_capacity SET reserved_order=?, reserved_until_s=? ' + available)
+    .run(quote.orderId, terms.deadline_unix_s, ...args);
   if (!slot.changes) return false;
   if (!binding) db.prepare('INSERT INTO checkout_bindings(order_id,request_sha,snapshot_sha,profile_sha) VALUES(?,?,?,?)')
     .run(quote.orderId, row.request_sha, row.snapshot_sha, profile);
   return true;
+}
+
+export function reserveCheckout(db: DatabaseSync, quote: CapacityQuote, profile: string | undefined, acquire: boolean) {
+  return checkoutSlot(db, quote, profile, acquire, true);
+}
+
+export function previewCheckoutCapacity(db: DatabaseSync, quote: CapacityQuote, profile: string) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_offer_heartbeat' AND type='table'").get()) {
+    return 'worker_not_enrolled';
+  }
+  if (!db.prepare(`SELECT 1 FROM worker_offer_heartbeat WHERE slot=1 AND typeof(fresh_until_s)='integer'
+      AND fresh_until_s>unixepoch('subsec') AND fresh_until_s<=unixepoch()+15`).get()) return 'worker_heartbeat_unavailable';
+  if (!db.prepare(`SELECT 1 FROM worker_offer_heartbeat h CROSS JOIN context_checks c
+      JOIN admissions a USING(order_id) WHERE h.slot=1 AND c.order_id=? AND h.profile=? AND ${liveOffer}`)
+      .get(quote.orderId, profile)) return 'worker_offer_mismatch';
+  return checkoutSlot(db, quote, profile, true, false) ? 'ready' : 'order_capacity_unavailable';
 }

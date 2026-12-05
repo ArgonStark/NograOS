@@ -1,6 +1,7 @@
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -14,6 +15,8 @@ import capacity
 import context_fit
 import extract
 import model_context
+import mission_rpc
+from test_tool_registry import owner_socket
 
 
 class SelectionTests(unittest.TestCase):
@@ -67,6 +70,38 @@ class SelectionTests(unittest.TestCase):
 
     def select(self, context='auto', prompt=3840, output=256):
         return model_context.select_context(self.weights, self.port, context, prompt, output)
+
+    def test_owner_socket_reports_ready_and_offline_without_sending_inputs(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.dict(os.environ, {
+                'XDG_RUNTIME_DIR': tmp, 'XDG_STATE_HOME': tmp, 'NOGRA_AGENT_GGUF': str(self.weights),
+                'NOGRA_AGENT_MODEL': 'nogra-local', 'NOGRA_AGENT_MODEL_PORT': str(self.port)}), owner_socket(Path(tmp)):
+            self.memory['host_available_bytes'] = 1234567
+            ready = mission_rpc.call('model.status', output_tokens=128)
+            self.assertEqual((ready['status'], ready['ready_slots'], ready['context_tokens'],
+                              ready['reserved_output_tokens'], ready['max_prompt_tokens']), ('ready', 1, 4096, 128, 3968))
+            self.assertEqual(ready['memory'], {'host_available_bytes': 1234567})
+            self.assertNotIn(str(self.weights), json.dumps(ready))
+            self.assertEqual(set(self.calls), {'/props', '/slots', '/v1/models'})
+            original = self.weights.read_bytes()
+            self.weights.write_bytes(b'x' * len(original))
+            changed = mission_rpc.call('model.status')
+            self.assertEqual((changed['status'], changed['reason'], changed['context_tokens']),
+                             ('unavailable', 'weights_mismatch', None))
+            self.weights.write_bytes(original)
+            self.calls.clear()
+            for params in ({'url': 'https://example.invalid'}, {'goal': 'PRIVATE'}, {'output_tokens': 257},
+                           {'output_tokens': 0}, {'output_tokens': True}):
+                with self.subTest(params=params), self.assertRaises(ValueError):
+                    mission_rpc.call('model.status', **params)
+            self.assertFalse(self.calls)
+            with socket.socket() as offline:
+                offline.bind(('127.0.0.1', 0))
+                with patch.dict(os.environ, {'NOGRA_AGENT_MODEL_PORT': str(offline.getsockname()[1])}):
+                    result = mission_rpc.call('model.status')
+            self.assertEqual((result['status'], result['context_tokens'], result['max_prompt_tokens'],
+                              result['ready_slots']), ('unavailable', None, None, None))
+            self.assertEqual(result['reserved_output_tokens'], 256)
+            self.assertFalse((Path(tmp) / 'nograos').exists())
 
     def test_auto_and_explicit_budget(self):
         for context, output in [('auto', 256), ('4096', 96)]:

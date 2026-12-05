@@ -4,15 +4,20 @@ import order from "../../../contracts/examples/order.json";
 import result from "../../../contracts/examples/result.json";
 import "./DesktopDemo.css";
 
-type App = "terminal" | "wallet";
+type App = "terminal" | "wallet" | "permissions";
 type IconName = App | "grid" | "close" | "out" | "arrow";
-const labels = { terminal: "Agent Terminal", wallet: "Wallet" };
+const labels = { terminal: "Agent Terminal", wallet: "Wallet", permissions: "Tool permissions" };
 const apps = Object.keys(labels) as App[];
+const grantableTools = [
+  { id: "disk", label: "Disk", detail: "Read available disk space." },
+  { id: "summary", label: "Document summary", detail: "Read the sample attachment." },
+] as const;
 
 function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, React.ReactNode> = {
     terminal: <><path d="m5 7 5 5-5 5m8 0h6" /></>,
     wallet: <><path d="M4 7V5.5L16 3l2 4M3 7h17v13H3zm17 4h-6v5h6" /><circle cx="16.5" cy="13.5" r=".7" /></>,
+    permissions: <><path d="m12 3 7 3v5c0 4-2.5 7.5-7 10-4.5-2.5-7-6-7-10V6z" /><path d="m9 12 2 2 4-4" /></>,
     grid: <>{[5, 14].flatMap(x => [5, 14].map(y => <rect key={x + "-" + y} x={x} y={y} width="5" height="5" rx="1" />))}</>,
     close: <path d="m6 6 12 12M18 6 6 18" />,
     out: <path d="M9 5H5v14h14v-4M13 5h6v6m0-6-9 9" />,
@@ -46,6 +51,37 @@ function Wallet() {
     <div className="nd-wallet-card"><Icon name="wallet" /><span>Account balance</span><strong>— <small>HBAR</small></strong></div>
     <p className="nd-sub">No account is connected in this demo. The read-only wallet shows a public balance when an owner account is configured.</p>
     <a className="nd-link" href="?view=wallet">Open read-only wallet <Icon name="out" /></a>
+  </div>;
+}
+
+function ToolPermissions() {
+  const [grants, setGrants] = useState({ disk: false, summary: false });
+  const selected = grantableTools.filter(tool => grants[tool.id]).map(tool => tool.label);
+
+  return <div className="nd-content nd-permissions">
+    <p className="nd-prompt">Browser simulation</p>
+    <h2>Choose mission tools</h2>
+    <p className="nd-sub">Choose which tools the agent may use to check disk space and summarize an attached document.</p>
+    <fieldset className="nd-grants">
+      <legend>Allow tools for this sample mission</legend>
+      {grantableTools.map(({ id, label, detail }) => <label className="nd-grant" key={id}>
+        <input type="checkbox" checked={grants[id]} aria-labelledby={`nd-tool-${id}`} aria-describedby={`nd-detail-${id}`}
+          onChange={event => {
+            const checked = event.currentTarget.checked;
+            setGrants(current => ({ ...current, [id]: checked }));
+          }} />
+        <span><strong id={`nd-tool-${id}`}>{label}</strong><small id={`nd-detail-${id}`}>{detail}</small></span>
+      </label>)}
+      <label className="nd-grant">
+        <input type="checkbox" disabled aria-labelledby="nd-tool-ram" aria-describedby="nd-detail-ram" />
+        <span><strong id="nd-tool-ram">RAM</strong><small id="nd-detail-ram">Blocked for this mission.</small></span>
+      </label>
+    </fieldset>
+    <p className="nd-grant-status" role="status">Selected tools <strong>{selected.join(", ") || "None"}</strong></p>
+    <dl className="nd-permission-limits">
+      <div><dt>External data transfer</dt><dd>Blocked</dd></div>
+      <div><dt>Spend</dt><dd>0 tinybar</dd></div>
+    </dl>
   </div>;
 }
 
@@ -115,6 +151,11 @@ export default function DesktopDemo() {
     const y = Math.max(0, Math.min(rect.height - frame.offsetHeight, event.clientY - rect.top - drag.current.offset.y));
     setPositions(prev => ({ ...prev, [id]: { x, y } }));
   };
+  const content = {
+    terminal: <Terminal step={step} run={() => setStep(1)} />,
+    wallet: <Wallet />,
+    permissions: <ToolPermissions />,
+  };
   return <main className="nd-desktop" aria-label="NograOS browser desktop" onKeyDown={keyDown}>
     <header className="nd-panel"><div className="nd-brand"><span className="nd-brandmark" aria-hidden="true" />NograOS</div><span className="nd-tag">Browser demo</span><a className="nd-exit" href="./">Exit demo <Icon name="out" /></a></header>
     <div className="nd-stage" ref={stage}>
@@ -129,7 +170,7 @@ export default function DesktopDemo() {
           onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
           <Icon name={id} /><span>{labels[id]}</span><button aria-label={'Close ' + labels[id]} onClick={() => close(id)}><Icon name="close" /></button>
         </div>
-        {id === "terminal" ? <Terminal step={step} run={() => setStep(1)} /> : <Wallet />}
+        {content[id]}
       </section>)}
     </div>
     <footer className="nd-footer">
@@ -137,7 +178,9 @@ export default function DesktopDemo() {
         {launcher && <nav className="nd-launcher" aria-label="Applications"><h2>Applications</h2>{apps.map((id, i) => <button key={id} ref={i === 0 ? launcherFirst : undefined} onClick={() => open(id)}><Icon name={id} />{labels[id]}<Icon name="arrow" /></button>)}</nav>}
         <div className="nd-dock" role="group" aria-label="Desktop dock">
           <button ref={launcherButton} className="nd-apps" aria-label="Applications" aria-expanded={launcher} onClick={() => launcher ? dismissLauncher() : setLauncher(true)} title="Applications"><Icon name="grid" /></button>
-          {apps.map(id => <button key={id} className={'nd-app nd-icon-' + id} aria-label={'Open ' + labels[id]} title={labels[id]} onClick={() => open(id)}><Icon name={id} />{stack.includes(id) && <i aria-hidden="true" />}</button>)}
+          {apps.map(id => <button key={id} className={'nd-app nd-icon-' + id} aria-label={'Open ' + labels[id]} title={labels[id]} onClick={() => open(id)}>
+            <Icon name={id} />{id === "permissions" && <span>{labels[id]}</span>}{stack.includes(id) && <i aria-hidden="true" />}
+          </button>)}
         </div>
       </div>
       <p>Browser simulation · No device access or payments</p>

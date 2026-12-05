@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NograOS Missions
+Comment=Inspect local mission graphs and child capabilities
+Exec=/usr/bin/python3 -B /usr/local/lib/nogra/mission_view.py
+Icon=view-list-tree
+Terminal=false
+Categories=System;Utility;

@@ -17,7 +17,7 @@ Install live-build, debootstrap, cargo, build-essential, Node.js with npm, and q
     sha256sum -c SHA256SUMS
     qemu-system-x86_64 -m 4096 -vga virtio -boot d -cdrom live-image-amd64.hybrid.iso -nic none -serial stdio
 
-Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the GNOME session, open the Mission Control launcher and check the sample order. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Record the source commit, ISO SHA-256, kernel and boot mode with the test result. The live filesystem is ephemeral. Disk installation is a later milestone.
+Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the GNOME session, open the Mission Control launcher and check the sample order. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Record the source commit, ISO SHA-256, kernel and boot mode with the test result. The live session is ephemeral. To install, choose the Debian Installer entry at the boot menu. Its live-installer copies the GNOME filesystem, including the packaged NograOS applications, to the disk you select. Review the disk and partition changes before confirming. The distribution image uses the installer’s interactive partitioner. [Debian Live installer](https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-installer.en.html)
 
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
 
@@ -26,6 +26,19 @@ On a build host without Node.js, run `npm ci && npm run build` in `apps/mission-
 For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample quote and the local Mission Control HTTP readiness marker, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
 
     os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
+
+## GNOME release candidate 2
+
+This Debian 13 amd64 image was built from `831732aa1baa0ea86367ad28bf1b52446a11818e`. It contains GNOME Shell 48.7 and the owner-scoped workspace proposal and test commands. The hybrid ISO is 2,301,689,856 bytes. Its SHA-256 is `9a60b9e7d97b6d1dad7c7a539fdc4f7b900e7acb6e78b84cffb2fd199d0caace`.
+
+| QEMU firmware | Live boot | Debian Installer | Boot from installed disk with ISO removed |
+| --- | --- | --- | --- |
+| PC BIOS | Passed | Passed | Passed |
+| OVMF UEFI | Passed | Passed | Passed |
+
+Each live and installed boot produced the local quote and Mission Control readiness markers. The UEFI guest booted the Debian entry from its installed GPT disk. The ISO checksum passed before and after the install tests. In an installed guest, systemd activated the private owner socket with mode `0600`, and `nogra-shell workspace-test` passed the Python sample in Bubblewrap.
+
+The [GNOME Mission Control capture](../../apps/mission-control/src/media/gnome-session.webp) shows the synthetic `sample-001` quote for 6,600 tinybar. The captured order was awaiting payment and delivery. Physical boot and public ISO download are pending.
 
 ## Verified GNOME live image
 
@@ -40,6 +53,35 @@ To repeat the launcher check, add `--launch` to the headless boot command. Inspe
 A 1,831,075,840-byte Debian 13 amd64 image booted under both QEMU PC BIOS and OVMF UEFI with two vCPUs, 3 GiB of RAM, no attached disk and no network device. The guest ran kernel `6.12.118+deb13-amd64`. Both serial logs reported `NOGRA_DEMO_QUOTE_READY` for the local order `sample-001` with a quote of 4,200 tinybar. The [UEFI desktop capture](xfce-uefi.png) shows the XFCE live session.
 
 The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518dec73299`. The build started from `635dbaf` and resumed from cached stages after correcting the HTTPS mirror and bootstrap CA configuration. The checksum identifies that specific artifact. Physical UEFI boot and disk installation remain separate milestones.
+
+## Private GNOME missions
+
+Open **NograOS Start** from Activities to check the private supervisor socket and the configured loopback model separately. Use **Open Missions** to inspect saved missions, or **Open Nogra Shell** to use the terminal.
+
+In **NograOS Missions**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
+
+Open an exact mission from the Shell with the ID it returned. For example, use a throwaway note you are willing to share with the local planner.
+
+```sh
+mission=$(nogra-shell create 'Report available disk space and summarize my note.' \
+  --allow-tool disk --allow-tool summary --file ./notes.txt |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["mission_id"])')
+nogra-missions --mission-id "$mission" &
+nogra-shell resume "$mission"
+nogra-shell get "$mission"
+```
+
+The graph lists the stored child IDs, roles, allowed tools and states. Select a child to inspect its recorded result and any source excerpt. The Timeline tab reads recorded events over the same Unix socket. Use **Load more events** when a page reaches the reply limit. Older saved missions may have an empty history. When the runtime lacks the timeline method, the window still displays the stored graph and result. Market, Wallet and Identity links open their public pages with a fixed URL.
+
+For a staging check, build `apps/mission-control/dist` and run `sh os/live/install-mission-control.sh "$PWD" "$STAGING_ROOT" "$PWD/apps/mission-control/dist"` from the repository root. Start the staged launchers from a Debian GNOME session with the existing `nogra-supervisor.socket` user unit and the model configured in the same user environment. The desktop programs are installed under `/usr/local`. The web dist stages public assets separately.
+
+After installing the staged files, run the private integration check as a disposable Debian QA user with a user systemd instance, GTK3, `xvfb-run`, `xauth` and `xdotool` available.
+
+```sh
+NOGRA_DISPOSABLE_DEBIAN_QA=1 xvfb-run -a python3 -B os/live/test-native-missions.py
+```
+
+The check uses the installed owner Unix socket and CLI and opens the GTK windows on a virtual display. A deterministic loopback planner makes the Running, Cancelled and recovery states reproducible. The supervisor performs the disk read, checks the supporting excerpt and persists both results and timeline events. Use the normal local model in a GNOME session to check that planner separately.
 
 ## Agent Terminal
 
@@ -70,6 +112,12 @@ The CLI options `--model` and `--model-port` override these values. If the plann
 is unavailable, start the local server with the alias and port shown by the
 terminal, then enter the request again.
 
+For supervised missions on an installed desktop, save the existing measured GGUF and
+loopback endpoint once with `nogra-shell configure-model "$gguf" --port "$model_port"`.
+The user service loads this private selection after login. The owner shell's `model-status`
+command and the GNOME client can request the same `model.status` RPC when needed.
+[Owner configuration and readiness](../../workers/local/README.md#remember-a-local-model-for-the-installed-desktop)
+
 Before building the ISO, run the staged installer preflight with the compiled
 intake CLI and the production Mission Control bundle:
 
@@ -90,6 +138,6 @@ Open **NograOS Inference Market** from GNOME Applications. It reads the service 
 
 The shared buyer client generates the order ID and a fresh per-order bearer. It keeps the session and workload in owner-only files under `$XDG_STATE_HOME/nograos/market-orders` (default `~/.local/state/nograos/market-orders`). **Retry last saved request** reuses the saved workload, ID and credential, including after reopening the application.
 
-The image installs Debian's `nodejs` runtime. The image build compiles the unsigned client from its original source. For an offline builder, prepare both artifacts with `npm ci`, `npm run build` and `npm run build:native-buyer` in `apps/mission-control`, then pass `dist` and `native-dist` as the second and third arguments to `os/live/build.sh`. To exercise only the installed market, run `os/live/install-inference-market.sh SOURCE_ROOT TEMP_STAGE NATIVE_BUYER_DIST` and `xvfb-run -a python3 os/live/test-inference-market.py TEMP_STAGE` on Debian with GTK 3 and Node 20 or later. Adding `--live-quote` submits the documented synthetic question once to the public quote pilot.
+The image installs Debian's `nodejs` runtime. The image build compiles the unsigned buyer and the read-only HOL search CLI from their original sources. Both run on the image's existing Node runtime. The HOL bundle is installed beside the private owner socket handler. For an offline builder, prepare both artifacts with `npm ci`, `npm run build` and `npm run build:native-buyer` in `apps/mission-control`, then pass `dist` and `native-dist` as the second and third arguments to `os/live/build.sh`. To exercise only the installed market, run `os/live/install-inference-market.sh SOURCE_ROOT TEMP_STAGE NATIVE_BUYER_DIST` and `xvfb-run -a python3 os/live/test-inference-market.py TEMP_STAGE` on Debian with GTK 3 and Node 20 or later. Adding `--live-quote` submits the documented synthetic question once to the public quote pilot.
 
 In the installed **NograOS Inference Market**, select **text-inference** to send a prompt to the dedicated local Qwen3.5-2B slot. Set the output token limit and choose **Run on this device**. The result includes generated text, token usage and elapsed time. The prompt stays on the device. The separate **evidence-extraction** form requests a public price in tinybar.

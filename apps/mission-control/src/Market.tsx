@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Brand } from "./components/Brand";
-import { CATALOG, cliExample, contractPath, readServices, type Service } from "./marketCatalog";
+import { CATALOG, cliExample, contractPath, publicInferenceQuote, readServices, type Service } from "./marketCatalog";
 import "./market.css";
 
 function ServiceCard({ service }: { service: Service }) {
   const [copy, setCopy] = useState("");
   const command = cliExample(service);
   const quote = service.public_quote;
+  const inferenceQuote = publicInferenceQuote(service);
   const profile = contractPath(service.input.$ref)?.split("#")[0];
   const title = service.id === "csv-to-records" ? "CSV to records" : service.id.replaceAll("-", " ");
   async function copyCommand(text: string) {
@@ -47,10 +48,19 @@ function ServiceCard({ service }: { service: Service }) {
         <a href={contractPath(quote.instructions)}>Quote contract and curl example</a>
       </details>
     </section>}
+    {inferenceQuote && <section className="market-example" aria-label="Pricing quote">
+      <h3>Pricing quote</h3>
+      <p>The public v2 quote gives a price in tinybar and reports worker capacity at the time of the request.</p>
+      <div className="market-links">
+        <a href={contractPath(inferenceQuote.sample_order)}>Sample v2 quote request (JSON)</a>
+        <a href={contractPath(inferenceQuote.instructions.split("#")[0])}>Quote guide in the order contract (Markdown)</a>
+      </div>
+      <p>Look for the “Text-inference quotes” section in the guide.</p>
+    </section>}
     <div className="market-links">
       {service.id === "csv-to-records"
         ? <span className="muted">Local sample: <code>contracts/{service.sample_input}</code></span>
-        : <a href={contractPath(service.sample_input)}>Sample input</a>}
+        : <a href={contractPath(service.sample_input)}>{service.id === "text-inference" ? "Local sample input" : "Sample input"}</a>}
       {profile && <a href={profile}>Input and output contract</a>}
     </div>
     {!profile && <details className="market-contract">

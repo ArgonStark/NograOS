@@ -1,4 +1,4 @@
-import type { Facilitator } from './adapter.ts';
+import type { Facilitator, Requirements } from './adapter.ts';
 import { amntFeePayer, amntOrigin } from './facilitator-discovery.ts';
 import { readJsonFields } from './json-response.ts';
 import { createSignedBodyVerifier, type AccountKeyResolver } from './signed-body.ts';
@@ -8,11 +8,15 @@ export function createBlocky402Facilitator(
   send: (request: Request) => Promise<Response>,
   timeoutMs = 5_000,
 ): Facilitator {
+  return hostedFacilitator('Blocky402', resolveKey, send, timeoutMs, blockyCredential());
+}
+
+function blockyCredential() {
   const credential = process.env.BLOCKY402_API_KEY;
   if (!credential || credential.length !== 69 || !/^b402_[a-f0-9]{64}$/i.test(credential)) {
     throw new Error('BLOCKY402_API_KEY must contain a Blocky402 mainnet API key');
   }
-  return hostedFacilitator('Blocky402', resolveKey, send, timeoutMs, credential);
+  return credential;
 }
 
 export function createAmntFacilitator(
@@ -21,6 +25,17 @@ export function createAmntFacilitator(
   timeoutMs = 5_000,
 ): Facilitator {
   return hostedFacilitator('AMNT', resolveKey, send, timeoutMs);
+}
+
+export function createHostedVerifyOnly(provider: 'blocky402' | 'amnt', resolveKey: AccountKeyResolver,
+                                       send: (request: Request) => Promise<Response>, timeoutMs = 5_000) {
+  const endpoint = (provider === 'blocky402' ? 'https://api.blocky402.com' : amntOrigin) + '/verify';
+  const sendVerify = (request: Request) => {
+    if (request.method !== 'POST' || request.url !== endpoint) throw new Error('Unsupported verifier request');
+    return send(request);
+  };
+  return provider === 'blocky402' ? hostedFacilitator('Blocky402', resolveKey, sendVerify, timeoutMs, blockyCredential()).verifyOnly :
+    hostedFacilitator('AMNT', resolveKey, sendVerify, timeoutMs).verifyOnly;
 }
 
 function hostedFacilitator(
@@ -68,23 +83,39 @@ function hostedFacilitator(
   }
 
   const verifiedRequests = new WeakMap<object, { body: string; transactionId: string; payer: unknown }>();
-  return {
-    async verify(payment, requirements) {
-      verifiedRequests.delete(payment);
-      if (provider === 'AMNT' && requirements.extra.feePayer !== amntFeePayer) return null;
-      let body = '';
-      let payer: unknown;
-      const verify = createSignedBodyVerifier(resolveKey, async json => {
-        body = json;
-        const result = await post('verify', json);
-        payer = result.get('payer')?.value;
-        return { isValid: result.get('isValid')?.value, payer };
+  async function observeVerification(payment: Record<string, unknown>, requirements: Requirements) {
+    if (provider === 'AMNT' && requirements.extra.feePayer !== amntFeePayer) return null;
+    let body = '';
+    let payer: unknown;
+    let contradictory = false;
+    const verify = createSignedBodyVerifier(resolveKey, async json => {
+      body = json;
+      const result = await post('verify', json);
+      payer = result.get('payer')?.value;
+      contradictory = ['invalidReason', 'invalidMessage'].some(key => {
+        const value = result.get(key)?.value;
+        return value !== undefined && value !== null && value !== '';
       });
-      const proof = await verify(payment, requirements);
-      if (proof) verifiedRequests.set(payment, { body, transactionId: proof.transactionId, payer });
+      return { isValid: result.get('isValid')?.value, payer };
+    });
+    const proof = await verify(payment, requirements);
+    return proof ? { proof, body, payer, contradictory } : null;
+  }
+  return {
+    async verify(payment: Record<string, unknown>, requirements: Requirements) {
+      verifiedRequests.delete(payment);
+      const observed = await observeVerification(payment, requirements);
+      if (!observed) return null;
+      const { proof, body, payer } = observed;
+      verifiedRequests.set(payment, { body, transactionId: proof.transactionId, payer });
       return proof;
     },
-    async settle(payment) {
+    async verifyOnly(...args: Parameters<Facilitator['verify']>) {
+      const observed = await observeVerification(...args);
+      return observed && !observed.contradictory && typeof observed.payer === 'string' ?
+        { isValid: true as const, payer: observed.payer } : null;
+    },
+    async settle(payment: Parameters<Facilitator['settle']>[0]) {
       const verified = verifiedRequests.get(payment);
       if (!verified) throw new Error(`Missing verified ${provider} request`);
       // Consume before awaiting the single POST. The adapter owns the durable

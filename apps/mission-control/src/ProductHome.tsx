@@ -3,7 +3,7 @@ import guestCapture from "./media/gnome-session.webp?inline";
 import "./ProductHome.css";
 
 const source = "https://github.com/ArgonStark/NograOS";
-const bootReport = source + "/blob/31f3928bd4982a3af0ba9768808ac1e6595102c5/os/live/README.md#verified-gnome-live-image";
+const bootReport = source + "/blob/587e63c43a5514fe569b8cc7adf344ba513212c7/os/live/README.md#gnome-release-candidate-2";
 
 export default function ProductHome() {
   return (
@@ -36,8 +36,8 @@ export default function ProductHome() {
           </div>
         </section>
         <section className="os-build os-site-width" aria-labelledby="build-heading">
-          <div><p className="os-kicker">Live image / amd64</p><h2 id="build-heading">The booted desktop</h2><p>Mission Control running inside a GNOME session booted from the NograOS live image in QEMU. This captured session shows a local sample quote.</p><a href={bootReport}>Read the boot report <span aria-hidden="true">↗</span></a></div>
-          <a href={guestCapture} aria-label="Download the full-size capture of the booted GNOME desktop" download="nograos-gnome-session.webp"><img src={guestCapture} width="1280" height="800" loading="lazy" alt="GNOME Activities with Firefox showing the local sample order" /></a>
+          <div><p className="os-kicker">Live image / amd64</p><h2 id="build-heading">The booted desktop</h2><p>See Mission Control running in GNOME with a local sample quote. The release candidate booted, installed and restarted from disk in both BIOS and UEFI virtual machines.</p><a href={bootReport}>Read the boot report <span aria-hidden="true">↗</span></a></div>
+          <a href={guestCapture} aria-label="Download the full-size capture of the booted GNOME desktop" download="nograos-gnome-session.webp"><img src={guestCapture} width="1280" height="800" loading="lazy" alt="GNOME desktop running Mission Control with the local sample quote" /></a>
         </section>
       </main>
     </div>
