@@ -34,6 +34,9 @@ class WalletViewTests(unittest.TestCase):
             self.assertNotIn(PASSPHRASE.decode(), repr((args, kw["env"])))
             result.stdout = json.dumps({**data, "private_key": PASSPHRASE.decode()}).encode()
             self.assertEqual(view.wallet_call("create", secret), {"state": "unavailable"})
+            result.stdout = b'{"state":"live_session"}'
+            self.assertEqual(view.wallet_call("inspect"), {"state": "live_session"})
+            self.assertEqual(view.wallet_call("create", secret), {"state": "live_session"})
             process.reset_mock()
             for bad in (bytearray(b"short"), bytearray(1025), PASSPHRASE):
                 with self.assertRaises(ValueError):

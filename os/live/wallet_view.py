@@ -43,6 +43,8 @@ def wallet_call(operation, secret=None):
         data = json.loads(result.stdout)
     except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
         return unavailable
+    if data == {"state": "live_session"}:
+        return data
     if operation == "inspect" and data == {"state": "absent"}:
         return data
     if (isinstance(data, dict) and set(data) == {"state", "address", "authenticated"}
@@ -128,6 +130,8 @@ def add_local_wallet(parent, body, Gtk, GLib):
             face.show()
         elif state == "absent":
             status.set_text("Create an encrypted key on this device to get a local EVM address.")
+        elif state == "live_session":
+            status.set_text("Open Wallet after installing NograOS to save an encrypted key on this device.")
         elif operation == "create":
             status.set_text("The wallet could not be created. Check local wallet storage before trying again.")
         else:

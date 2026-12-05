@@ -1,5 +1,5 @@
 import { ECDH } from 'node:crypto';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { publicKeyToAddress } from 'viem/accounts';
@@ -39,10 +39,23 @@ async function readPassphrase(target: Buffer) {
   return target.subarray(0, length);
 }
 
+async function liveSession() {
+  if (process.platform !== 'linux') return false;
+  const boot = await readFile('/proc/cmdline', 'utf8');
+  if (boot.split(/\s+/).includes('boot=live')) return true;
+  try {
+    return (await lstat('/run/live/medium')).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function main() {
   const [operation, ...extra] = process.argv.slice(2);
   const ownerUid = process.geteuid?.();
   if ((operation !== 'inspect' && operation !== 'create') || extra.length || !ownerUid) throw new Error('Invalid request.');
+  if (await liveSession()) return { state: 'live_session' };
   const state = process.env.XDG_STATE_HOME;
   const root = resolve(state && isAbsolute(state) ? state : join(homedir(), '.local', 'state'));
   const directory = join(root, 'nograos', 'wallet');
