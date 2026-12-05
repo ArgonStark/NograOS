@@ -1,0 +1,11 @@
+[Unit]
+Description=NograOS read-only Treasury decision on authenticated public observations
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/nograos/treasury-observer.env
+SuccessExitStatus=3
+ExecStart=/usr/bin/node %h/.local/share/nograos/defi-observer/leader-observer.mjs review ${NOGRA_TREASURY_ACCOUNT} %h/.local/share/nograos/defi-observer/input.json %h/.local/share/nograos/defi-observer/state
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+TimeoutStartSec=15
