@@ -81,7 +81,7 @@ def preflight_call(name, owner, years):
         job = subprocess.run(
             [NODE, str(BRIDGE)], input=json.dumps({"name": name, "owner": owner, "years": years}).encode(),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={"HOME": str(Path.home())},
-            cwd="/", timeout=18, check=False,
+            cwd="/", timeout=24, check=False,
         )
         if job.returncode or len(job.stdout) > 4096:
             return {"error": "rpc_unavailable"}
