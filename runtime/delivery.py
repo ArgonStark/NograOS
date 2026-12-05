@@ -96,6 +96,40 @@ def settled_receipt(db, order_id, quote, recipient):
             "transaction_id": row[1]}
 
 
+def verify_checkout_binding(db, order_id):
+    # Legacy ledgers have no checkout binding. Modern reservations bind the
+    # original request and quote bytes before settlement and private delivery.
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='checkout_bindings' AND type='table'").fetchone():
+        return
+    bound = db.execute("""
+        SELECT b.request_sha,b.snapshot_sha,CAST(a.request_json AS BLOB),CAST(a.snapshot_json AS BLOB)
+        FROM checkout_bindings b LEFT JOIN admissions a USING(order_id) WHERE b.order_id=?
+    """, (order_id,)).fetchone()
+    if bound and (not isinstance(bound[2], bytes) or not isinstance(bound[3], bytes)
+                  or hashlib.sha256(bound[2]).hexdigest() != bound[0]
+                  or hashlib.sha256(bound[3]).hexdigest() != bound[1]):
+        raise PaymentConflict("admission bytes differ from checkout binding")
+
+
+def has_matching_paid_receipt(db, order_id, quote):
+    # A paid-delivery row is only a link. Re-read the canonical settlement
+    # before serving the private result so an orphaned or altered link fails closed.
+    paid = db.execute("SELECT transaction_id,receipt_json FROM paid_deliveries WHERE order_id=?",
+                      (order_id,)).fetchone()
+    if paid is None:
+        return False
+    if db.execute("""SELECT COUNT(*) FROM sqlite_schema
+                     WHERE type='table' AND name IN ('payment_orders','payment_attempts')""").fetchone()[0] != 2:
+        return False
+    try:
+        verify_checkout_binding(db, order_id)
+        saved = json.loads(paid[1])
+        receipt = settled_receipt(db, order_id, quote, saved["recipient"])
+        return receipt == saved and paid[0] == receipt["transaction_id"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
 def offer_capacity(db, seconds):
     if not 1 <= seconds <= 86400:
         raise ValueError("availability must be 1 to 86400 seconds")
@@ -141,17 +175,7 @@ def enqueue_transaction(db):
 
 def enqueue(db, order_id, recipient=None, *, intake_bin=None):
     with enqueue_transaction(db):
-        # Legacy ledgers have no checkout binding. For a bound order, verify the exact
-        # bytes before honoring an old queue entry or consuming the reservation.
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='checkout_bindings' AND type='table'").fetchone():
-            bound = db.execute("""
-                SELECT b.request_sha,b.snapshot_sha,CAST(a.request_json AS BLOB),CAST(a.snapshot_json AS BLOB)
-                FROM checkout_bindings b LEFT JOIN admissions a USING(order_id) WHERE b.order_id=?
-            """, (order_id,)).fetchone()
-            if bound and (not isinstance(bound[2], bytes) or not isinstance(bound[3], bytes)
-                          or hashlib.sha256(bound[2]).hexdigest() != bound[0]
-                          or hashlib.sha256(bound[3]).hexdigest() != bound[1]):
-                raise PaymentConflict("admission bytes differ from checkout binding")
+        verify_checkout_binding(db, order_id)
         row = db.execute("SELECT snapshot_json,request_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
         if row is None:
             raise ValueError("unknown admission")
