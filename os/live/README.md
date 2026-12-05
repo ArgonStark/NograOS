@@ -1,6 +1,6 @@
 # NograOS live desktop
 
-The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake records a local sample quote in SQLite. Open **NograOS Mission Control** from Activities to inspect the sample through the local read-only runtime. The guest can run this flow offline.
+The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake records a local sample quote in SQLite. Open **NograOS Browser Sample** from Activities to inspect the sample through the local read-only runtime. The guest can run this flow offline.
 
 Open **NograOS New Mission Quote** from Activities to quote one document of your own. Enter the question, document text, maximum price in tinybar and delivery window, then select **Get quote**. The Rust intake saves the question, document and Guard decision in your account's `$XDG_STATE_HOME/nograos/desktop-missions/orders.sqlite3` (by default under `~/.local/state`). Select **Open in Mission Control** to inspect the saved decision. Keep the form open while using its read-only viewer. Each new form gets a new order ID. This step requests a quote and incurs no charge. State on a live session lasts for the lifetime of its writable storage.
 
@@ -62,7 +62,7 @@ The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518de
 
 Open **NograOS Start** from Activities to check the private supervisor socket and the configured loopback model separately. Use **Open Missions** to inspect saved missions, or **Open Nogra Shell** to use the terminal. The [public Download page](https://nograos.com/#download) identifies the published ISO and its boot report. The [browser desktop](https://nograos.com/?view=desktop) uses its own sample inputs and results.
 
-In **NograOS Missions**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
+In **NograOS Mission Control**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
 
 For a first Disk + Note mission, attach a short UTF-8 note and grant only **Disk** and **Document summary**. The Shell example creates a disposable note, saves the mission ID and opens that exact record in the native viewer.
 
