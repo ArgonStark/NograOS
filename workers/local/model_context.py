@@ -58,7 +58,8 @@ def save_configuration(weights, alias, port):
     # systemd EnvironmentFile requires UTF-8 scalar values and excludes BOM and Unicode noncharacters.
     for ch in weights:
         n = ord(ch)
-        if n < 32 or n == 127 or n == 0xfeff or 0xd800 <= n <= 0xdfff or 0xfdd0 <= n <= 0xfdef or n & 0xffff >= 0xfffe:
+        noncharacter = 0xfdd0 <= n <= 0xfdef or (n & 0xffff) >= 0xfffe
+        if n < 32 or n in (127, 0xfeff) or 0xd800 <= n <= 0xdfff or noncharacter:
             raise ValueError('The GGUF path contains a character unsupported in a model environment file.')
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError('The local model port must be 1..65535.')
