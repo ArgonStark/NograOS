@@ -5,7 +5,7 @@ import { readBoundedText } from './json-response.ts';
 import { route } from './treasury-decision.ts';
 import { readTreasuryAccount } from './treasury-observer.ts';
 import type { AccountState } from './treasury-observer.ts';
-import { readApproval } from './treasury-executor.ts';
+import { readApproval, routerAmountOut } from './treasury-executor.ts';
 import type { Approval, Prepared } from './treasury-executor.ts';
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -70,9 +70,8 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
   const payerNet = payerSum(tx.transfers) - reward;
 
   const succeeded = tx.result === 'SUCCESS' && contract?.result === 'SUCCESS';
-  const words = typeof contract?.call_result === 'string' && /^0x[0-9a-f]{256}$/i.test(contract.call_result)
-    ? contract.call_result.slice(2).match(/.{64}/g).map((word: string) => BigInt('0x' + word)) : null;
-  const callOut = words && words[0] === 32n && words[1] === 2n ? words[3] : null;
+  const callOut = typeof contract?.call_result === 'string'
+    ? routerAmountOut(prepared.venue ?? 'saucerswap-v1', contract.call_result, prepared.payable_tinybar) : null;
   const usdcLogs = (contract?.logs ?? []).filter((log: { address?: string; topics?: string[] }) =>
     log.address?.toLowerCase() === evm(route.output_asset) && log.topics?.[0] === TRANSFER_TOPIC &&
     log.topics?.[2]?.toLowerCase() === topic(approval.recipient_evm));
@@ -81,6 +80,7 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
 
   const checks = [
     { name: 'prepared_within_approval', ok: prepared.payable_tinybar === approval.amount_in_tinybar &&
+      (prepared.venue ?? 'saucerswap-v1') === approval.venue &&
       prepared.contract === approval.router &&
       BigInt(prepared.minimum_out_usdc_atomic) >= BigInt(approval.minimum_out_usdc_atomic) &&
       BigInt(prepared.max_fee_tinybar) <= BigInt(approval.maximum_network_fee_tinybar) &&
@@ -95,7 +95,7 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
   ];
   if (succeeded) {
     checks.push(
-      { name: 'router_spent_exact_input', ok: words?.[2] === amountIn },
+      { name: 'router_result_decoded', ok: callOut !== null },
       { name: 'output_at_least_minimum', ok: callOut !== null && callOut >= BigInt(prepared.minimum_out_usdc_atomic) },
       { name: 'usdc_transfer_log_matches', ok: callOut !== null && logOut === callOut },
     );

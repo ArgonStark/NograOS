@@ -14,10 +14,10 @@ import type { MirrorNodeReader } from './mirror.ts';
 import { decideTreasury, sha256, verifyEvidence } from './treasury-agent.ts';
 import { readPolicy, route } from './treasury-decision.ts';
 import { observeTreasury } from './treasury-observer.ts';
+import { v2AmountOut, v2SwapCalldata, VENUES } from './treasury-venues.ts';
+import type { Venue } from './treasury-venues.ts';
 import type { TreasuryObservation } from './treasury-observer.ts';
 
-// Observed swapExactETHForTokens calls on this router used 143k–205k gas.
-export const SWAP_GAS = 300_000;
 export const MAX_APPROVAL_SECONDS = 900;
 const SWAP_SELECTOR = '7ff36ab5';
 const NODES = ['0.0.3', '0.0.4', '0.0.5'];
@@ -49,6 +49,7 @@ export function createApproval(evidence: Evidence, confirm: string, nowS: number
     evidence_sha256: evidence.evidence_sha256,
     intent_sha256: report.intent_sha256!,
     action: intent.action,
+    venue: intent.venue,
     network: intent.network,
     router: intent.router,
     payer_account: intent.payer_account,
@@ -64,7 +65,7 @@ export function createApproval(evidence: Evidence, confirm: string, nowS: number
   return { approval, approval_sha256: sha256(approval) };
 }
 
-const BOUND_FIELDS = ['action', 'network', 'router', 'payer_account', 'recipient_evm', 'amount_in_tinybar',
+const BOUND_FIELDS = ['action', 'venue', 'network', 'router', 'payer_account', 'recipient_evm', 'amount_in_tinybar',
   'minimum_out_usdc_atomic', 'maximum_network_fee_tinybar', 'maximum_total_debit_tinybar'] as const;
 
 // Every bound must still equal the evidence intent; a recomputed hash alone proves nothing.
@@ -99,7 +100,7 @@ export function freshIntent(approval: Approval, evidence: Evidence, observation:
   if (nowMs >= approval.expires_at_unix_s * 1000) fail('approval_expired');
   const policy = readPolicy(JSON.stringify(evidence.report.operator_policy));
   const { report } = decideTreasury(policy, approval.payer_account, [approval.amount_in_tinybar], observation,
-    'mainnet_read_only', nowMs);
+    'mainnet_read_only', nowMs, { venues: [approval.venue as Venue] });
   const intent = report.intent;
   if (!intent) throw Object.assign(new ExecutorError('fresh_decision_hold'), { reasons: report.reasons });
   if (intent.recipient_evm !== approval.recipient_evm || intent.router !== approval.router) fail('route_changed');
@@ -111,20 +112,27 @@ export function freshIntent(approval: Approval, evidence: Evidence, observation:
 const word = (value: bigint | string) => BigInt(value).toString(16).padStart(64, '0');
 const entity = (id: string) => BigInt(id.split('.')[2]);
 
+// swapExactETHForTokens(amountOutMin, [WHBAR, USDC], to, deadline) on the V1 router.
 export function swapCalldata(intent: Pick<Intent, 'minimum_out_usdc_atomic' | 'recipient_evm' | 'deadline_unix_s'>) {
   const [whbar, usdc] = route.token_path.map(entity);
   return SWAP_SELECTOR + word(intent.minimum_out_usdc_atomic) + word(0x80n) + word(intent.recipient_evm) +
     word(BigInt(intent.deadline_unix_s)) + word(2n) + word(whbar) + word(usdc);
 }
 
+export function venueCalldata(intent: Intent) {
+  return intent.venue === 'saucerswap-v2' ? v2SwapCalldata(intent) : swapCalldata(intent);
+}
+
 export function buildSwap(intent: Intent, approvalSha256: string, validStartMs: number) {
-  const calldata = swapCalldata(intent);
+  const venue = VENUES[intent.venue as Venue] ?? fail('unknown_venue');
+  if (venue.router !== intent.router) fail('route_changed');
+  const calldata = venueCalldata(intent);
   const transactionId = TransactionId.withValidStart(AccountId.fromString(intent.payer_account),
     Timestamp.fromDate(new Date(validStartMs)));
   const memo = `NograOS treasury ${approvalSha256.slice(0, 16)}`;
   const tx = new ContractExecuteTransaction()
-    .setContractId(ContractId.fromString(route.router))
-    .setGas(SWAP_GAS)
+    .setContractId(ContractId.fromString(venue.router))
+    .setGas(venue.gas)
     .setPayableAmount(Hbar.fromTinybars(intent.amount_in_tinybar))
     .setFunctionParameters(Buffer.from(calldata, 'hex'))
     .setMaxTransactionFee(Hbar.fromTinybars(intent.maximum_network_fee_tinybar))
@@ -133,10 +141,18 @@ export function buildSwap(intent: Intent, approvalSha256: string, validStartMs: 
     .setNodeAccountIds(NODES.map(id => AccountId.fromString(id)))
     .freeze();
   return { tx, prepared: {
-    transaction_id: transactionId.toString(), memo, calldata, contract: route.router, gas: SWAP_GAS,
-    payable_tinybar: intent.amount_in_tinybar, max_fee_tinybar: intent.maximum_network_fee_tinybar,
+    transaction_id: transactionId.toString(), memo, venue: intent.venue as Venue, calldata, contract: venue.router,
+    gas: venue.gas, payable_tinybar: intent.amount_in_tinybar, max_fee_tinybar: intent.maximum_network_fee_tinybar,
     minimum_out_usdc_atomic: intent.minimum_out_usdc_atomic, deadline_unix_s: intent.deadline_unix_s,
   } };
+}
+
+// V1 returns uint[] amounts [in, out]; V2 returns multicall bytes[] whose first element is amountOut.
+export function routerAmountOut(venue: Venue, result: string, amountIn: string) {
+  if (venue === 'saucerswap-v2') return v2AmountOut(result);
+  if (!/^0x[0-9a-f]{256}$/i.test(result)) return null;
+  const [offset, length, spent, out] = (result.slice(2).match(/.{64}/g) ?? []).map(value => BigInt('0x' + value));
+  return offset === 32n && length === 2n && spent === BigInt(amountIn) ? out : null;
 }
 export type Prepared = ReturnType<typeof buildSwap>['prepared'];
 
@@ -153,15 +169,12 @@ export async function simulateSwap(prepared: Prepared, fromEvm: string, read: Mi
     }));
     const text = response.body && !response.redirected ? await readBoundedText(response.body, 16 * 1024) : null;
     const body = text === null ? null : JSON.parse(text);
-    if (response.status === 200 && typeof body?.result === 'string' && /^0x[0-9a-f]{256}$/i.test(body.result)) {
-      const words = body.result.slice(2).match(/.{64}/g).map((value: string) => BigInt('0x' + value));
-      const [offset, length, amountIn, amountOut] = words;
-      if (offset === 32n && length === 2n && amountIn === BigInt(prepared.payable_tinybar)) {
-        return amountOut >= BigInt(prepared.minimum_out_usdc_atomic)
-          ? { ok: true as const, amount_out_usdc_atomic: amountOut.toString() }
-          : { ok: false as const, reason: 'below_minimum' };
-      }
-      return { ok: false as const, reason: 'unexpected_result' };
+    if (response.status === 200 && typeof body?.result === 'string') {
+      const amountOut = routerAmountOut(prepared.venue, body.result, prepared.payable_tinybar);
+      if (amountOut === null) return { ok: false as const, reason: 'unexpected_result' };
+      return amountOut >= BigInt(prepared.minimum_out_usdc_atomic)
+        ? { ok: true as const, amount_out_usdc_atomic: amountOut.toString() }
+        : { ok: false as const, reason: 'below_minimum' };
     }
     const detail = body?._status?.messages?.[0]?.detail;
     return { ok: false as const, reason: response.status === 400 && typeof detail === 'string' &&

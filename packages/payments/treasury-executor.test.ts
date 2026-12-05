@@ -15,6 +15,7 @@ import {
 import { sha256, verifyEvidence } from './treasury-agent.ts';
 import { fixtureAccount, fixtureEvm, fixtureMirror, fixtureNow, fixturePolicy, fixtureQuotes } from './treasury-fixtures.ts';
 import { observeTreasury } from './treasury-observer.ts';
+import { v2SwapCalldata } from './treasury-venues.ts';
 
 const nowS = Math.floor(fixtureNow / 1000);
 async function evidenceAt(mirror = {}) {
@@ -250,4 +251,34 @@ test('one approval is claimed once across journal files, and only an owner-signe
     fixtureAccount, read), false);
   assert.equal(await ownerApproved(sha256('other'), signature, fixtureAccount, read), false);
   assert.equal(await ownerApproved(approval_sha256, undefined, fixtureAccount, read), false);
+});
+
+test('a V2 decision executes on the V2 router only, with its own calldata, gas and result decoding', async () => {
+  const v2 = { '10000000000': '9975000' };
+  const { read } = fixtureMirror({ v2 });
+  const observation = await observeTreasury(fixtureAccount, ['10000000000'], undefined, read);
+  const evidence = decideTreasury(readPolicy(JSON.stringify(fixturePolicy)), fixtureAccount, ['10000000000'],
+    observation, 'mainnet_read_only', fixtureNow);
+  assert.equal(evidence.report.intent?.venue, 'saucerswap-v2');
+  const { approval, approval_sha256 } = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS);
+  assert.equal(approval.venue, 'saucerswap-v2');
+  const fresh = freshIntent(approval, evidence, observation, fixtureNow + 1000);
+  assert.equal(fresh.intent.router, '0.0.3949434');
+  const { tx, prepared } = buildSwap(fresh.intent, approval_sha256, fixtureNow - 5000);
+  assert.equal(prepared.contract, '0.0.3949434');
+  assert.equal(prepared.gas, 400_000);
+  assert.equal(prepared.calldata, v2SwapCalldata(fresh.intent));
+  assert.ok(matchesPrepared(Transaction.fromBytes(tx.toBytes()), prepared));
+
+  const word = (value: string | number) => BigInt(value).toString(16).padStart(64, '0');
+  const multicall = (out: string) => async () => Response.json({ result: '0x' + [0x20, 2, 0x40, 0x80, 0x20, out, 0].map(word).join('') });
+  assert.deepEqual(await simulateSwap(prepared, fixtureEvm, multicall('9975000')), { ok: true, amount_out_usdc_atomic: '9975000' });
+  assert.deepEqual(await simulateSwap(prepared, fixtureEvm, multicall('9925124')), { ok: false, reason: 'below_minimum' });
+
+  // V1 turning better after approval does not move an approved V2 swap to another router.
+  const switched = await observeTreasury(fixtureAccount, ['10000000000'], undefined, fixtureMirror({ v2: { '10000000000': '9969006' } }).read);
+  assert.equal(code(() => freshIntent(approval, evidence, switched, fixtureNow + 1000)), 'price_below_approval');
+  const tampered = { approval: { ...approval, venue: 'saucerswap-v1', router: '0.0.3045981' } };
+  assert.equal(code(() => readApproval({ ...tampered, approval_sha256: sha256(tampered.approval) }, evidence)),
+    'approval_evidence_mismatch');
 });
