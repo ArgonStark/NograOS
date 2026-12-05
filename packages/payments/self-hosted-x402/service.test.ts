@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { PrivateKey } from '@hiero-ledger/sdk';
 import { createMainnetAccountKeyResolver } from '../account-key.ts';
-import { signedPayment, type Requirements } from '../adapter.ts';
+import { createPaymentEndpoint, signedPayment, type Requirements } from '../adapter.ts';
 import { prepareBuyerPaymentDraft } from '../buyer-draft.ts';
 import { createPrivateHederaFacilitator } from '../hosted-facilitator.ts';
 import { providerReadiness } from '../provider-readiness.ts';
@@ -240,4 +240,36 @@ test('real order authority binds the saved challenge, worker lease, proof finger
   await writeFile(path('gate'), JSON.stringify(gate));
   db.exec('UPDATE context_checks SET fresh_until=0');
   assert.equal(authorize(orderId, 'settle', fingerprint), null);
+});
+
+test('checkout consumes the private facilitator as a regular provider and replays its receipt', async t => {
+  const f = await fixture();
+  const checkout = new DatabaseSync(':memory:');
+  const internal = new DatabaseSync(':memory:');
+  t.after(() => { checkout.close(); internal.close(); });
+  let submissions = 0;
+  const sdk = officialHederaSdk(sponsor, signer(f), async () => {
+    submissions++;
+    return { transactionId: f.transactionId };
+  });
+  const authorize: OrderAuthority = (id, operation, fingerprint) => {
+    if (id !== orderId) return null;
+    if (operation === 'verify') return { resource, requirements };
+    const attempt = checkout.prepare('SELECT * FROM payment_attempts WHERE order_id=?').get(id);
+    if (attempt?.fingerprint !== fingerprint || attempt.transaction_id !== f.transactionId ||
+        attempt.status !== 'pending_reconciliation') return null;
+    return { resource, requirements, claimedTransactionId: f.transactionId, approvedPayer: buyer, canSubmit: true };
+  };
+  const origin = await loopback(t, origin => createPrivateHederaServer({ origin, token, feePayer: sponsor, recipient, sdk,
+    authorize, resolveKey: f.resolveKey, settlementLedger: internal }));
+  const adapter = createPrivateHederaFacilitator({ origin, token, feePayer: sponsor }, f.resolveKey, fetch);
+  const pay = createPaymentEndpoint({ orderId, resourceUrl: resource, recipient, feePayer: sponsor, asset: ASSET,
+    amountAtomic: requirements.amount }, adapter, checkout);
+  const request = () => new Request(resource, { method: 'POST', headers: { 'Payment-Signature': f.proof } });
+  const first = await pay(request());
+  const retry = await pay(request());
+  assert.equal(first.status, 200);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await first.json(), await retry.json());
+  assert.equal(submissions, 1);
 });
