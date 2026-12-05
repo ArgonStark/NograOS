@@ -117,10 +117,7 @@ def unique_pairs(values):
     return result
 
 
-def read_public_directory(after=None, *, opener=None):
-    if after is not None and not matches(DIGEST, after):
-        raise ValueError("Malformed seller directory cursor.")
-    url = CATALOG if after is None else f"{CATALOG}?after={after}"
+def read_market_json(url, *, opener=None, max_bytes=MAX_BYTES):
     request = Request(url, headers={"Accept": "application/json"}, method="GET")
     opener = build_opener(NoCatalogRedirect()) if opener is None else opener
     deadline = time.monotonic() + TIMEOUT
@@ -128,19 +125,26 @@ def read_public_directory(after=None, *, opener=None):
     with opener.open(request, timeout=TIMEOUT) as response:
         if (response.status != 200 or response.geturl() != url
                 or response.headers.get_content_type() != "application/json"):
-            raise ValueError("Unexpected seller directory response.")
+            raise ValueError("Unexpected market response.")
         while True:
             if time.monotonic() >= deadline:
-                raise TimeoutError("Seller directory timed out.")
-            chunk = response.read1(min(8192, MAX_BYTES + 1 - len(data)))
+                raise TimeoutError("Market request timed out.")
+            chunk = response.read1(min(8192, max_bytes + 1 - len(data)))
             if not chunk:
                 break
             data.extend(chunk)
-            if len(data) > MAX_BYTES:
-                raise ValueError("Seller directory response too large.")
+            if len(data) > max_bytes:
+                raise ValueError("Market request response too large.")
     if time.monotonic() >= deadline:
-        raise TimeoutError("Seller directory timed out.")
-    page = parse_directory(json.loads(data.decode("utf-8"), object_pairs_hook=unique_pairs))
+        raise TimeoutError("Market request timed out.")
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_pairs)
+
+
+def read_public_directory(after=None, *, opener=None):
+    if after is not None and not matches(DIGEST, after):
+        raise ValueError("Malformed seller directory cursor.")
+    url = CATALOG if after is None else f"{CATALOG}?after={after}"
+    page = parse_directory(read_market_json(url, opener=opener))
     if after is not None and (page.next_after == after or any(row.submission_id <= after for row in page.listings)):
         raise ValueError("Repeated seller directory cursor.")
     return page

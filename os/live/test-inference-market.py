@@ -83,6 +83,18 @@ def main():
                                     f"Demo listing {revision}", "Native signed listing fixture.", "inference",
                                     "http:json", "4200", "hedera:mainnet")
             return SellerPage((listing,), cursor if after is None else None)
+        from market_hosted import HostedOffer
+        hosted_reads = []
+        hosted_offline = False
+        hosted_expiry = None
+
+        def read_offers():
+            hosted_reads.append(True)
+            if hosted_offline:
+                raise OSError("fixture offers offline")
+            return (HostedOffer("lab/model-1", 1, "0.0.123", None, 2048, 128, hosted_expiry),)
+
+        module.read_hosted_offers = read_offers
         module.read_public_directory = read_catalog
         module.SELLER_REFRESH_SECONDS = 1
         window = module.create_window()
@@ -187,6 +199,31 @@ def main():
         tabs.set_current_page(0)
         cards['evidence-extraction'].clicked()
         assert submit.is_visible()
+        assert hosted_reads == []
+        cards['text-inference'].clicked()
+        browse, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Browse hosted inference']
+        hosted_status, = [w for w in widgets if w.get_accessible().get_name() == 'Hosted inference status']
+        hosted_refresh, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Refresh offers']
+        guide, = [w for w in widgets if isinstance(w, Gtk.LinkButton)]
+        assert guide.get_uri() == 'https://nograos.com/?view=market&catalog=buyers'
+        hosted_expiry = int(time.time()) + 2
+        module.SELLER_REFRESH_SECONDS = 30
+        browse.clicked()
+        wait_until(lambda: has_label('Available for a Mainnet quote'))
+        assert has_label('0.00000001 HBAR per order · 1 tinybar') and has_label('Recipient 0.0.123')
+        assert has_label('Native HBAR transfer · Buyer pays network fee')
+        wait_until(lambda: hosted_status.get_text().startswith('No hosted inference offers'))
+        assert not has_label('lab/model-1') and len(hosted_reads) == 1
+        hosted_expiry = int(time.time()) + 90
+        hosted_refresh.clicked()
+        wait_until(lambda: has_label('lab/model-1'))
+        hosted_offline = True
+        hosted_refresh.clicked()
+        wait_until(lambda: hosted_status.get_text().startswith('Could not verify'))
+        assert not has_label('lab/model-1')
+        tabs.set_current_page(0)
+        assert browse.is_visible() and len(list(Path(state).rglob('session.json'))) == 1
+        print('GTK hosted offers: native navigation, HBAR and fee terms, expiry, refresh, offline clearing.')
         window.destroy()
 
 
