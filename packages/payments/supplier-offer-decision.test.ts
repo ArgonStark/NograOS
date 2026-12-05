@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { rhizoModel } from './rhizo-catalog.ts';
 import { decideSupplierOffers } from './supplier-offer-decision.ts';
 import { discoverSupplierOffers } from './supplier-offer-discovery.ts';
@@ -136,6 +141,94 @@ test('reprice is a new quote proposal and unaffordable or unknown economics sele
   const unknown = decide([valid], policy, { ...baseCosts, costs: { ...baseCosts.costs, fees: null } });
   assert.equal(unknown.candidates.find(item => item.candidate === 'hol')?.reason, 'unknown_costs');
   assert.equal(decide([valid], policy, { costs: baseCosts.costs }).reason, 'invalid_margin_or_cost_policy');
+});
+
+const unitPolicy = {
+  units: 4, max_age_seconds: 10,
+  local: { basis: 'fixture', observed_at_unix_s: now - 5, valid_until_unix_s: now + 40,
+    delivery_seconds: 10, capacity_units: 4, unit_cost_atomic: '150' },
+};
+const unitPrice = { units: 4, capacity_units: 8, unit_price_atomic: '100', fee_bps: 1, fixed_fee_atomic: '2' };
+const unitQuote = (overrides: Record<string, unknown> = {}) => quote('rhizo', {
+  amount_atomic: '400', buyer_fee_atomic: '3', pricing: unitPrice, ...overrides,
+});
+
+test('the existing CLI ranks exact unit quotes with one rounded fee per order and reports only estimates', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'supplier-unit-decision-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const files = ['admission', 'costs', 'policy', 'offer'].map(name => join(folder, name + '.json'));
+  const offered = unitQuote();
+  const policy = { ...basePolicy, ...unitPolicy, supplier_budget_atomic: '403', approvals: [permit('rhizo', offered)] };
+  [admission, JSON.stringify(baseCosts), JSON.stringify(policy), offered].forEach((value, i) => writeFileSync(files[i], value));
+  const module = fileURLToPath(new URL('./supplier-input-cli.ts', import.meta.url));
+  const clock = 'data:text/javascript,' + encodeURIComponent(`Date.now = () => ${now}000;`);
+  const run = () => {
+    const child = spawnSync(process.execPath, ['--import', clock, module, 'decide', ...files],
+      { encoding: 'utf8', env: { NODE_NO_WARNINGS: '1' } });
+    assert.ifError(child.error);
+    assert.equal(child.stderr, '');
+    assert.equal(child.status, 0);
+    return JSON.parse(child.stdout);
+  };
+  const report = run();
+  assert.deepEqual(report, run());
+  assert.equal(report.units, 4);
+  assert.equal(report.selected, 'rhizo');
+  assert.equal(report.candidates[0].estimate.input_cost_atomic, '600');
+  assert.deepEqual(report.candidates[1].estimate, {
+    principal_atomic: '400', buyer_fee_atomic: '3', input_cost_atomic: '403', delivery_seconds: 5,
+    valid_until_unix_s: now + 9, total_cost_atomic: '5403', minimum_sale_atomic: '6357',
+    estimated_contribution_atomic: '1197',
+  });
+  assert.equal(report.spend_authorized, false);
+  assert.equal(report.realized_profit_atomic, null);
+  assert.equal(report.settlement, 'not_checked');
+  assert.doesNotMatch(JSON.stringify(report), /private-sale|fixture.invalid|0\.0\.39[23]/);
+});
+
+test('metered routes reject mismatched quantities, proof and private data without losing local fallback', () => {
+  const cases: [Record<string, unknown>, string][] = [
+    [{ pricing: { ...unitPrice, units: 3 } }, 'quote_quantity_mismatch'],
+    [{ pricing: { ...unitPrice, capacity_units: 3 } }, 'insufficient_supplier_capacity'],
+    [{ pricing: { ...unitPrice, unit_price_atomic: '101' } }, 'quote_unit_price_mismatch'],
+    [{ buyer_fee_atomic: '2' }, 'quote_unit_price_mismatch'],
+    [{ pricing: { ...unitPrice, fee_bps: 10001 } }, 'invalid_unit_pricing'],
+    [{ pricing: { ...unitPrice, unit_price_atomic: '9223372036854775807' } }, 'quote_unit_price_mismatch'],
+    [{ pricing: null }, 'invalid_unit_pricing'],
+    [{ basis: 'unsigned_preview' }, 'exact_quote_unavailable'],
+    [{ data_scope: 'confidential' }, 'data_scope_not_permitted'],
+  ];
+  for (const [changes, reason] of cases) {
+    const offered = unitQuote(changes);
+    const report = decide([offered], { ...unitPolicy, approvals: [permit('rhizo', offered)] });
+    assert.equal(report.candidates[1].reason, reason);
+    assert.equal(report.selected, 'local');
+  }
+  const offer = unitQuote();
+  assert.equal(decide([offer], unitPolicy).candidates[1].reason, 'owner_approval_missing');
+  assert.equal(decide([offer], { ...unitPolicy, supplier_budget_atomic: '402',
+    approvals: [permit('rhizo', offer)] }).candidates[1].reason, 'above_owner_budget');
+  assert.equal(decide([offer + '\n'], { ...unitPolicy, approvals: [permit('rhizo', offer)] })
+    .candidates[1].reason, 'quote_digest_mismatch');
+  assert.equal(decide([offer], { ...unitPolicy, local: { ...unitPolicy.local, capacity_units: 3 } })
+    .candidates[0].reason, 'insufficient_local_capacity');
+  assert.throws(() => decide([offer], { ...unitPolicy, max_age_seconds: 0 }), /Invalid supplier review policy/);
+});
+
+test('metered eligibility expires at the reported cutoff and equal costs prefer quicker eligible delivery', () => {
+  const offer = unitQuote({ pricing: { ...unitPrice, unit_price_atomic: '150', fee_bps: 0, fixed_fee_atomic: '0' },
+    amount_atomic: '600', buyer_fee_atomic: '0' });
+  const policy = { ...unitPolicy, approvals: [permit('rhizo', offer)] };
+  const atCutoff = decide([offer], policy, baseCosts, now + 8);
+  assert.equal(atCutoff.selected, 'rhizo');
+  assert.equal(atCutoff.candidates[0].reason, 'stale_local_measurement');
+  assert.equal(atCutoff.candidates[1].estimate?.valid_until_unix_s, now + 9);
+  const stale = decide([offer], policy, baseCosts, now + 9);
+  assert.equal(stale.candidates[1].reason, 'stale_supplier_quote');
+  assert.equal(stale.selected, null);
+  assert.equal(decide([offer], policy).selected, 'rhizo');
+  assert.equal(decide([offer], { ...policy, local: { ...policy.local, delivery_seconds: 5 } }).selected, 'local');
+  assert.equal(decide([offer], { ...policy, local: { ...policy.local, delivery_seconds: 4 } }).selected, 'local');
 });
 
 test('reads only anonymous directory and catalog GETs through loopback and keeps prices advertised', async t => {

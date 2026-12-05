@@ -82,6 +82,12 @@ For each offer under review, add an entry under `approvals` in the independent p
 
 The decision checks the owner pin and current offer and approval windows, then verifies enough time remains for both supplier lead time and the quoted NograOS work. The selected candidate is the eligible option with the lowest exact estimated cost. Ties prefer local, then Rhizo, then HOL, then the fixture alternative. When no eligible option meets the current margin, `reprice` identifies a possible new sale quote under the original buyer ceiling; it leaves `selected` null. `valid_until_unix_s` is the exclusive integer-second cutoff for reusing a checked candidate. An offer with mismatched bytes, asset, admission or permissions leaves the local option available if its own checks pass. Exit 0 means an option met the current price, 1 means reprice or deny, and 2 means invalid input. `spend_authorized` is always false and `realized_profit_atomic` remains null.
 
+### Compare a fixed quantity
+
+The same `decide` command accepts two additional owner policy fields together, `units` (1–1,000,000) and `max_age_seconds` (1–3,600). The local route records `capacity_units` and `unit_cost_atomic` in place of its flat `input_cost_atomic`. An external exact offer includes `pricing` with `units`, `capacity_units`, `unit_price_atomic`, `fee_bps` and `fixed_fee_atomic`, alongside its existing `amount_atomic` and `buyer_fee_atomic`. The latter two must match the quantity multiplied by the per-unit price and the percentage fee on the full principal rounded up once, plus any fixed fee.
+
+Both routes must cover the quantity. The external principal and buyer fee together must fit the supplier budget. Among eligible alternatives with the same estimated cost, the shorter delivery wins, followed by the existing local and provider ordering. The reported cutoff includes measurement or offer freshness as well as expiry, approval and the original order deadline. Evaluate the same files again before using a decision. A fresh catalog advertisement still needs an exact reviewed offer and permission for the public rubric. The review stays local and produces estimates.
+
 ### Reproduce the comparison
 
 ```sh
