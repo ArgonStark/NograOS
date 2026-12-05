@@ -21,6 +21,7 @@ export const words = (...values: (string | number | bigint)[]) => values.map(wor
 
 export type MirrorFixture = {
   hbar?: number; usdc?: number | null; slots?: number; frozenReserve?: boolean; deleted?: boolean;
+  key?: { _type: string; key: string };
   status?: (path: string) => number | undefined;
 };
 
@@ -37,6 +38,7 @@ export function fixtureMirror(options: MirrorFixture = {}) {
     if (url.pathname === `/api/v1/accounts/${fixtureAccount}`) {
       return Response.json({
         account: fixtureAccount, deleted, evm_address: fixtureEvm, max_automatic_token_associations: slots,
+        key: options.key ?? null,
         balance: { balance: hbar, timestamp: '1800000001.000000000', tokens: [] },
       });
     }
