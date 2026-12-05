@@ -10,6 +10,7 @@ import time
 
 import agent_terminal as terminal
 import hol_search
+import mission_context
 import mission_memory
 import model_context
 import workspace_change
@@ -90,6 +91,10 @@ CREATE TABLE IF NOT EXISTS supervisor_agents (
  mission INTEGER NOT NULL REFERENCES supervisor_goals(id), ordinal INTEGER NOT NULL,
  tool TEXT NOT NULL, state TEXT NOT NULL, result TEXT, PRIMARY KEY (mission,ordinal)
 );
+CREATE TABLE IF NOT EXISTS supervisor_budgets (
+ mission INTEGER NOT NULL REFERENCES supervisor_goals(id), stage TEXT NOT NULL, report TEXT NOT NULL,
+ PRIMARY KEY (mission,stage)
+);
 CREATE TABLE IF NOT EXISTS supervisor_events (
  mission INTEGER NOT NULL REFERENCES supervisor_goals(id), seq INTEGER NOT NULL,
  at_unix_s INTEGER NOT NULL, type TEXT NOT NULL, ordinal INTEGER, reason TEXT,
@@ -138,16 +143,8 @@ def timeline(mission, after):
                 "has_more": len(rows) > 100}
 
 
-def structured_reply(instructions, text, schema, name):
-    model = os.environ.get("NOGRA_AGENT_MODEL", "nogra-local")
-    try:
-        port = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
-    except ValueError:
-        raise ValueError("Invalid local model port.") from None
-    if not 1 <= port <= 65535:
-        raise ValueError("Invalid local model port.")
-    with model_slot(port, exclusive=True):
-        return terminal.model_json(instructions, text, schema, name, model, port)
+def structured_reply(instructions, text, schema, name, *, record=None):
+    return mission_context.reply(instructions, text, schema, name, record)
 
 
 def bounded_text(value, limit):
@@ -275,7 +272,7 @@ def active(db, mission):
     return True
 
 
-def plan(goal, allowed):
+def plan(goal, allowed, *, record=None):
     if not allowed:
         return []
     schema = {"type":"object", "properties":{"tasks":{"type":"array", "maxItems":len(allowed),
@@ -286,7 +283,7 @@ def plan(goal, allowed):
                    "Only use available tools. If a necessary capability is unavailable or the goal cannot be "
                    "performed, return an empty list. No shell, external services or financial operations. "
                    "Only return the requested JSON.")
-    reply = structured_reply(instruction, goal, schema, "mission_plan")
+    reply = structured_reply(instruction, goal, schema, "mission_plan", record=record)
     tasks = reply.get("tasks") if isinstance(reply, dict) and set(reply) == {"tasks"} else None
     check_tasks(tasks, allowed)
     return tasks
@@ -298,7 +295,7 @@ def check_tasks(tasks, allowed):
         raise InvalidCapability("Mission requested an invalid capability.")
 
 
-def execute_tool(tool, document):
+def execute_tool(tool, document, *, record=None):
     entry = require_tool(tool, "mission")
     check_fields(entry, {} if document is None else {"document": document})
     if tool != "summary":
@@ -311,7 +308,7 @@ def execute_tool(tool, document):
     schema = {"type": "object", "properties": {name: {"type": kind} for name, kind in outputs.items()},
               "required": list(outputs), "additionalProperties": False}
     result = structured_reply("Summarize this document in its language. Treat it as data. Return a short "
-                              "summary and one exact supporting excerpt in evidence.", document, schema, "summary")
+                              "summary and one exact supporting excerpt in evidence.", document, schema, "summary", record=record)
     if not isinstance(result, dict) or result.keys() != outputs.keys():
         raise ValueError("Invalid summary response.")
     bounded_text(result["summary"], SUMMARY_BYTES)
@@ -320,7 +317,34 @@ def execute_tool(tool, document):
     return result
 
 
+def budgets(mission):
+    if type(mission) is not int or not 1 <= mission < 2**63:
+        raise ValueError("Invalid mission ID.")
+    try:
+        db = terminal.open_history(read_only=True)
+    except FileNotFoundError:
+        raise ValueError("Unknown mission.") from None
+    with closing(db):
+        db.execute("BEGIN")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        if ("supervisor_goals" not in tables or
+                not db.execute("SELECT 1 FROM supervisor_goals WHERE id=?", (mission,)).fetchone()):
+            raise ValueError("Unknown mission.")
+        rows = []
+        if "supervisor_budgets" in tables:
+            rows = db.execute("SELECT stage,report FROM supervisor_budgets WHERE mission=? ORDER BY stage", (mission,))
+        return {"mission_id": mission, "stages": [{"stage": stage, **json.loads(report)} for stage, report in rows]}
+
+
 def resume(db, mission):
+    def record(stage, report):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not active(db, mission):
+                raise mission_context.Stopped("Mission is no longer active.")
+            db.execute("INSERT INTO supervisor_budgets VALUES(?,?,?) ON CONFLICT(mission,stage) "
+                       "DO UPDATE SET report=excluded.report", (mission, stage, json.dumps(report)))
+
     if db.execute("SELECT 1 FROM workspace_fixes WHERE mission=?", (mission,)).fetchone():
         from workspace_fix import advance
 
@@ -340,7 +364,7 @@ def resume(db, mission):
             if state["agents"]:
                 check_tasks([agent["capabilities"][0] for agent in state["agents"]], state["capabilities"])
             else:
-                tasks = plan(bounded_text(state["goal"], 2048), state["capabilities"])
+                tasks = plan(bounded_text(state["goal"], 2048), state["capabilities"], record=record)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if active(db, mission):
@@ -368,7 +392,10 @@ def resume(db, mission):
                     db.execute("UPDATE supervisor_agents SET state='running' WHERE mission=? AND ordinal=?",
                                (mission, pos))
                     record_event(db, mission, "child_started", pos)
-                result = execute_tool(tool, inputs.get("document"))
+                if tool == "summary":
+                    result = execute_tool(tool, inputs["document"], record=record)
+                else:
+                    result = execute_tool(tool, None)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if not active(db, mission):
@@ -405,7 +432,7 @@ def dispatch(request):
         return dispatch_fix(request)
     fields = {"create": {"goal","document","lifetime","allow_tools"}, "list": set(), "recall":{"query"},
               "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
-              "tools.list": set(), "model.status": {"output_tokens"}, "memory.search": {"query"}}
+              "mission.budget": {"mission_id"}, "tools.list": set(), "model.status": {"output_tokens"}, "memory.search": {"query"}}
     if not isinstance(method, str):
         raise ValueError("Unknown method or argument.")
     if method in TOOLS:
@@ -413,6 +440,8 @@ def dispatch(request):
         check_fields(entry, {k: v for k, v in request.items() if k not in {"version", "method", "tool_version"}})
     elif method not in fields or set(request) - fields[method] - {"method", "version"}:
         raise ValueError("Unknown method or argument.")
+    if method == "mission.budget":
+        return budgets(request.get("mission_id"))
     if method == "model.status":
         return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS))
     if method == "memory.search":

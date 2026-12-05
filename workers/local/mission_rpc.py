@@ -97,6 +97,7 @@ def cli(argv=None):
     configure.add_argument("--port", type=int, default=8080)
     readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
     readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
+    actions.add_parser("mission-budget", help="read the latest plan and summary token budgets").add_argument("mission_id", type=int)
     events = actions.add_parser("timeline", help="read recorded mission transitions")
     events.add_argument("mission_id", type=int)
     events.add_argument("--after", type=int, default=0, help="return events after this sequence number")
@@ -118,6 +119,8 @@ def cli(argv=None):
         result = call("model.status", output_tokens=args.output_tokens)
     elif args.action == "memory-search":
         result = call("memory.search", query=args.query)
+    elif args.action == "mission-budget":
+        result = call("mission.budget", mission_id=args.mission_id)
     elif args.action == "timeline":
         result = call("timeline", mission_id=args.mission_id, after=args.after)
     elif args.action == "recall":
