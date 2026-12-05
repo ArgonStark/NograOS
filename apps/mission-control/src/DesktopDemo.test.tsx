@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import DesktopDemo from "./DesktopDemo";
+import { publishedIso, verifiedBoot } from "./releaseStatus";
 
 afterEach(() => vi.useRealTimers());
 
@@ -43,7 +44,7 @@ describe("browser desktop", () => {
     expect(wallet).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Close Wallet" }));
     expect(launcher).toHaveFocus();
-    expect(screen.queryAllByRole("region")).toHaveLength(0);
+    expect(screen.queryAllByRole("region", { name: /window$/ })).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Open Agent Terminal" }));
     expect(screen.getByRole("region", { name: "Agent Terminal window" })).toHaveFocus();
   });
@@ -93,5 +94,65 @@ describe("browser desktop", () => {
     expect(panel).not.toBeInTheDocument();
     expect(terminal).toHaveFocus();
     expect(within(terminal).getByRole("status")).toHaveTextContent("Awaiting command");
+  });
+
+  it("drives a labelled sample run from Shell goal through Graph, Tool, Guard to local receipts", () => {
+    vi.useFakeTimers();
+    render(<DesktopDemo />);
+    fireEvent.click(screen.getByRole("button", { name: "Open Agent Graph" }));
+    const graph = within(screen.getByRole("region", { name: "Agent Graph window" }));
+    expect(graph.getByText(/Sample mission · fixture data/)).toBeVisible();
+    expect(graph.getByRole("button", { name: "Inspect Guard" })).toHaveTextContent("Waiting");
+    expect(graph.getByText(/Receipts appear after/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run sample mission" }));
+    expect(graph.getByRole("button", { name: "Inspect Shell goal" })).toHaveTextContent("Done");
+    expect(graph.getByRole("button", { name: "Inspect Tool" })).toHaveTextContent("Running");
+    act(() => vi.advanceTimersByTime(800));
+    act(() => vi.advanceTimersByTime(800));
+    expect(graph.getByRole("button", { name: "Inspect Guard" })).toHaveTextContent("Spend 0 tinybar");
+    expect(graph.getByRole("button", { name: "Inspect Guard" })).toHaveTextContent("Done");
+    const receipts = within(graph.getByRole("region", { name: "Receipts" }));
+    expect(receipts.getAllByText("Local sample receipt · not on-chain")).toHaveLength(2);
+    expect(graph.getByRole("region", { name: "Market quote" })).toHaveTextContent("No quote is requested");
+    expect(screen.getByRole("complementary", { name: "Mission sidebar" })).toHaveTextContent("Complete");
+  });
+
+  it("navigates between windows from the sidebar and graph nodes", () => {
+    render(<DesktopDemo />);
+    const side = within(screen.getByRole("complementary", { name: "Mission sidebar" }));
+    fireEvent.click(side.getByRole("button", { name: "Graph & receipts" }));
+    expect(screen.getByRole("region", { name: "Agent Graph window" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Tool" }));
+    expect(screen.getByRole("region", { name: "Tool permissions window" })).toHaveFocus();
+    fireEvent.click(side.getByRole("button", { name: "Read-only wallet" }));
+    expect(screen.getByRole("region", { name: "Wallet window" })).toHaveFocus();
+    fireEvent.click(side.getByRole("button", { name: "Shell goal" }));
+    expect(screen.getByRole("region", { name: "Agent Terminal window" })).toHaveFocus();
+  });
+
+  it("shows recorded native evidence separately from the browser sample", () => {
+    render(<DesktopDemo />);
+    fireEvent.click(screen.getByRole("button", { name: "Open Agent Graph" }));
+    const recorded = within(screen.getByRole("region", { name: "Recorded native run" }));
+    expect(recorded.getByText(/Physical Debian 13 GNOME session/)).toBeVisible();
+    expect(recorded.getByText(/Inspect mission #5 and code repair #8/)).toBeVisible();
+    expect(recorded.getByRole("link", { name: "Try a live inference quote" })).toHaveAttribute("href", "?view=inference");
+    expect(screen.getByText(/Sample mission · fixture data/)).toBeVisible();
+  });
+
+  it("links real market, identity and verified GNOME release evidence without third-party embeds", () => {
+    const { container } = render(<DesktopDemo />);
+    fireEvent.click(screen.getByRole("button", { name: "Open Agent Graph" }));
+    expect(screen.getByRole("link", { name: "Open Market" })).toHaveAttribute("href", "?view=market");
+    expect(screen.getByRole("link", { name: "Open Identity" })).toHaveAttribute("href", "?view=identity");
+    const release = within(screen.getByRole("region", { name: "Live release" }));
+    expect(release.getByRole("link", { name: "Verified boot report" })).toHaveAttribute("href", verifiedBoot.report);
+    expect(release.getByRole("link", { name: `Download ${publishedIso.version} ISO` })).toHaveAttribute("href", publishedIso.url);
+    expect(release.getByText(/GNOME/)).toBeVisible();
+    container.querySelectorAll("img, script, iframe").forEach(el => {
+      const src = el.getAttribute("src") ?? "";
+      expect(src.startsWith("http")).toBe(false);
+    });
   });
 });
