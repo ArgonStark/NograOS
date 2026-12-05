@@ -16,13 +16,16 @@ from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
-from mission_view_client import (MissionController, MissionReader, SupervisorRejected, SupervisorUnavailable,
-                                 TimelineUnavailable, exchange, socket_request)
+from mission_view_client import (MissionController, MissionReader, OwnerInformation, SupervisorRejected,
+                                 SupervisorUnavailable, TimelineUnavailable, exchange, socket_request)
 
 ROOT = Path(__file__).resolve().parents[2]
 view_spec = spec_from_file_location("mission_view", ROOT / "os/live/mission_view.py")
 view = module_from_spec(view_spec)
 view_spec.loader.exec_module(view)
+owner_view_spec = spec_from_file_location("model_memory_view", ROOT / "os/live/model_memory_view.py")
+owner_view = module_from_spec(owner_view_spec)
+owner_view_spec.loader.exec_module(owner_view)
 
 if os.name == "nt":
     # Read the production dispatcher on Windows without using its Linux locks.
@@ -61,7 +64,14 @@ class MissionViewClientTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         history = self.root / "fixture.sqlite3"
-        self.enterContext(patch.object(supervisor.terminal, "open_history", side_effect=lambda: sqlite3.connect(history)))
+        def open_history(read_only=False):
+            if not read_only:
+                return sqlite3.connect(history)
+            if not history.is_file():
+                raise FileNotFoundError(history)
+            return sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)
+
+        self.enterContext(patch.object(supervisor.terminal, "open_history", side_effect=open_history))
         if os.name == "nt":
             self.enterContext(patch.dict(sys.modules, {"supervisor": supervisor}))
             self.enterContext(patch.object(supervisor, "execution_lock", return_value=nullcontext()))
@@ -73,6 +83,57 @@ class MissionViewClientTests(unittest.TestCase):
 
     def create(self, **args):
         return supervisor.dispatch({"version": 1, "method": "create", **args})["mission_id"]
+
+    def test_owner_information_reads_actual_dispatcher_without_writing_history(self):
+        mission = self.create(goal="Review the maintenance log.", allow_tools=[])
+        history = self.root / "fixture.sqlite3"
+        before = history.read_bytes(), history.stat().st_mtime_ns
+        owner = OwnerInformation(self.read_fixture)
+        with patch.dict(os.environ, {"NOGRA_AGENT_GGUF": ""}):
+            model = owner.model_status()
+        self.assertIn("Model unavailable\nWeights not configured", owner_view.model_text(model))
+        matches = owner.memory_search("  maintenance  ")
+        self.assertIn(f"Supervisor #{mission}", owner_view.matches_text(matches))
+        self.assertIn("Review the maintenance log.", owner_view.matches_text(matches))
+        self.assertEqual(owner_view.matches_text(owner.memory_search("absent")), "No saved missions match this search.")
+        self.assertEqual(before, (history.read_bytes(), history.stat().st_mtime_ns))
+        self.assertEqual(self.requests, [
+            {"version": 1, "method": "model.status"},
+            {"version": 1, "method": "memory.search", "query": "maintenance"},
+            {"version": 1, "method": "memory.search", "query": "absent"},
+        ])
+
+    def test_ready_model_shows_observed_context_and_rejects_malformed_budget(self):
+        status = {"status": "ready", "model_id": "local-profile", "context_tokens": 4096,
+                  "reserved_output_tokens": 256, "max_prompt_tokens": 3840, "ready_slots": 1}
+        request = Mock(return_value=status)
+        owner = OwnerInformation(request)
+        text = owner_view.model_text(owner.model_status())
+        self.assertIn("Model ready · local-profile", text)
+        self.assertIn("Prompt ceiling  3,840 tokens", text)
+        request.assert_called_once_with("model.status")
+        status["max_prompt_tokens"] += 1
+        with self.assertRaisesRegex(ValueError, "Invalid model readiness"):
+            owner.model_status()
+
+    def test_memory_titles_preserve_source_and_reject_invalid_queries_or_responses(self):
+        match = {"source": "supervisor", "mission_id": 1, "goal": "<private>", "status": "completed", "created_at": 123,
+                 "checkpoint": {"last_event_seq": 9, "children": [{"tool": "disk", "state": "completed"}]}}
+        legacy = {**match, "source": "agent_terminal",
+                  "checkpoint": {"last_event_seq": None, "children": [{"tool": "disk", "state": None}]}}
+        request = Mock(return_value={"matches": [match, legacy]})
+        owner = OwnerInformation(request)
+        text = owner_view.matches_text(owner.memory_search("private"))
+        for expected in ("Supervisor #1", "Agent Terminal #1", "<private>", "Last recorded event  9", "state unavailable"):
+            self.assertIn(expected, text)
+        request.reset_mock()
+        for invalid in ("  ", "ی" * 257, "private\x00query"):
+            with self.assertRaisesRegex(ValueError, "512 UTF-8 bytes"):
+                owner.memory_search(invalid)
+        request.assert_not_called()
+        request.return_value = {"matches": [dict(match, checkpoint=None)]}
+        with self.assertRaisesRegex(ValueError, "Invalid memory checkpoint"):
+            owner.memory_search("private")
 
     def test_disk_and_summary_from_real_list_and_get_responses(self):
         mission_id = self.create(goal="Report free disk space and summarize my notes.", document="Library opens at nine.")
@@ -269,6 +330,7 @@ class MissionViewClientTests(unittest.TestCase):
                     (f"/api/orders/{mission_id}/snapshot", 404), ("/api/missions", 404),
                     (f"/api/supervisor/missions/{mission_id}", 404), ("/mission_view.py", 404),
                     ("/fixture.sqlite3", 404), ("/nogra-supervisor.sock", 404),
+                    ("/model_memory_view.py", 404), ("/api/model/status", 404), ("/api/memory/search", 404),
                 ):
                     with self.subTest(path=path):
                         connection = http.client.HTTPConnection(*server.server_address, timeout=3)

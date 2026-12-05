@@ -40,7 +40,7 @@ def exchange(stream, method, **params):
 
 
 def socket_request(method, **params):
-    if method not in {"list", "get", "create", "resume", "cancel", "timeline"}:
+    if method not in {"list", "get", "create", "resume", "cancel", "timeline", "model.status", "memory.search"}:
         raise ValueError("Unsupported native mission request.")
     root = os.environ.get("XDG_RUNTIME_DIR")
     if not root or not Path(root).is_absolute() or not hasattr(socket, "AF_UNIX") or not hasattr(os, "getuid"):
@@ -53,7 +53,7 @@ def socket_request(method, **params):
             if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise SupervisorUnavailable("The supervisor socket must be private to this user.")
         with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(160 if method == "resume" else 10)
+            connection.settimeout(160 if method in {"resume", "model.status"} else 10)
             connection.connect(str(path))
             with connection.makefile("rwb") as stream:
                 return exchange(stream, method, **params)
@@ -195,3 +195,54 @@ class MissionController(MissionReader):
 
     def cancel(self, mission_id):
         return self._mission_request("cancel", mission_id)
+
+
+def memory_query(query):
+    query = query.strip()
+    if not query or "\x00" in query or len(query.encode("utf-8")) > 512:
+        raise ValueError("Enter a search from 1 to 512 UTF-8 bytes.")
+    return query
+
+
+class OwnerInformation:
+    """Read model readiness and saved checkpoint summaries through the owner socket."""
+
+    def __init__(self, request=socket_request):
+        self._request = request
+
+    def model_status(self):
+        status = self._request("model.status")
+        if not isinstance(status, dict):
+            raise ValueError("Invalid model readiness.")
+        if status.get("status") == "unavailable":
+            if isinstance(status.get("reason"), str) and status["reason"]:
+                return status
+        if status.get("status") == "ready":
+            numbers = ("context_tokens", "reserved_output_tokens", "max_prompt_tokens", "ready_slots")
+            if (isinstance(status.get("model_id"), str) and status["model_id"]
+                    and all(type(status.get(key)) is int and status[key] > 0 for key in numbers)
+                    and status["max_prompt_tokens"] + status["reserved_output_tokens"] == status["context_tokens"]):
+                return status
+        raise ValueError("Invalid model readiness.")
+
+    def memory_search(self, query):
+        reply = self._request("memory.search", query=memory_query(query))
+        matches = reply.get("matches") if isinstance(reply, dict) else None
+        if not isinstance(matches, list) or len(matches) > 20:
+            raise ValueError("Invalid memory search response.")
+        for match in matches:
+            if (not isinstance(match, dict) or match.get("source") not in ("supervisor", "agent_terminal")
+                    or not mission_id_valid(match.get("mission_id")) or not timestamp_valid(match.get("created_at"))
+                    or not all(isinstance(match.get(key), str) for key in ("goal", "status"))):
+                raise ValueError("Invalid memory match.")
+            checkpoint = match.get("checkpoint")
+            if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("children"), list):
+                raise ValueError("Invalid memory checkpoint.")
+            seq = checkpoint.get("last_event_seq")
+            if seq is not None and not timeline_cursor_valid(seq):
+                raise ValueError("Invalid memory event cursor.")
+            for child in checkpoint["children"]:
+                if (not isinstance(child, dict) or not isinstance(child.get("tool"), str)
+                        or (child.get("state") is not None and not isinstance(child["state"], str))):
+                    raise ValueError("Invalid memory checkpoint child.")
+        return matches
