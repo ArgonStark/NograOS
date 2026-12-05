@@ -27,11 +27,11 @@ function savedOrder(): Order | null {
 function channelName(offer: Offer) {
   return offer.channel === "x402" ? "x402 wallet signature" : "Native HBAR wallet transfer";
 }
-export function buyerPrompt(offer: Offer) {
-  const terms = `Read ${location.origin}${hostedOfferPath}. Select the current NograOS offer for ${offer.model}. Verify it is available and unexpired on Hedera Mainnet with native HBAR. Ask for my buyer account, prompt, output limit and tinybar ceiling; hosted prompts may go to external inference processors. Generate a private random 32-byte lowercase hex bearer and a fresh mn_ order ID. POST version 2, service_id text-inference, network hedera:mainnet, asset 0.0.0, model, order_id, buyer_account, prompt, max_output_tokens and max_amount_atomic to the advertised same-origin quote_url with Authorization: Bearer. Compare the returned model, order, recipient, amount, fee payer, expiry and channel to the offer and my budget. `;
+export function buyerPrompt(channel: Offer["channel"], model?: string) {
+  const terms = `Read ${location.origin}${hostedOfferPath}. ${model ? `Select the current NograOS offer for ${model}.` : "Ask me to choose an available NograOS model and select its current offer."} Verify it is available and unexpired on Hedera Mainnet with native HBAR. Ask for my buyer account, prompt, output limit and tinybar ceiling; hosted prompts may go to external inference processors. Generate a private random 32-byte lowercase hex bearer and a fresh mn_ order ID. POST version 2, service_id text-inference, network hedera:mainnet, asset 0.0.0, model, order_id, buyer_account, prompt, max_output_tokens and max_amount_atomic to the advertised same-origin quote_url with Authorization: Bearer. Compare the returned model, order, recipient, amount, fee payer, expiry and channel to the offer and my budget. `;
   return (
     terms +
-    (offer.channel === "x402"
+    (channel === "x402"
       ? "Read the unsigned x402 challenge from payment_url. Verify its exact transfer terms and memo. Ask me before using my wallet and submit the signed envelope only once, to that payment URL."
       : "Check the quote memo equals the order ID and the fee payer equals my buyer account. Show me the exact tinybar amount, HBAR equivalent, recipient and expiry. Ask before using my Mainnet wallet. Pay once before expiry and keep the original transaction ID. POST only {transaction_id} to the same-origin claim_url using the original bearer before claim_by_unix_s.") +
     " Use the original bearer at result_url to check the private result. After a timeout or pending response, poll that order and reuse the original transaction when reclaiming. Never pay twice. Match the receipt to the invoice and recompute SHA-256 over the UTF-8 output. Report the settled transaction ID and verified digest."
@@ -230,12 +230,12 @@ export function HostedCheckout({ offer }: { offer?: Offer }) {
               </form>
               <details>
                 <summary>Hosted buyer agent prompt</summary>
-                <pre>{buyerPrompt(offer)}</pre>
+                <pre>{buyerPrompt(offer.channel, offer.model)}</pre>
                 <button
                   type="button"
                   onClick={() =>
                     void run(async () => {
-                      await navigator.clipboard.writeText(buyerPrompt(offer));
+                      await navigator.clipboard.writeText(buyerPrompt(offer.channel, offer.model));
                       setMessage("Agent prompt copied.");
                     })
                   }

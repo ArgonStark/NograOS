@@ -3,6 +3,8 @@ import { boundedJson } from "./inferenceMarketData";
 import { hbar } from "./MarketNetwork";
 import { readMarketRevenue, revenuePath, type MarketRevenue } from "./marketRevenue";
 import { CATALOG } from "./marketCatalog";
+import { buyerPrompt } from "./HostedCheckout";
+import { hostedOfferPath } from "./hostedCheckoutData";
 
 const testnetGuide = "https://github.com/ArgonStark/NograOS/blob/feature/testnet-market-isolation/deploy/web/testnet-json-market.md#buyer";
 const saleCriteria = "https://github.com/ArgonStark/NograOS/blob/4b523a873731c49977e3aadd79b3007d6849f0c5/packages/payments/README.md#qualify-one-externally-paid-invoice";
@@ -87,7 +89,9 @@ export function MarketBuyerGuide() {
         </article>
         <article className="market-card"><h3>Hedera Mainnet · Hosted text inference</h3>
           <p>Choose an available NograOS model to see the HBAR price, recipient and payment channel. The inference catalog also recovers private orders.</p>
-          <div className="market-links"><a href="?view=inference">Browse hosted Mainnet services</a></div>
+          <div className="market-links"><a href="?view=inference">Browse hosted Mainnet services</a>
+            <a href={hostedOfferPath}>Live Mainnet offer API</a></div>
+          <AgentPrompt network="Hosted Mainnet" text={buyerPrompt("hedera_native_transfer")} />
         </article>
       </div>
     </section>
