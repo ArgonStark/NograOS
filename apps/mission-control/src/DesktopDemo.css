@@ -175,3 +175,22 @@
   .nd-dock { flex-direction: row; }
   .nd-launcher { top: auto; bottom: calc(100% + 10px); inset-inline-start: 50%; transform: translateX(-50%); }
 }
+
+.nd-recording {
+  height: auto; min-height: 100svh; overflow: visible; grid-template-rows: 48px auto;
+  background: linear-gradient(140deg, #0f172a, #101b41 52%, #11132f);
+}
+.nd-recording-content { width: min(100% - 32px, 1120px); margin: clamp(24px, 4vw, 56px) auto; }
+.nd-recording-intro { display: flex; justify-content: space-between; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+.nd-recording-intro h1 { font-size: clamp(26px, 4vw, 42px); line-height: 1.15; margin: 0 0 8px; }
+.nd-recording-intro p { margin: 0; color: #b7c1d9; max-width: 62ch; }
+.nd-recording-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 18px 10px; }
+.nd-recording-steps button, .nd-recording-back {
+  padding: 6px 12px; color: #e8ecff; border: 1px solid #939db855; border-radius: 8px; background: #192442;
+}
+.nd-recording-steps button[aria-pressed="true"] { background: #293d84; border-color: #9ab6ff; }
+.nd-recording figure { margin: 0; }
+.nd-recording figure img { display: block; width: 100%; height: auto; border: 1px solid var(--nd-line); border-radius: 12px; }
+.nd-recording figcaption, .nd-recording-proof { color: #b7c1d9; font-size: 13px; margin-block-start: 10px; }
+.nd-recording-proof summary { cursor: pointer; }
+.nd-recording-proof code { overflow-wrap: anywhere; }
