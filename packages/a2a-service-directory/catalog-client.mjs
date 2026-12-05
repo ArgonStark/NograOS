@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Message, SendMessageRequest } from '@a2a-js/sdk';
 import { ClientFactory } from '@a2a-js/sdk/client';
+import inferencePilotPolicy from '../../contracts/text-inference-pilot.json' with { type: 'json' };
 
 export const quoteTransport = Object.freeze({
   mode: 'quote-only', method: 'POST', url: 'https://nograos.com/api/quotes',
@@ -12,6 +13,7 @@ export const inferenceQuote = Object.freeze({
   ...quoteTransport, order_version: 2,
   sample_order: 'examples/text-inference-quote.json', instructions: 'order-v1.md#text-inference-quotes',
 });
+export const inferencePilotLimits = Object.freeze(inferencePilotPolicy);
 
 export async function fetchDirectoryCatalog(origin, factory = new ClientFactory()) {
   const client = await factory.createFromUrl(origin);

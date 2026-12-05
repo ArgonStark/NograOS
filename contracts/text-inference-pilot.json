@@ -1,0 +1,11 @@
+{
+  "policy": "acer-qwen-quote-v1",
+  "model": "nogra-local",
+  "max_prompt_bytes": 128,
+  "max_output_tokens": 32,
+  "min_delivery_window_secs": 60,
+  "max_delivery_window_secs": 120,
+  "estimated_seconds": 12,
+  "estimated_cost_atomic": "12500",
+  "quote_amount_atomic": "15000"
+}

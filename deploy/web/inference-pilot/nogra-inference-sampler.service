@@ -1,0 +1,16 @@
+[Unit]
+Description=NograOS dedicated inference quote sampler
+Requires=nogra-inference-tunnel.service nogra-inference-model.service
+After=nogra-inference-tunnel.service nogra-inference-model.service
+
+[Service]
+EnvironmentFile=%h/.config/nogra-inference/sampler.env
+ExecStart=/usr/bin/python3 -B ${NOGRA_INFERENCE_RELEASE}/runtime/worker_channel.py --port 18876 check-inference-quotes --model-port 18082 --watch
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+Nice=12
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -4,7 +4,7 @@
   "order_id": "inference-example-quote",
   "network": "hedera:mainnet",
   "asset": "0.0.0",
-  "max_amount_atomic": "10000",
+  "max_amount_atomic": "16000",
   "delivery_window_secs": 60,
   "model": "nogra-local",
   "prompt": "Summarize this sentence",

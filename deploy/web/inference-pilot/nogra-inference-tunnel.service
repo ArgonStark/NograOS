@@ -1,0 +1,10 @@
+[Unit]
+Description=NograOS dedicated inference worker loopback tunnel
+
+[Service]
+EnvironmentFile=%h/.config/nogra-inference/tunnel.env
+ExecStart=/usr/bin/ssh -F %h/.config/nogra-inference/ssh.conf -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:18876:127.0.0.1:18876 ${NOGRA_INFERENCE_SSH_HOST}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077

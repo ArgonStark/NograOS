@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { SendMessageRequest } from '@a2a-js/sdk';
-import { fetchDirectoryCatalog, inferenceQuote, quoteTransport } from './catalog-client.mjs';
+import { fetchDirectoryCatalog, inferencePilotLimits, inferenceQuote, quoteTransport } from './catalog-client.mjs';
 
 const origin = new URL(process.argv[2] ?? 'http://127.0.0.1:8767').origin;
 const stagedPath = process.argv[3];
@@ -29,6 +29,10 @@ assert.equal(extraction.public_quote_v2, undefined);
 assert.equal(csv.public_quote_v2, undefined);
 if (inference.public_quote_v2 !== undefined) {
   assert.deepEqual(inference.public_quote_v2, inferenceQuote, 'Invalid text-inference quote-only profile');
+}
+if (inference.inference_quote_limits !== undefined) {
+  assert.ok(inference.public_quote_v2, 'Inference limits require a quote-only profile');
+  assert.deepEqual(inference.inference_quote_limits, inferencePilotLimits, 'Invalid dedicated inference pilot terms');
 }
 for (const service of services) {
   assert.equal(service.purchase_enabled, false, `${service.id} must disable purchase`);

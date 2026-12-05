@@ -111,13 +111,18 @@ async function inferenceObservation(port, token) {
 }
 
 export function buyerGateway({ host, token, intakePort = 18767, inferenceIntakePort, checkoutPort = 18768,
-  checkout = 'disabled', inferenceAvailability = false, ledger }) {
+  checkout = 'disabled', inferenceAvailability = false, inferenceIntakeToken, ledger }) {
   if (!['disabled', 'challenge', 'enabled'].includes(checkout) || typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host) || !/^[A-Za-z0-9]{32,}$/.test(token) || intakePort === checkoutPort) throw Error('Invalid settings');
   if (inferenceIntakePort !== undefined && (!Number.isInteger(inferenceIntakePort) || inferenceIntakePort < 1 ||
       inferenceIntakePort > 65535 || [intakePort, checkoutPort, GATEWAY_PORT].includes(inferenceIntakePort))) {
     throw Error('Invalid inference intake port');
   }
   if (inferenceAvailability && inferenceIntakePort === undefined) throw Error('Availability requires a dedicated inference intake');
+  if (inferenceIntakeToken !== undefined && (inferenceIntakePort === undefined ||
+      !/^[A-Za-z0-9]{32,}$/.test(inferenceIntakeToken) || inferenceIntakeToken === token)) {
+    throw Error('Dedicated inference intake credentials require a separate token and port');
+  }
+  const inferenceToken = inferenceIntakeToken ?? token;
   const permit = rateWindow();
   const newInferenceLane = inferenceIntakePort === undefined ? 'primary-inference' : 'inference';
   const quoteLocks = new Map();
@@ -141,12 +146,12 @@ export function buyerGateway({ host, token, intakePort = 18767, inferenceIntakeP
       if (!isIP(client)) return reply(res, 400);
       if (kind === 'availability') {
         if (!permit(kind, client)) return reply(res, 429, undefined, { 'retry-after': '60' });
-        const worker = await inferenceObservation(inferenceIntakePort, token);
+        const worker = await inferenceObservation(inferenceIntakePort, inferenceToken);
         return reply(res, 200, Buffer.from(JSON.stringify({ version: 1, service_id: 'text-inference',
           model: 'nogra-local', mode: 'quote-only', purchase_enabled: false, worker })));
       }
       const reader = /^Bearer ([a-f0-9]{64})$/.exec(h.authorization ?? '')?.[1];
-      if (!reader || reader === token) return reply(res, 401);
+      if (!reader || reader === token || reader === inferenceToken) return reply(res, 401);
       const digest = createHash('sha256').update(Buffer.from(reader, 'hex')).digest();
       if (!permit(kind, client)) return reply(res, 429, undefined, { 'retry-after': '60' });
       let id = match?.[1];
@@ -171,7 +176,7 @@ export function buyerGateway({ host, token, intakePort = 18767, inferenceIntakeP
         id = order?.order_id;
         if (typeof id !== 'string' || !ORDER.test(id)) return reply(res, 400);
         quoteLane = isInferenceOrder(order) ? newInferenceLane : 'primary';
-        headers = { authorization: `Bearer ${token}`, 'nogra-result-token': reader,
+        headers = { 'nogra-result-token': reader,
           'content-type': 'application/json', 'content-length': String(length) };
       } else if (kind === 'result') {
         headers = { authorization: `Bearer ${reader}` };
@@ -202,6 +207,7 @@ export function buyerGateway({ host, token, intakePort = 18767, inferenceIntakeP
       if (access !== 200 && access !== 201) return reply(res, access);
       let port = lane === 'inference' ? inferenceIntakePort : intakePort;
       if (port === undefined) return reply(res, 503);
+      if (kind === 'quote') headers.authorization = `Bearer ${lane === 'inference' ? inferenceToken : token}`;
       if (kind === 'payment') {
         // A queue restored independently from this ledger can revoke or change a binding.
         const binding = await upstream(port, `/api/orders/${id}/result-binding`, 'HEAD', { authorization: `Bearer ${reader}` });
@@ -258,6 +264,7 @@ if (invokedDirectly()) {
   const server = buyerGateway({ host: process.env.NOGRA_BUYER_HOST, token: process.env.NOGRA_INTAKE_TOKEN ?? '',
     inferenceIntakePort: inferencePort === undefined ? undefined : Number(inferencePort),
     inferenceAvailability: process.env.NOGRA_BUYER_INFERENCE_AVAILABILITY === '1',
+    inferenceIntakeToken: process.env.NOGRA_BUYER_INFERENCE_INTAKE_TOKEN,
     checkout: process.env.NOGRA_BUYER_CHECKOUT ?? 'disabled', ledger });
   server.listen(GATEWAY_PORT, '127.0.0.1');
   process.once('SIGTERM', () => server.close(() => ledger.close()));

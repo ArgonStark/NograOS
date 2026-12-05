@@ -22,6 +22,8 @@ target/debug/nogra-intake --stdin-text-inference orders.sqlite3 < contracts/exam
 
 The provisional estimate is two seconds of overhead, plus one second per started 512 prompt bytes and one second per started 32 requested output tokens. The existing cost, margin, optional operator floor, budget and deadline rules apply. The snapshot adds the version, service, model and output cap. The approved quote is stored locally. The extraction queue rejects this service before inserting a delivery.
 
+Dedicated quote-only releases set `--inference-pilot` on the isolated intake and attach [the current pilot quote limits](text-inference-pilot.json) as `inference_quote_limits` in the catalog. For new requests, the pin fixes the model alias, UTF-8 byte limit, output cap, delivery window, estimate and quoted price. The buyer's ceiling can still reject the quote. An out-of-profile request returns `400 outside_inference_pilot` without binding the order. Replays always return the original persisted quote and deadline for the original reader. Payment and public inference execution remain disabled under this pilot.
+
 A delivered result follows the [version 2 result schema](text-inference-result-v2.schema.json). It carries `output_text`, its UTF-8 SHA-256 as `output_sha256` and the model invocation's actual `usage`. Its order ID and model match the admitted request, completion tokens fit the buyer's cap, and total tokens equal prompt plus completion tokens. If actual usage cannot be established, the worker cannot produce a result under this schema. The quoted estimate and budget are admission terms and never populate usage.
 
 ## Private dispatch

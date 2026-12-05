@@ -1,0 +1,26 @@
+[Unit]
+Description=NograOS private v2 inference intake
+Requires=nogra-inference-channel.service
+After=nogra-inference-channel.service
+
+[Service]
+User=nogra-inference
+Group=nogra-inference
+StateDirectory=nogra-inference
+StateDirectoryMode=0700
+EnvironmentFile=/etc/nogra-inference/intake.env
+ExecStart=/usr/bin/python3 -B /opt/nogra-inference/current/runtime/quote_http.py /var/lib/nogra-inference/orders.sqlite3 --port 18877 --intake-bin /opt/nogra-inference/current/bin/nogra-intake --buyer-results --text-inference --inference-pilot
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
