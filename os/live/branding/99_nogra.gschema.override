@@ -1,10 +1,19 @@
 [org.gnome.desktop.background]
 picture-uri='file:///usr/share/backgrounds/nogra/nogra-light.svg'
-picture-uri-dark='file:///usr/share/backgrounds/nogra/nogra-dark.svg'
+picture-uri-dark='file:///usr/share/backgrounds/nogra/nogra-orbit.jpg'
 picture-options='zoom'
 
 [org.gnome.desktop.interface]
 color-scheme='prefer-dark'
 
 [org.gnome.shell]
+enabled-extensions=['dash-to-dock@micxgx.gmail.com']
 favorite-apps=['nogra-first-boot.desktop', 'nogra-mission-view.desktop', 'nogra-agent-terminal.desktop', 'nogra-market.desktop', 'org.gnome.Nautilus.desktop', 'firefox-esr.desktop']
+
+[org.gnome.shell.extensions.dash-to-dock]
+dock-position='LEFT'
+dock-fixed=true
+extend-height=false
+dash-max-icon-size=40
+show-mounts=false
+show-trash=false

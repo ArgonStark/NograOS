@@ -3,6 +3,7 @@ import type { KeyboardEvent, PointerEvent } from "react";
 import order from "../../../contracts/examples/order.json";
 import result from "../../../contracts/examples/result.json";
 import nativeEvidence from "./nativeMissionEvidence.json";
+import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
 import "./DesktopDemo.css";
 
@@ -242,7 +243,8 @@ export default function DesktopDemo() {
     permissions: <ToolPermissions />,
     graph: <AgentGraph step={step} inspect={open} />,
   };
-  return <main className="nd-desktop" aria-label="NograOS browser desktop" onKeyDown={keyDown}>
+  return <main className="nd-desktop" aria-label="NograOS browser desktop"
+    style={{ backgroundImage: `url("${desktopWallpaper}")` }} onKeyDown={keyDown}>
     <header className="nd-panel">
       <div className="nd-brand"><img className="nd-brandmark" src="/brand/nogra-mark.svg" alt="" width={25} height={25} />NograOS</div>
       <span className="nd-tag">Browser demo</span>
@@ -252,8 +254,6 @@ export default function DesktopDemo() {
     <div className="nd-body">
     <Sidebar step={step} open={open} />
     <div className="nd-stage" ref={stage}>
-      <div className="nd-wallpaper" aria-hidden="true"><i /><i /><i /></div>
-      <div className="nd-wall-brand" aria-hidden="true"><img src="/brand/nogra-mark.svg" alt="" onError={e => { e.currentTarget.hidden = true; }} /><span>NograOS</span></div>
       {apps.filter(id => stack.includes(id)).map(id => <section key={id} role="region" tabIndex={-1}
         ref={el => { frames.current[id] = el; }} aria-label={labels[id] + " window"}
         className={'nd-window nd-window-' + id + (id === active ? ' nd-front' : '')}

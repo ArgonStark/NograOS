@@ -1,5 +1,5 @@
 /// <reference types="vitest/config" />
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, searchForWorkspaceRoot } from "vite";
 import react from "@vitejs/plugin-react";
 import { publicContractDevServer } from "./scripts/public-contract-dev.mjs";
 
@@ -11,12 +11,14 @@ import { publicContractDevServer } from "./scripts/public-contract-dev.mjs";
 // any other, so without it every proxied request would be refused.
 export default defineConfig(({ mode }) => {
   const runtime = loadEnv(mode, ".", "MISSION_").MISSION_RUNTIME;
+  const wallpaper = "../../os/live/branding/nogra-orbit.jpg";
   return {
     base: "./",
     plugins: [react(), publicContractDevServer()],
     server: {
       port: 5173,
       strictPort: true,
+      fs: { allow: [searchForWorkspaceRoot("."), wallpaper, `${wallpaper}?inline`] },
       proxy: runtime ? { "/api": { target: runtime, changeOrigin: true } } : undefined,
     },
     test: {
