@@ -4,21 +4,36 @@ import { AgentEvent, DefaultRequestHandler, InMemoryTaskStore, JsonRpcTransportH
 import { A2A_ERROR_CODE as codes, JsonRpcContentTypeNotSupportedError, JsonRpcPushNotificationNotSupportedError,
   JsonRpcRequestMalformedError, JsonRpcUnsupportedOperationError, toJsonRpcError } from '@a2a-js/sdk/errors';
 
+const offersCommand = 'list marketplace offers';
+const buyerGuide = '/?view=market&catalog=buyers';
+const offers = [
+  { id: 'hosted-text-inference', network: 'hedera:mainnet', kind: 'text-inference', offer: '/api/mainnet/inference/offer' },
+  { id: 'json-normalize', network: 'hedera:testnet', kind: 'json-normalize', offer: '/api/testnet/json/offer' },
+];
+
+function marketplaceDirectory(origin) {
+  return {
+    version: 1,
+    buyer_guide: origin + buyerGuide,
+    offers: offers.map(({ offer, ...service }) => ({ ...service, offer_url: origin + offer, availability: 'check_offer' })),
+  };
+}
+
 const command = 'list available services';
 
 export function agentCard(origin) {
   return {
     name: 'NograOS service directory',
-    description: 'Discover local services and the public evidence-extraction price quote. The pilot offers an unsigned x402 challenge when worker capacity is available. Purchases and payment signatures are disabled.',
-    version: '1.1.0',
+    description: 'Discover local services and marketplace offer links for Hedera Mainnet and Testnet. The evidence-extraction pilot offers an unsigned x402 challenge when worker capacity is available. For that quote pilot, purchases and payment signatures are disabled. Check each separate marketplace offer for current availability and payment terms.',
+    version: '1.2.0',
     supportedInterfaces: [{ url: origin + '/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
     capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },
     defaultInputModes: ['text/plain'],
     defaultOutputModes: ['application/json'],
     skills: [{
       id: 'list-available-services', name: 'List available services',
-      description: 'Return the catalog with the evidence-extraction HTTP quote contract, per-order bearer format and unsigned challenge requirements.',
-      tags: ['catalog', 'discovery'], examples: [command],
+      description: 'Return the local and quote-only catalog, or list the live Mainnet and Testnet offer endpoints and buyer guide. The directory does not place orders.',
+      tags: ['catalog', 'discovery'], examples: [command, offersCommand],
     }],
   };
 }
@@ -76,8 +91,8 @@ function checkMessage(params) {
     }
     if (typeof part.text !== 'string') throw new JsonRpcRequestMalformedError({ message: 'Expected a text string.' });
   }
-  if (message.parts.length !== 1 || message.parts[0].text.trim().toLowerCase() !== command) {
-    throw new JsonRpcUnsupportedOperationError({ message: 'Supported command: ' + command });
+  if (message.parts.length !== 1 || ![command, offersCommand].includes(message.parts[0].text.trim().toLowerCase())) {
+    throw new JsonRpcUnsupportedOperationError({ message: 'Supported commands: ' + command + '; ' + offersCommand });
   }
 }
 
@@ -86,11 +101,15 @@ export function rpcError(id, code, message) {
 }
 
 export function directoryHandler(card, catalog) {
+  const market = marketplaceDirectory(new URL(card.supportedInterfaces[0].url).origin);
   const executor = {
     async execute(context, bus) {
+      const { parts } = Message.toJSON(context.userMessage);
+      const requestText = parts[0].text.trim().toLowerCase();
       const reply = Message.fromJSON({
         messageId: randomUUID(), contextId: context.contextId, role: 'ROLE_AGENT',
-        parts: [{ mediaType: 'application/json', data: catalog }],
+        parts: [{ mediaType: 'application/json',
+          data: requestText === offersCommand ? market : catalog }],
       });
       bus.publish(AgentEvent.message(reply));
     },

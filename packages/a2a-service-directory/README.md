@@ -4,6 +4,8 @@ The `list-available-services` skill reads the public catalog from `contracts/ser
 
 The evidence-extraction row also advertises its HTTP quote pilot, per-order bearer format, unsigned challenge conditions and [buyer instructions](../../contracts/order-v1.md#public-price-quote). The directory's only A2A method for buyers still lists services. A buyer can take the terms to the separate HTTP endpoint to request a price. CSV conversion and general text inference run locally.
 
+Use `list marketplace offers` in the same `SendMessage` request to discover the separate commerce endpoints. Its JSON data part contains `buyer_guide` and `offers` with the network and `offer_url`. Read that URL to check live availability, prices and payment terms. Availability of a listing is determined by its offer endpoint. This discovery response does not place an order.
+
 ## Run locally
 
 From the repository root, use Node.js 24+ and npm.
