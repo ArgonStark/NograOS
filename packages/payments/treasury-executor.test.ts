@@ -9,9 +9,10 @@ import { PrivateKey, Transaction } from '@hiero-ledger/sdk';
 import { decideTreasury } from './treasury-agent.ts';
 import { readPolicy } from './treasury-decision.ts';
 import {
-  buildSwap, createApproval, ExecutorError, freshIntent, journal, matchesPrepared, payerSigned, simulateSwap, submitSigned,
-  swapCalldata,
+  buildSwap, createApproval, ExecutorError, freshIntent, journal, matchesPrepared, ownerApproved, payerSigned, readApproval,
+  signApproval, simulateSwap, submitSigned, swapCalldata,
 } from './treasury-executor.ts';
+import { sha256, verifyEvidence } from './treasury-agent.ts';
 import { fixtureAccount, fixtureEvm, fixtureMirror, fixtureNow, fixturePolicy, fixtureQuotes } from './treasury-fixtures.ts';
 import { observeTreasury } from './treasury-observer.ts';
 
@@ -98,7 +99,7 @@ test('journal submits one approval at most once, and refuses stale or altered tr
   const { approval, approval_sha256 } = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS);
   const { intent } = freshIntent(approval, evidence, observation, fixtureNow);
   const { tx, prepared } = buildSwap(intent, approval_sha256, fixtureNow - 5000);
-  const log = journal(join(dir, 'journal.jsonl'));
+  const log = journal(join(dir, 'journal.jsonl'), join(dir, 'claims'));
   log.append({ stage: 'prepared', approval_sha256, prepared, simulation: { ok: false, reason: 'below_minimum' } });
   assert.equal(log.prepared(approval_sha256), undefined);
   log.append({ stage: 'prepared', approval_sha256, prepared, simulation: { ok: true } });
@@ -122,7 +123,7 @@ test('journal submits one approval at most once, and refuses stale or altered tr
   assert.equal(calls, 1);
   assert.deepEqual(log.entries().map(entry => entry.stage), ['prepared', 'prepared', 'submitting', 'submitted']);
 
-  const failing = journal(join(dir, 'failing.jsonl'));
+  const failing = journal(join(dir, 'failing.jsonl'), join(dir, 'claims-2'));
   await assert.rejects(submitSigned(tx, approval_sha256, prepared, failing, async () => { throw new Error('network'); },
     fixtureNow, yes), { code: 'submission_failed' });
   assert.equal(failing.used(approval_sha256), true);
@@ -134,7 +135,8 @@ test('CLI approves with the typed prefix and refuses replays before reading the 
   const { evidence } = await evidenceAt();
   const cli = fileURLToPath(new URL('./treasury-executor.ts', import.meta.url));
   const run = (...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', cli, ...args],
-    { encoding: 'utf8', timeout: 10_000, env: { ...process.env, HEDERA_TREASURY_KEY: '' } });
+    { encoding: 'utf8', timeout: 10_000,
+      env: { ...process.env, HEDERA_TREASURY_KEY: '', NOGRAOS_TREASURY_STATE: join(dir, 'claims') } });
   const evidencePath = join(dir, 'evidence.json');
   writeFileSync(evidencePath, JSON.stringify(evidence));
 
@@ -150,7 +152,7 @@ test('CLI approves with the typed prefix and refuses replays before reading the 
 
   const journalPath = join(dir, 'journal.jsonl');
   writeFileSync(journalPath, JSON.stringify({ stage: 'submitted', approval_sha256, status: 'SUCCESS' }) + '\n');
-  const replay = run('execute', evidencePath, approvalPath, journalPath);
+  const replay = run('prepare', evidencePath, approvalPath, journalPath, join(dir, 'r.b64'));
   assert.equal(replay.status, 3);
   assert.deepEqual(JSON.parse(replay.stderr), { error: 'approval_already_used' });
   const edited = JSON.parse(approved.stdout);
@@ -202,4 +204,50 @@ test('only a transaction signed by the payer key published on Mirror passes the 
   assert.equal(await payerSigned(signed, fixtureAccount, read), true);
   assert.equal(await payerSigned(signed, fixtureAccount, fixtureMirror({ key: { _type: 'ProtobufEncoded', key: 'aa' } }).read), false);
   assert.equal(await payerSigned(signed, fixtureAccount, fixtureMirror().read), false);
+});
+
+test('a recomputed hash does not make an edited approval or evidence acceptable', async () => {
+  const { evidence } = await evidenceAt();
+  const signed = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS, 600, 'ab'.repeat(16));
+  assert.equal(readApproval(signed, evidence).approval_sha256, signed.approval_sha256);
+  const rehash = (change: object) => {
+    const approval = { ...signed.approval, ...change };
+    return { approval, approval_sha256: sha256(approval) };
+  };
+  for (const change of [{ amount_in_tinybar: '20000000000' }, { maximum_total_debit_tinybar: '20100000000' },
+    { recipient_evm: '0x' + '1'.repeat(40) }, { minimum_out_usdc_atomic: '1' }, { payer_account: '0.0.900002' }]) {
+    assert.equal(code(() => readApproval(rehash(change), evidence)), 'approval_evidence_mismatch');
+  }
+  assert.equal(code(() => readApproval(rehash({ expires_at_unix_s: nowS + 86_400 * 200 }), evidence)),
+    'approval_lifetime_invalid');
+  const intent = { ...evidence.report.intent!, amount_in_tinybar: '20000000000' };
+  const report = { ...evidence.report, intent };
+  assert.equal(verifyEvidence({ report, evidence_sha256: sha256(report) }), false);
+});
+
+test('one approval is claimed once across journal files, and only an owner-signed approval drives execute', async t => {
+  const dir = tempDir(t);
+  const { evidence, observation } = await evidenceAt();
+  const { approval, approval_sha256 } = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS);
+  const { tx, prepared } = buildSwap(freshIntent(approval, evidence, observation, fixtureNow).intent, approval_sha256,
+    fixtureNow - 5000);
+  const claims = join(dir, 'claims');
+  let calls = 0;
+  const submit = async () => { calls += 1; return { status: 'SUCCESS' }; };
+  await submitSigned(tx, approval_sha256, prepared, journal(join(dir, 'a.jsonl'), claims), submit, fixtureNow, async () => true);
+  await assert.rejects(submitSigned(tx, approval_sha256, prepared, journal(join(dir, 'b.jsonl'), claims), submit,
+    fixtureNow, async () => true), { code: 'approval_already_used' });
+  rmSync(join(dir, 'a.jsonl'));
+  assert.equal(journal(join(dir, 'a.jsonl'), claims).used(approval_sha256), true);
+  assert.equal(calls, 1);
+
+  // Ephemeral keys generated inside the test; they control no account.
+  const owner = PrivateKey.generateED25519();
+  const { read } = fixtureMirror({ key: { _type: 'ED25519', key: owner.publicKey.toStringRaw() } });
+  const signature = signApproval(approval_sha256, owner);
+  assert.equal(await ownerApproved(approval_sha256, signature, fixtureAccount, read), true);
+  assert.equal(await ownerApproved(approval_sha256, signApproval(approval_sha256, PrivateKey.generateED25519()),
+    fixtureAccount, read), false);
+  assert.equal(await ownerApproved(sha256('other'), signature, fixtureAccount, read), false);
+  assert.equal(await ownerApproved(approval_sha256, undefined, fixtureAccount, read), false);
 });

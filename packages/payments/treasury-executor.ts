@@ -1,5 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
   AccountId, Client, ContractExecuteTransaction, ContractId, Hbar, PrivateKey, PublicKey, Timestamp, Transaction,
   TransactionId,
@@ -60,14 +64,34 @@ export function createApproval(evidence: Evidence, confirm: string, nowS: number
   return { approval, approval_sha256: sha256(approval) };
 }
 
-function readApproval(value: unknown, evidence: Evidence) {
-  const { approval, approval_sha256 } = (value ?? {}) as { approval?: Approval; approval_sha256?: string };
+const BOUND_FIELDS = ['action', 'network', 'router', 'payer_account', 'recipient_evm', 'amount_in_tinybar',
+  'minimum_out_usdc_atomic', 'maximum_network_fee_tinybar', 'maximum_total_debit_tinybar'] as const;
+
+// Every bound must still equal the evidence intent; a recomputed hash alone proves nothing.
+export function readApproval(value: unknown, evidence: Evidence) {
+  const { approval, approval_sha256, owner_signature } =
+    (value ?? {}) as { approval?: Approval; approval_sha256?: string; owner_signature?: unknown };
   if (!approval || approval.kind !== 'treasury_owner_approval_v1' || approval_sha256 !== sha256(approval)) {
     fail('approval_hash_mismatch');
   }
-  if (approval!.evidence_sha256 !== evidence.evidence_sha256 || !verifyEvidence(evidence) ||
-      approval!.intent_sha256 !== evidence.report.intent_sha256) fail('approval_evidence_mismatch');
-  return { approval: approval!, approval_sha256: approval_sha256! };
+  const intent = evidence.report?.intent;
+  if (!verifyEvidence(evidence) || !intent || approval!.evidence_sha256 !== evidence.evidence_sha256 ||
+      approval!.intent_sha256 !== evidence.report.intent_sha256 ||
+      BOUND_FIELDS.some(field => approval![field] !== intent[field])) fail('approval_evidence_mismatch');
+  const lifetime = approval!.expires_at_unix_s - approval!.approved_at_unix_s;
+  if (!Number.isSafeInteger(approval!.approved_at_unix_s) || !Number.isSafeInteger(lifetime) ||
+      lifetime < 30 || lifetime > MAX_APPROVAL_SECONDS || !/^[0-9a-f]{32}$/.test(approval!.nonce)) {
+    fail('approval_lifetime_invalid');
+  }
+  if (owner_signature !== undefined && (typeof owner_signature !== 'string' || !/^[0-9a-f]{128}$/.test(owner_signature))) {
+    fail('approval_signature_invalid');
+  }
+  return { approval: approval!, approval_sha256: approval_sha256!, owner_signature: owner_signature as string | undefined };
+}
+
+// The owner's key signs the approval hash, so an edited approval cannot drive the automatic signer.
+export function signApproval(approvalSha256: string, key: PrivateKey) {
+  return Buffer.from(key.sign(Buffer.from(approvalSha256, 'hex'))).toString('hex');
 }
 
 // Re-decide with the approved policy and size; the fresh quote may only tighten the approved minimum.
@@ -147,8 +171,8 @@ export async function simulateSwap(prepared: Prepared, fromEvm: string, read: Mi
   }
 }
 
-// The payer's single Mirror-published key must have signed every node body before anything is sent.
-export async function payerSigned(tx: Transaction, payer: string, read: MirrorNodeReader = fetch, timeoutMs = 8_000) {
+// The payer account must have one Mirror-published ED25519 or ECDSA key; key lists are refused.
+export async function payerKey(payer: string, read: MirrorNodeReader = fetch, timeoutMs = 8_000) {
   const url = `${mainnetMirror}/api/v1/accounts/${payer}?transactions=false&limit=1`;
   try {
     const response = await read(new Request(url, { method: 'GET', credentials: 'omit', redirect: 'error',
@@ -156,10 +180,24 @@ export async function payerSigned(tx: Transaction, payer: string, read: MirrorNo
     const account = await readJsonFields(response, 64 * 1024);
     const key = fields(account?.get('key'));
     const [type, hex] = [key?.get('_type')?.value, key?.get('key')?.value];
-    if (account?.get('account')?.value !== payer || typeof hex !== 'string') return false;
-    const publicKey = type === 'ED25519' && /^[0-9a-f]{64}$/i.test(hex) ? PublicKey.fromStringED25519(hex)
+    if (account?.get('account')?.value !== payer || typeof hex !== 'string') return null;
+    return type === 'ED25519' && /^[0-9a-f]{64}$/i.test(hex) ? PublicKey.fromStringED25519(hex)
       : type === 'ECDSA_SECP256K1' && /^0[23][0-9a-f]{64}$/i.test(hex) ? PublicKey.fromStringECDSA(hex) : null;
-    return publicKey !== null && publicKey.verifyTransaction(tx);
+  } catch {
+    return null;
+  }
+}
+
+export async function payerSigned(tx: Transaction, payer: string, read: MirrorNodeReader = fetch) {
+  const key = await payerKey(payer, read);
+  try { return key !== null && key.verifyTransaction(tx); } catch { return false; }
+}
+
+export async function ownerApproved(approvalSha256: string, signature: string | undefined, payer: string,
+  read: MirrorNodeReader = fetch) {
+  const key = signature ? await payerKey(payer, read) : null;
+  try {
+    return key !== null && key.verify(Buffer.from(approvalSha256, 'hex'), Buffer.from(signature!, 'hex'));
   } catch {
     return false;
   }
@@ -177,13 +215,18 @@ export function matchesPrepared(tx: Transaction, prepared: Prepared) {
     tx.transactionMemo === prepared.memo;
 }
 
-// Append-only journal: one approval may reach the network at most once.
-export function journal(path: string) {
+export const defaultClaimDir = () =>
+  process.env.NOGRAOS_TREASURY_STATE ?? join(homedir(), '.nograos', 'treasury-claims');
+
+// Append-only journal plus a claim marker per approval in one fixed directory. The marker is never
+// removed, so a second journal file, a deleted journal or a rerun cannot submit the same approval again.
+export function journal(path: string, claimDir = defaultClaimDir()) {
+  const marker = (approvalSha256: string) => join(claimDir, approvalSha256);
   const entries = () => existsSync(path)
     ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
   return {
     entries,
-    used: (approvalSha256: string) => entries().some(entry =>
+    used: (approvalSha256: string) => existsSync(marker(approvalSha256)) || entries().some(entry =>
       entry.approval_sha256 === approvalSha256 && entry.stage !== 'prepared'),
     // Only a transaction whose simulation succeeded can be submitted later from signed bytes.
     prepared: (approvalSha256: string) => entries().filter(entry => entry.approval_sha256 === approvalSha256 &&
@@ -194,6 +237,12 @@ export function journal(path: string) {
       try { lock = openSync(path + '.lock', 'wx'); } catch { return fail('journal_locked'); }
       try {
         if (this.used(approvalSha256)) fail('approval_already_used');
+        mkdirSync(claimDir, { recursive: true });
+        try {
+          closeSync(openSync(marker(approvalSha256), 'wx'));
+        } catch {
+          fail('approval_already_used');
+        }
         appendFileSync(path, JSON.stringify({ stage: 'submitting', approval_sha256: approvalSha256,
           transaction_id: prepared.transaction_id, at: new Date(nowMs).toISOString() }) + '\n');
       } finally {
@@ -255,12 +304,18 @@ if (import.meta.main) {
       if (journalPath && !/^\d+$/.test(journalPath)) fail('usage');
       const result = createApproval(evidence, second, Math.floor(Date.now() / 1000),
         journalPath ? Number(journalPath) : undefined);
-      console.log(JSON.stringify(result, null, 2));
+      const key = process.env.HEDERA_TREASURY_KEY;
+      console.log(JSON.stringify(key ? { ...result, owner_signature: signApproval(result.approval_sha256,
+        PrivateKey.fromString(key)) } : result, null, 2));
     } else if (command === 'prepare' || command === 'execute' || command === 'submit') {
       if (!second || !journalPath || (command !== 'execute' && !bytesPath) || (command === 'execute' && bytesPath)) {
         fail('usage');
       }
-      const { approval, approval_sha256 } = readApproval(readJson(second), evidence);
+      const { approval, approval_sha256, owner_signature } = readApproval(readJson(second), evidence);
+      // The automatic signer only acts on an approval signed by the payer key itself.
+      if (command === 'execute' && !await ownerApproved(approval_sha256, owner_signature, approval.payer_account)) {
+        fail('owner_signature_required');
+      }
       const log = journal(journalPath);
       if (log.used(approval_sha256)) fail('approval_already_used');
       let tx: Transaction;

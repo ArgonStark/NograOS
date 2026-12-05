@@ -95,9 +95,10 @@ export function decideTreasury(
 }
 
 export function verifyEvidence(evidence: unknown) {
-  const value = evidence as { report?: { kind?: string }; evidence_sha256?: unknown };
+  const value = evidence as { report?: { kind?: string; intent?: unknown; intent_sha256?: unknown }; evidence_sha256?: unknown };
   return !!value?.report && value.report.kind === 'treasury_agent_decision_v1' &&
-    typeof value.evidence_sha256 === 'string' && value.evidence_sha256 === sha256(value.report);
+    typeof value.evidence_sha256 === 'string' && value.evidence_sha256 === sha256(value.report) &&
+    value.report.intent_sha256 === (value.report.intent ? sha256(value.report.intent) : null);
 }
 
 if (import.meta.main) {
