@@ -7,7 +7,8 @@ import json
 import time
 
 from mission_view_client import MissionController, SupervisorUnavailable, TimelineUnavailable, mission_id_valid
-from native_style import brand_mark, status, style_window, styled
+from native_routes import open_route
+from native_style import brand_mark, caption, status, style_window, styled
 
 
 ACTIVE_MISSIONS = {"new", "running", "failed", "deferred"}
@@ -103,6 +104,7 @@ def main(argv=None):
             return
         window = Gtk.ApplicationWindow(application=application, title="NograOS Missions")
         window.set_default_size(1100, 720)
+        window.set_size_request(760, 500)
         style_window(window, Gtk)
         split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         split.set_position(246)
@@ -132,7 +134,7 @@ def main(argv=None):
                 tree_column.set_min_width(min_width)
             view.append_column(tree_column)
 
-        brand = Gtk.Box(spacing=9, margin_bottom=9)
+        brand = styled(Gtk.Box(spacing=9, margin_bottom=9), "nogra-brand-header")
         brand.pack_start(brand_mark(Gtk, 29), False, False, 0)
         brand.pack_start(styled(label("NograOS"), "nogra-brand"), False, False, 0)
         sidebar.pack_start(brand, False, False, 0)
@@ -155,7 +157,8 @@ def main(argv=None):
         for route, name, icon in (("market", "Market", "system-software-install-symbolic"),
                                   ("wallet", "Wallet", "wallet-symbolic"),
                                   ("identity", "Identity", "avatar-default-symbolic")):
-            navigation(Gtk.LinkButton.new(f"https://nograos.com/?view={route}"), name, icon)
+            route_button = navigation(Gtk.Button(), name, icon)
+            route_button.connect("clicked", lambda _button, selected=route: open_route(selected, window, Gtk, Gio, GLib))
 
         sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, margin_top=4, margin_bottom=4),
                            False, False, 0)
@@ -203,7 +206,7 @@ def main(argv=None):
 
         detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         layout.pack_start(scroll(detail), True, True, 0)
-        overview = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-panel")
+        overview = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-status-card")
         detail.pack_start(overview, False, False, 0)
         mission_heading = Gtk.Box(spacing=5)
         overview.pack_start(mission_heading, False, False, 0)
@@ -217,13 +220,16 @@ def main(argv=None):
         scope = styled(label(wrap=True, selectable=True), "nogra-muted")
         overview.pack_start(scope, False, False, 0)
 
-        facts = Gtk.Box(spacing=6, homogeneous=True)
+        facts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
+                            row_spacing=8, min_children_per_line=1, max_children_per_line=3)
         overview.pack_start(facts, False, False, 0)
 
         def fact(title):
-            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            facts.pack_start(column, True, True, 0)
-            column.pack_start(styled(label(title), "nogra-muted"), False, False, 0)
+            column = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "nogra-fact")
+            column.set_size_request(170, -1)
+            facts.add(column)
+            column.get_parent().set_can_focus(False)
+            column.pack_start(caption(Gtk, title), False, False, 0)
             value = styled(label("—", wrap=True), "nogra-section-title")
             column.pack_start(value, False, False, 0)
             return value

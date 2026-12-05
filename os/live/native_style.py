@@ -12,6 +12,10 @@ def styled(widget, *classes):
     return widget
 
 
+def caption(Gtk, text):
+    return styled(Gtk.Label(label=text, xalign=0, wrap=True), "nogra-caption")
+
+
 def style_window(window, Gtk):
     global _provider
     if _provider is None:
