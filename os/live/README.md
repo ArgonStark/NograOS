@@ -75,6 +75,14 @@ The graph lists the stored child IDs, roles, allowed tools and states. Select a 
 
 For a staging check, build `apps/mission-control/dist` and run `sh os/live/install-mission-control.sh "$PWD" "$STAGING_ROOT" "$PWD/apps/mission-control/dist"` from the repository root. Start the staged launchers from a Debian GNOME session with the existing `nogra-supervisor.socket` user unit and the model configured in the same user environment. The desktop programs are installed under `/usr/local`. The web dist stages public assets separately.
 
+After installing the staged files, run the private integration check as a disposable Debian QA user with a user systemd instance, GTK3, `gio`, `xvfb-run`, `xauth` and `xdotool` available.
+
+```sh
+NOGRA_DISPOSABLE_DEBIAN_QA=1 xvfb-run -a python3 -B os/live/test-native-missions.py
+```
+
+The check uses the installed owner Unix socket and CLI and opens the GTK windows on a virtual display. A deterministic loopback planner makes the Running, Cancelled and recovery states reproducible. The supervisor performs the disk read, checks the supporting excerpt and persists both results and timeline events. Use the normal local model in a GNOME session to check that planner separately.
+
 ## Agent Terminal
 
 Open **NograOS Agent Terminal** from GNOME Activities. With the local llama.cpp

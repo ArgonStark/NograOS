@@ -295,14 +295,17 @@ def main(argv=None):
             mission_id, after, no_timeline = current_id, cursor, timeline_missing
 
             def load():
-                mission = reader.get(mission_id)
+                page = None
+                error = ""
+                missing = no_timeline
                 try:
-                    page = None if no_timeline else reader.timeline(mission_id, after)
-                    return mission, page, "", no_timeline
+                    if not no_timeline:
+                        page = reader.timeline(mission_id, after)
                 except TimelineUnavailable as exc:
-                    return mission, None, str(exc), True
+                    error, missing = str(exc), True
                 except (SupervisorUnavailable, ValueError):
-                    return mission, None, "Timeline data unavailable. Refresh to retry.", False
+                    error = "Timeline data unavailable. Refresh to retry."
+                return reader.get(mission_id), page, error, missing
 
             def apply(value):
                 nonlocal cursor, more_events, timeline_missing
