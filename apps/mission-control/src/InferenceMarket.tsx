@@ -21,7 +21,7 @@ function supplyLabel(item: MarketListing) {
   return item.quote ? "Quote pilot" : "Local runtime";
 }
 
-function ListingDetail({ item }: { item: MarketListing }) {
+function ListingDetail({ item, active }: { item: MarketListing; active: boolean }) {
   const heading = useId();
   return <section className="inference-model-detail" aria-labelledby={heading}>
     <span className={`inference-availability ${item.provider === "NograOS" ? "inference-native" : ""}`}>
@@ -55,7 +55,7 @@ function ListingDetail({ item }: { item: MarketListing }) {
           <a href="/contracts/text-inference-result-v2.schema.json">v2 result schema</a>
         </div>
       </details>}
-      <InferenceQuote model={item} />
+      <InferenceQuote model={item} showWorker={active} />
     </> : <>
       <dl className="inference-model-facts">
         {item.input.length > 0 && <div><dt>Input</dt><dd>{item.input.join(", ")}</dd></div>}
@@ -211,8 +211,10 @@ export function InferenceMarket() {
           </nav>}
         </section>
         <div ref={detail} className="inference-detail-target" tabIndex={-1} aria-label="Selected model details">
-          {local && <div hidden={active?.key !== local.key}><ListingDetail item={local} /></div>}
-          {active?.provider === "Rhizo" && <ListingDetail key={active.key} item={active} />}
+          {local && <div hidden={active?.key !== local.key}>
+            <ListingDetail item={local} active={active?.key === local.key} />
+          </div>}
+          {active?.provider === "Rhizo" && <ListingDetail key={active.key} item={active} active />}
         </div>
       </div>
       <footer className="inference-source">

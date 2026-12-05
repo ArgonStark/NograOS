@@ -1,3 +1,4 @@
+import { useWorkerHeartbeat } from "./workerAvailability";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import sample from "../../../contracts/examples/text-inference-quote.json";
 import { boundedJson, MAX_COMPLETION_TOKENS, positiveInteger, record, type LocalListing } from "./inferenceMarketData";
@@ -108,50 +109,18 @@ function stamp(seconds: number) {
 }
 
 function WorkerObservation({ alias }: { alias: string }) {
-  const [expires, setExpires] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const controller = useRef<AbortController | null>(null);
-
-  useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => {
-    if (!expires) return;
-    const timer = setTimeout(() => setExpires(0), Math.max(0, expires * 1000 - Date.now()));
-    return () => clearTimeout(timer);
-  }, [expires]);
-
-  async function check() {
-    if (controller.current) return;
-    const active = new AbortController();
-    controller.current = active;
-    const timeout = setTimeout(() => active.abort(), 3000);
-    setBusy(true);
-    try {
-      const response = await fetch("/api/inference/availability", { mode: "same-origin", cache: "no-store",
-        redirect: "error", credentials: "omit", signal: active.signal });
-      const value = record(await boundedJson(response, 512));
-      const worker = record(value?.worker);
-      const until = worker?.valid_until_unix_s;
-      const now = nowSeconds();
-      setExpires(value?.version === 1 && value.service_id === "text-inference" && value.model === alias &&
-        value.mode === "quote-only" && value.purchase_enabled === false && worker?.state === "recent" &&
-        positiveInteger(until) && now < until && until <= now + 15 ? until : 0);
-    } catch { setExpires(0); }
-    finally {
-      clearTimeout(timeout);
-      controller.current = null;
-      setBusy(false);
-    }
-  }
-
-  return <div className="inference-actions">
-    <button type="button" onClick={() => void check()} disabled={busy}>Check worker</button>
-    <p role="status">{busy ? "Checking worker…" : expires === null ? "" : expires
-      ? `Worker observed until ${stamp(expires)}. The prompt quote checks fit and capacity.`
-      : "No fresh worker observation."}</p>
-  </div>;
+  const { heartbeat, checking, refresh } = useWorkerHeartbeat(alias);
+  return <section className="inference-actions" aria-label="Worker heartbeat">
+    <button type="button" onClick={refresh} disabled={checking || heartbeat.state === "rate_limited"}>Check worker</button>
+    <p role="status">{heartbeat.state === "recent"
+      ? `Worker observed until ${stamp(heartbeat.validUntil)}. The prompt quote checks fit and capacity.`
+      : checking ? "Checking worker…" : heartbeat.state === "unavailable"
+      ? "Worker reported unavailable." : heartbeat.state === "rate_limited"
+      ? "Worker checks are paused until the server allows a retry." : "No fresh worker observation."}</p>
+  </section>;
 }
 
-export function InferenceQuote({ model }: { model: LocalListing }) {
+export function InferenceQuote({ model, showWorker }: { model: LocalListing; showWorker: boolean }) {
   const [prompt, setPrompt] = useState("");
   const [budget, setBudget] = useState(model.quoteLimits?.quote_amount_atomic ?? sample.max_amount_atomic);
   const [cap, setCap] = useState(String(sample.max_output_tokens));
@@ -245,7 +214,7 @@ export function InferenceQuote({ model }: { model: LocalListing }) {
       The quote keeps its original price and deadline as you retry.</p>
     {model.quoteLimits && <>
       <p className="inference-help">Public quote limit of {promptBytes} UTF-8 bytes and {maxOutput} output tokens. Processing is estimated at {model.quoteLimits.estimated_seconds} seconds.</p>
-      <WorkerObservation alias={model.alias} />
+      {showWorker && <WorkerObservation key={model.alias} alias={model.alias} />}
     </>}
     <form onSubmit={inquire}>
       <label>Prompt

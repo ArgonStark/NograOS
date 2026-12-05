@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import catalog from "../../../contracts/services.json";
 import pilotPolicy from "../../../contracts/text-inference-pilot.json";
@@ -10,6 +10,7 @@ function reply(value: unknown) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+afterEach(() => vi.useRealTimers());
 
 it("shows the measured NograOS run and searchable external listings without activating a quote", async () => {
   const fetcher = vi.fn().mockResolvedValue(reply(catalog));
@@ -112,7 +113,7 @@ it("suppresses a malformed opt-in profile even when the catalog is available", a
 it("keeps quote form limits and public worker observations aligned with the dedicated pilot", async () => {
   const dedicated = { ...inferenceQuoteCatalog, services: inferenceQuoteCatalog.services.map((service: { id: string }) =>
     service.id === "text-inference" ? { ...service, inference_quote_limits: pilotPolicy } : service) };
-  let expires = Math.floor(Date.now() / 1000) + 10;
+  const expires = Math.floor(Date.now() / 1000) + 10;
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/contracts/services.json") return reply(dedicated);
     expect(url).toBe("/api/inference/availability");
@@ -129,11 +130,90 @@ it("keeps quote form limits and public worker observations aligned with the dedi
   fireEvent.change(quote.getByLabelText("Prompt"), { target: { value: "آ".repeat(65) } });
   fireEvent.click(quote.getByRole("button", { name: "Get price and capacity" }));
   expect(await quote.findByText(/UTF-8 byte limit/)).toBeVisible();
-  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls.filter(([url]) => url !== "/api/inference/availability")).toHaveLength(1);
 
-  fireEvent.click(quote.getByRole("button", { name: "Check worker" }));
   expect(await quote.findByText(/Worker observed until/)).toBeVisible();
-  expires = Math.floor(Date.now() / 1000) - 1;
-  fireEvent.click(quote.getByRole("button", { name: "Check worker" }));
-  expect(await quote.findByText("No fresh worker observation.")).toBeVisible();
+});
+
+function dedicatedCatalog() {
+  return { ...inferenceQuoteCatalog, services: inferenceQuoteCatalog.services.map((service: { id: string }) =>
+    service.id === "text-inference" ? { ...service, inference_quote_limits: pilotPolicy } : service) };
+}
+
+it("shows a fresh worker heartbeat separately from the disabled purchase", async () => {
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/contracts/services.json") return reply(dedicatedCatalog());
+    return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
+      purchase_enabled: false, worker: { state: "recent", valid_until_unix_s: Math.floor(Date.now() / 1000) + 10 } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+
+  const note = within(await screen.findByRole("region", { name: "Worker heartbeat" }));
+  expect(await note.findByText(/Worker observed until/)).toBeVisible();
+  expect(screen.getByText("Disabled")).toBeVisible();
+  const call = fetcher.mock.calls.find(([url]) => url === "/api/inference/availability") as unknown as
+    [string, RequestInit];
+  expect(call[1]).toMatchObject({ credentials: "omit", cache: "no-store", redirect: "error", mode: "same-origin" });
+  expect(screen.getByRole("button", { name: "Get price and capacity" })).toBeEnabled();
+});
+
+it("reports an unavailable worker without closing the quote form", async () => {
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/contracts/services.json") return reply(dedicatedCatalog());
+    return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
+      purchase_enabled: false, worker: { state: "unavailable" } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+  const note = within(await screen.findByRole("region", { name: "Worker heartbeat" }));
+  expect(await note.findByText("Worker reported unavailable.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Get price and capacity" })).toBeEnabled();
+});
+
+it("does not poll the heartbeat for a catalog without the dedicated pilot", async () => {
+  const fetcher = vi.fn().mockResolvedValue(reply(catalog));
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+  await screen.findByRole("region", { name: "Measured local run" });
+  expect(screen.queryByRole("region", { name: "Worker heartbeat" })).toBeNull();
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/contracts/services.json"]);
+});
+
+it("clears an expired heartbeat before the next refresh and stops polling external selections", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-05T13:40:00Z"));
+  const expires = Math.floor(Date.now() / 1000) + 3;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/contracts/services.json") return reply(dedicatedCatalog());
+    return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
+      purchase_enabled: false, worker: { state: "recent", valid_until_unix_s: expires } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<InferenceMarket />); });
+  expect(screen.getByText(/Worker observed until/)).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(screen.getByText("No fresh worker observation.")).toBeVisible();
+
+  fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "Rhizo" } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    "/contracts/services.json", "/api/inference/availability",
+  ]);
+});
+
+it("honors the gateway Retry-After countdown without blocking the quote form", async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn(async (url: string) => url === "/contracts/services.json" ? reply(dedicatedCatalog())
+    : new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<InferenceMarket />); });
+  expect(screen.getByText(/Worker checks are paused/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Check worker" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Get price and capacity" })).toBeEnabled();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(59999); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });
