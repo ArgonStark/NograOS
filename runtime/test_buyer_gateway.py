@@ -9,6 +9,7 @@ import secrets
 import select
 import sqlite3
 import subprocess
+import sys
 
 import delivery
 import quote_http
@@ -198,6 +199,8 @@ class BuyerGatewayTests(CapacityFixture):
             self.offer()
             status, headers, _ = self.buyer(port, payment)
             self.assertEqual(status, 402)
+        extraction_preview = self.check_price_preview(self.file, order, '7000', 'accept')
+        inference_preview = self.check_price_preview(database, typed, '5400', 'reprice')
         expected = {'buyerAccount': '0.0.91', 'nodeAccountIds': ['0.0.3'], 'orderId': order_id,
                     'resourceUrl': checkout_fixture.ORIGIN + payment, 'payTo': '0.0.10',
                     'feePayer': '0.0.20', 'maxTinybar': order['max_amount_atomic']}
@@ -232,3 +235,58 @@ class BuyerGatewayTests(CapacityFixture):
                          [('verify',), ('settle',)])
         for table in ('payment_attempts', 'paid_deliveries', 'deliveries'):
             self.assertEqual(self.db.execute(f'SELECT order_id FROM {table}').fetchall(), [(order_id,)], table)
+        self.check_fixture_evidence(receipt, order)
+        print(json.dumps({
+            'evidence_scope': 'fixture', 'orders': {
+                'v1': {'quote_atomic': receipt['amount_atomic'], 'decision': extraction_preview['pricing_guidance']['action'],
+                       'buyer_timeout_recovered': True, 'mock_settlements': 1, 'private_deliveries': 1},
+                'v2': {'quote_atomic': inference_preview['proposed_amount_atomic'],
+                       'decision': inference_preview['pricing_guidance']['action'], 'checkout_status': 503},
+            }, 'estimated_total_cost_atomic': '5500', 'minimum_price_atomic': '6471',
+            'independent_sales': 0, 'realized_profit_atomic': None,
+        }), flush=True)
+
+    def check_price_preview(self, database, order, amount, action):
+        original_db = database.read_bytes()
+        order_id = order['order_id']
+        packages = ROOT / 'packages/payments'
+        exported = subprocess.check_output(
+            ['node', packages / 'quote-economics-export.ts', database, order_id], cwd=ROOT, timeout=10)
+        private = order.get('prompt') or order['documents'][0]['text']
+        self.assertNotIn(private.encode(), exported)
+        self.assertNotIn(self.key.encode(), exported)
+        admission = database.with_name(f'{order_id}-economics.json')
+        admission.write_bytes(exported)
+        costs = packages / 'fixtures/contribution-quote-costs.json'
+        preview = json.loads(subprocess.check_output(
+            ['node', packages / 'contribution-quote-preview.ts', admission, costs], cwd=ROOT, timeout=10))
+        self.assertEqual((preview['order_id'], preview['proposed_amount_atomic'], preview['max_amount_atomic']),
+                         (order_id, amount, order['max_amount_atomic']))
+        self.assertEqual(preview['estimated_total_cost_atomic'], '5500')
+        self.assertEqual((preview['pricing_guidance']['action'], preview['pricing_guidance']['minimum_price_atomic']),
+                         (action, '6471'))
+        self.assertEqual(database.read_bytes(), original_db)
+        return preview
+
+    def check_fixture_evidence(self, receipt, order):
+        evidence = self.file.with_name('fixture-sale-evidence.json')
+        record = {
+            'classification': 'fixture', 'classification_ref': 'loopback/checkout-timeout-delivery',
+            'order_id': order['order_id'], 'transaction_id': receipt['transaction_id'],
+        }
+        # A duplicate attestation must still yield one matched receipt and zero independent sales.
+        evidence.write_text(json.dumps({'version': 1, 'sales': [record, record]}), encoding='utf-8')
+        before = self.file.read_bytes()
+        command = [sys.executable, '-B', 'packages/payments/realized-revenue.py', self.file, '--evidence', evidence]
+        result = subprocess.check_output(command, cwd=ROOT, timeout=10)
+        self.assertNotIn(order['documents'][0]['text'].encode(), result)
+        report = json.loads(result)
+        row, = report['orders']
+        self.assertEqual((row['order_id'], row['transaction_id'], row['gross_atomic'], row['classification']),
+                         (order['order_id'], receipt['transaction_id'], receipt['amount_atomic'], 'fixture'))
+        self.assertIsNone(row['realized_gross_atomic'])
+        self.assertIsNone(row['net_profit_atomic'])
+        market = json.loads(subprocess.check_output([*command, '--market-summary'], cwd=ROOT, timeout=10))
+        self.assertEqual((market['status'], market['independent_sales']), ('unknown', 0))
+        self.assertIsNone(market['operating_profit_atomic'])
+        self.assertEqual(self.file.read_bytes(), before)

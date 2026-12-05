@@ -257,8 +257,12 @@ class InferenceDispatchTests(InferenceDispatchFixture):
             self.db.execute("INSERT INTO payment_attempts VALUES (?,?,?,?)", (self.id, "simulated-verification", TX, status))
 
     def test_paid_result_is_private_and_recoverable_after_a_worker_disconnects(self):
-        port, _ = self.public_gateway()
-        self.assertEqual(self.public_request(port, "/api/quotes", order=self.order)[0], 200)
+        primary = self.start_server(quote_http.handler_for(
+            self.path.with_name("primary.sqlite3"), self.intake, INTAKE, buyer_results=True))
+        with self.running_gateway(primary, inference_intake_port=self.quote) as (port, checkout):
+            self.assertEqual(self.public_request(port, "/api/quotes", order=self.order)[0], 200)
+            self.assertEqual(self.public_request(port, f"/api/orders/{self.id}/payment")[0], 503)
+            self.assertEqual(checkout, [])
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER)[0], 404)
         with self.assertRaisesRegex(ValueError, "unsupported by the extraction queue"):
             delivery.enqueue(self.db, self.id)
@@ -301,8 +305,11 @@ class InferenceDispatchTests(InferenceDispatchFixture):
         result = {"version": 2, "service_id": "text-inference", "order_id": self.id, "model": "nogra-local",
                   "output_text": TEXT, "usage": USAGE, "output_sha256": hashlib.sha256(TEXT.encode()).hexdigest()}
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER), (200, result))
-        self.assertEqual(self.public_request(port, self.result_path, method="GET"), (200, result))
-        self.assertEqual(self.public_request(port, self.result_path, method="GET", buyer="cb" * 32)[0], 404)
+        with self.running_gateway(primary, inference_intake_port=self.quote) as (port, checkout):
+            self.assertEqual(self.public_request(port, self.result_path, method="GET"), (200, result))
+            self.assertEqual(self.public_request(port, self.result_path, method="GET", buyer="cb" * 32)[0], 404)
+            self.assertEqual(self.public_request(port, f"/api/orders/{self.id}/payment")[0], 503)
+            self.assertEqual(checkout, [])
 
     def test_expired_capacity_or_incorrect_settlement_cannot_start_execution(self):
         _, candidate = self.post("inference/candidate", {"order_id": self.id})

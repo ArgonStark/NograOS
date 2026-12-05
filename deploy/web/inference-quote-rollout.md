@@ -69,6 +69,20 @@ node packages/payments/market-buyer.ts inquire "$STAGING_BUYER_ORIGIN" "$session
 2. Once the worker has measured the request, repeat it. Expect `available` and a future `valid_until_unix_s`. Stop the quote sampler and repeat after that offer expires, within the original quote deadline. Expect `unavailable` and the same price and deadline. Avoid extra polling within the reader's three-quote-per-minute window.
 3. Confirm an empty v2 payment request returns 503 in the staging gateway. Use the offline smoke to check rejection of a fixture signature. Replay an existing v1 quote with its original capability and verify retrieval of a staged v1 result with the correct bearer and 404 with another bearer. Confirm any v1 unsigned challenge that was available at baseline behaves as expected after worker handoff.
 
+## Trace quote economics to the delivered order
+
+Run the [read-only quote export and contribution preview](../../packages/payments/README.md#preview-the-contribution-of-a-saved-guard-quote) against the order's original intake database while the quote remains actionable. Keep the buyer ceiling and deadline from the saved Guard snapshot. Use a reviewed cost file and record its provenance separately. An `accept` or `reprice` recommendation leaves the stored quote and capacity decision intact.
+
+```sh
+node packages/payments/quote-economics-export.ts "$ORDERS_DB" "$ORDER_ID" > "$PRIVATE_DIR/admission.json" &&
+  node packages/payments/contribution-quote-preview.ts "$PRIVATE_DIR/admission.json" "$COSTS_JSON"
+python3 -B packages/payments/realized-revenue.py "$ORDERS_DB" --evidence "$SALES_EVIDENCE_JSON"
+```
+
+For a delivered v1 order, the report matches the exact order ID, settled transaction, receipt and completed result. Independent revenue requires independent buyer and settlement evidence. In the rehearsal, costs are estimates from the sample file and the matching receipt is classified as `fixture`. Its realized gross and net profit are null. The v2 preview can recommend a price while its payment gate remains 503. It contributes no sale.
+
+The operator handoff contains the tested SHA, the catalog hashes, stage results and rollback settings. Keep the private ledger on the intake host and omit buyer text, capabilities and signed payloads from shared evidence. Keep the staging checkout at `challenge` while the owner reviews production credentials, verifier configuration and real settlement evidence. The test-only signed v1 path uses disposable keys and an injected facilitator on loopback.
+
 ## Accept the web and A2A catalog pair
 
 Run the disposable acceptance rehearsal from the repository root with Node 24, the locked A2A and payments packages installed, and the locked Rust dependencies cached.
@@ -77,7 +91,7 @@ Run the disposable acceptance rehearsal from the repository root with Node 24, t
 PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/rehearse-inference-catalog.py
 ```
 
-The rehearsal serves two staged copies of the same catalog on loopback. It verifies the default pair, requires the live-worker and lost-checkout fixtures to pass before staging opt-in, checks the served web bytes and SDK reply, detects a stale reference, and restores and rechecks the default pair. Capture the three stage records and their SHA-256 values with the tested Git SHA. A mismatch or failed buyer gate exits nonzero and blocks promotion.
+For a release candidate, add `--web-dist apps/mission-control/dist` after the [web build](README.md). The rehearsal works on a disposable copy of that build. It verifies the default pair, requires the live-worker and lost-checkout fixtures to pass before staging opt-in, checks the served web bytes and SDK reply, detects a stale reference, and restores and rechecks the default pair. Capture the three stage records and their SHA-256 values with the tested Git SHA. A mismatch or failed buyer gate exits nonzero and blocks promotion.
 
 Use the [web and A2A release layout](README.md) with fresh staging directories and staging origins. Save the pre-rollout catalog bytes with the current release pointers. Set `STAGED_WEB_DIST` and `STAGED_A2A_RELEASE` to the staging directories. In the rehearsal, set `STAGING_WEB_ORIGIN` and `STAGING_A2A_ORIGIN` to the loopback listeners. Stage the default catalog first, after the web build.
 
