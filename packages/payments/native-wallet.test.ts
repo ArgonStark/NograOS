@@ -37,8 +37,8 @@ function keyObject(compressedHex: string) {
   } });
 }
 
-test('descriptor is secret-free and excludes writes, signing and export', () => {
-  assert.ok(walletWizardDescriptor.excluded.includes('signing'));
+test('descriptor is secret-free and excludes writes, unscoped signing and export', () => {
+  assert.ok(walletWizardDescriptor.excluded.includes('unscoped_signing'));
   assert.ok(walletWizardDescriptor.excluded.includes('key_export'));
   assert.equal(walletWizardDescriptor.account_id.source, 'owner_supplied');
   assert.ok(Object.isFrozen(walletWizardDescriptor));
