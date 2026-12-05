@@ -49,7 +49,12 @@ describe("economic mission tour", () => {
     next();
     expect(screen.getByText("Pending wallet approval")).toBeVisible();
     expect(screen.getByText("None · nothing was submitted")).toBeVisible();
-    expect(container.textContent).not.toMatch(/0\.0\.\d+|@\d{9,}|[0-9a-f]{40,}/);
+    expect(container.textContent).not.toMatch(/0\.0\.\d+|@\d{9,}/);
+    fireEvent.click(screen.getByText("Recorded compute execution"));
+    expect(screen.getByText(/same execution proof on retry/)).toBeVisible();
+    expect(screen.getByText("8,388,625")).toBeVisible();
+    expect(screen.getByText("4.516 ms")).toBeVisible();
+    expect(screen.getByText(/No payment settled/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Restart tour" }));
     expect(screen.getByRole("heading", { name: "Goal" })).toHaveFocus();
   });

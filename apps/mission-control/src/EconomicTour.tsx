@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { publishedIso } from "./releaseStatus";
+import recordedCompute from "./recordedComputeExecution.json";
 
 export type Offer = { id: string; worker: string; device: string; priceHbar: number; offDevice: boolean };
 
@@ -101,7 +102,18 @@ export default function EconomicTour({ openWalkthrough }: Props) {
             <div><dt>Status</dt><dd>Pending wallet approval</dd></div>
             <div><dt>Transaction ID</dt><dd>None · nothing was submitted</dd></div>
           </dl>
-          <p>A receipt appears only after a signed payment reaches consensus. Open the installed OS for the native Wallet.</p>
+          <p>A Hedera receipt appears after a signed payment reaches consensus. Open the installed OS for the native Wallet.</p>
+          <details className="nd-recording-proof">
+            <summary>Recorded compute execution</summary>
+            <p>A separate private rehearsal ran one fixed KVM job across two devices. The buyer retrieved the same execution proof on retry. No payment settled.</p>
+            <dl className="nd-tour-facts">
+              <div><dt>Service</dt><dd><code>{recordedCompute.service}</code></dd></div>
+              <div><dt>Result</dt><dd>{recordedCompute.result.toLocaleString("en-US")}</dd></div>
+              <div><dt>CPU time</dt><dd>{(recordedCompute.cpu_ns / 1_000_000).toFixed(3)} ms</dd></div>
+              <div><dt>Execution proof SHA-256</dt><dd><code>{recordedCompute.proof_sha256}</code></dd></div>
+            </dl>
+            <a className="nd-link" href={`https://github.com/ArgonStark/NograOS/commit/${recordedCompute.source}`}>Compute execution source</a>
+          </details>
         </>}
         <div className="nd-tour-nav">
           <button className="nd-recording-back" onClick={() => go(step - 1)} disabled={step === 0}>Back</button>
