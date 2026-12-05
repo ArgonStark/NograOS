@@ -61,10 +61,57 @@ The expected result for seed 17 is 8388625. The view reports `completed`, a proo
 
 Repeat `run` with the same lease and binary pin after a lost response. An acknowledged or unacknowledged committed result returns the same proof. A live running lease returns its current state. After a crash without a committed proof, `recover DATABASE LEASE_ID` records `worker_lost` once the original run deadline has passed. A changed pin fails closed. A missing or mismatched artifact is detected before consumption, so an operator can retry a still-current reservation with the reviewed files. A backend failure after consumption is terminal, including a KVM rejection from the native host.
 
-Use `view DATABASE LEASE_ID` as the read-only Mission Control and judging adapter. It reads one SQLite snapshot and exposes approved caps, timestamps, state, estimates and the canonical proof for a completed native run. It omits the input seed, command, file paths and host metadata. Recompute the digest from the compact, sorted-key, UTF-8 JSON serialization of `native.proof`. Keep the QA journal available to inspect the request hash and original quote.
+Use `view DATABASE LEASE_ID` as a private source for the operator report. It reads one SQLite snapshot and emits approved caps, timestamps, state, estimates and the canonical proof for a completed native run. Keep both the raw view and QA journal private. The arithmetic result in `native.proof` reveals the seed for this fixed workload.
+
+## Project a private archive into the operator report
+
+After the physical rehearsal above, take the snapshot with the original lease ID and use the binary pin from the reviewed build. Capture only the successfully generated JSON and add its provenance locally. Use `source: "fixture"` for the protocol test or any synthetic run. Use `source: "kvm_operator_archive"` when the operator recorded the view from the physical KVM run.
+
+```sh
+set -eu
+umask 077
+lease_id=compute-debian-qa
+python3 -B runtime/compute_native_lease.py view "$db" "$lease_id" > "$qa/native-view.json"
+python3 -B - "$qa" "$lease_id" "$binary_pin" <<'PY'
+import json
+from pathlib import Path
+import sys
+import time
+
+root = Path(sys.argv[1])
+entry = {
+    "source": "kvm_operator_archive",
+    "lease_id": sys.argv[2],
+    "approved_binary_sha256": sys.argv[3],
+    "observed_at_unix_ms": time.time_ns() // 1_000_000,
+    "view": json.loads((root / "native-view.json").read_bytes()),
+}
+(root / "compute-archive.json").write_text(json.dumps({"version": 1, "leases": [entry]}) + "\n", encoding="utf-8")
+PY
+node runtime/market-operator-readiness.mjs --compute-evidence "$qa/compute-archive.json"
+```
+
+The optional version 1 archive accepts up to five lease views in a local regular file of at most 16 KiB. Repeat the entry shape for multiple leases. The owner supplies each expected lease ID and approved binary pin independently of the view. Duplicate lease or offer identities fail closed. Add `--evidence` separately for the existing three services when needed. [Market operator report](../deploy/web/market-operator-readiness.md)
+
+The `compute` section is for the private owner view. Match entries to the private archive by one-based `index`. Display the declared source, archived state, proof integrity, replay disposition, fixed resource limits, measured CPU and wall time, reserved and metered estimates, and null realized cost. Keep identities, hashes, proof bytes, the result that implies its seed, and any host or process details outside the UI. The file or journal itself stays on the operator's side. The report neither accepts requests from a browser nor grants a start decision.
+
+| Report | Interpretation |
+| --- | --- |
+| `committed_native_proof` and `saved_result_only` | Canonical proof digest matches the archived view, pinned identities and original run deadline. Only the original saved result can be replayed. An on-time completed result remains readable after offer expiry. |
+| `capacity_expired` | A saved reservation has passed its start window, or expiry is already journaled. The read-only report preserves the last recorded state. |
+| `run_deadline_elapsed` or `worker_lost` | A running archive crossed its deadline and needs recovery in the original journal, or the journal already records a terminal loss. Neither state starts another run. |
+| `proof_expired`, `proof_digest_mismatch`, `lease_identity_mismatch` or `binary_pin_mismatch` | Proof cannot be used. `proof_expired` means completion fell at or past the original exclusive run deadline. The report suppresses timing, estimates and a positive replay claim for the affected entry. |
+| `missing` | No Compute archive was supplied, or it contained no lease views. |
+
+The digest check recomputes compact, sorted-key, UTF-8 JSON from `native.proof`. It checks consistency of the saved archive, which carries the source declared by its operator. Direct KVM verification still belongs to the physical rehearsal. A matching archived proof grants no capacity or purchase authority, and its CPU-metered price remains an estimate. Exit 1 from the combined report signals rejected Compute evidence or an existing service error. The other service entries remain available.
+
+## Gate a future isolated CPU/RAM offer
+
+Keep the fixed `compute.sum32.v1` result in private QA until the owner reviews a separate rental profile. Pin vCPU count, RAM, CPU-time and wall-clock ceilings and enforce those limits on the host. Prove hard termination, VM and storage cleanup on completion, timeout, cancellation and restart. Keep guest networking and devices off unless explicitly reviewed for a new profile. Validate provider permission to rent the resource and operate the isolated worker, apply least privilege to the hypervisor identity and check tenant isolation. Prove that a replay cannot run again or bill twice. Settle or recognize realized cost only through a separately approved payment and receipt flow. This archive does not open a public service or broaden the fixed workload.
 
 Run acceptance without the KVM device. The compiled fixture participates in the same pipe protocol using constant, synthetic arithmetic and timing. The tests also exercise competing starts, acknowledgement loss, missing proof, deadline and backend failures, exact copied-image execution, and read-only views.
 
 ```sh
-PYTHONPATH=runtime python3 -B -m unittest test_compute_lease test_compute_native_lease -v
+PYTHONPATH=runtime python3 -B -m unittest test_compute_lease test_compute_native_lease test_compute_operator_evidence -v
+node --test runtime/market-operator-readiness.test.mjs
 ```
