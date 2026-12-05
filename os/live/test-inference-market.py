@@ -71,15 +71,20 @@ def main():
             inquire = module.inquire
             module.inquire = lambda job: inquire(job, origin=origin)
         from market_sellers import SellerListing, SellerPage
+        cursor = "1" * 64
         seller_reads = []
+        revision = 1
+        offline = False
         def read_catalog(after=None):
             seller_reads.append(after)
-            if len(seller_reads) == 1:
-                return SellerPage((SellerListing("1" * 64, "ed25519:" + "2" * 64, "fixture-seller", 1,
-                    "Signed demo seller", "Native signed listing fixture.", "inference", "http:json",
-                    "4200", "hedera:mainnet"),), None)
-            raise OSError("fixture seller directory offline")
+            if offline:
+                raise OSError("fixture seller directory offline")
+            listing = SellerListing(after or cursor, "ed25519:" + "2" * 64, "fixture-seller", revision,
+                                    f"Demo listing {revision}", "Native signed listing fixture.", "inference",
+                                    "http:json", "4200", "hedera:mainnet")
+            return SellerPage((listing,), cursor if after is None else None)
         module.read_public_directory = read_catalog
+        module.SELLER_REFRESH_SECONDS = 1
         window = module.create_window()
         widgets = []
 
@@ -138,23 +143,47 @@ def main():
         tabs, = [w for w in widgets if isinstance(w, Gtk.Notebook)]
         seller_status, = [w for w in widgets if w.get_accessible().get_name() == 'Seller directory status']
 
-        def await_status(prefix):
+        def wait_until(check):
             until = time.monotonic() + 4
-            while not seller_status.get_text().startswith(prefix) and time.monotonic() < until:
+            while not check() and time.monotonic() < until:
                 while Gtk.events_pending():
                     Gtk.main_iteration_do(False)
                 time.sleep(.02)
-            assert seller_status.get_text().startswith(prefix), seller_status.get_text()
+            assert check(), (seller_status.get_text(), seller_reads)
+
+        def has_label(text):
+            widgets.clear()
+            inspect(window)
+            return any(isinstance(w, Gtk.Label) and w.get_text() == text for w in widgets)
 
         tabs.set_current_page(1)
-        await_status('Page 1')
+        wait_until(lambda: seller_status.get_text().startswith('Page 1'))
         assert seller_reads == [None]
-        widgets.clear()
-        inspect(window)
-        assert any(isinstance(w, Gtk.Label) and w.get_text() == 'Seller signature checked · Pending review' for w in widgets)
+        assert has_label('Seller signature checked · Pending review')
         refresh, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Refresh listings']
+        next_page, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Next page']
+        next_page.clicked()
+        wait_until(lambda: seller_status.get_text().startswith('Page 2'))
+        revision = 2
+        wait_until(lambda: has_label('Demo listing 2'))
+        assert seller_reads[-2:] == [cursor, cursor] and seller_status.get_text().startswith('Page 2')
+        tabs.set_current_page(0)
+        hidden_reads = len(seller_reads)
+        until = time.monotonic() + 2.2
+        wait_until(lambda: time.monotonic() >= until)
+        assert len(seller_reads) == hidden_reads
+        revision = 3
+        tabs.set_current_page(1)
+        wait_until(lambda: has_label('Demo listing 3'))
+        assert seller_reads[-1] == cursor and seller_status.get_text().startswith('Page 2')
+        offline = True
         refresh.clicked()
-        await_status('Could not refresh')
+        wait_until(lambda: seller_status.get_text().startswith('Could not refresh'))
+        assert has_label('Demo listing 3') and not next_page.get_sensitive()
+        offline = False
+        refresh.clicked()
+        wait_until(lambda: seller_status.get_text().startswith('Page 1'))
+        assert seller_reads[-1] is None and next_page.get_sensitive()
         tabs.set_current_page(0)
         cards['evidence-extraction'].clicked()
         assert submit.is_visible()

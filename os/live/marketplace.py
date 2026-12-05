@@ -14,6 +14,7 @@ from market_sellers import NETWORKS, read_public_directory
 
 LIB = Path(__file__).resolve().parent
 ORIGIN = 'https://nograos.com'
+SELLER_REFRESH_SECONDS = 30
 
 
 def state_directory():
@@ -241,7 +242,9 @@ def create_window():
     seller_cards.get_accessible().set_name('Published seller listings')
     directory.pack_start(seller_cards, False, False, 0)
     seller_cursor = None
-    seller_loaded = False
+    seller_after = None
+    seller_listings = None
+    seller_timer = None
     seller_busy = False
     seller_page = 0
 
@@ -261,31 +264,35 @@ def create_window():
             card.get_parent().set_can_focus(False)
         seller_cards.show_all()
 
-    def load_sellers(after=None):
+    def load_sellers(after, page_number):
         nonlocal seller_busy
         if seller_busy:
             return
         seller_busy = True
         seller_refresh.set_sensitive(False)
         seller_next.set_sensitive(False)
-        seller_status.set_text('Reading the public seller directory…')
+        if seller_listings is None:
+            seller_status.set_text('Reading the public seller directory…')
 
         def finish(page):
-            nonlocal seller_busy, seller_loaded, seller_cursor, seller_page
+            nonlocal seller_busy, seller_listings, seller_cursor, seller_after, seller_page
             seller_busy = False
             if closed:
                 return False
             seller_refresh.set_sensitive(True)
             if page is None:
-                seller_status.set_text('Could not refresh the directory. Showing the last page.' if seller_loaded
+                seller_status.set_text(f'Could not refresh the directory. Showing page {seller_page}.' if seller_listings is not None
                                        else 'Seller directory unavailable. Local services are available.')
             else:
-                seller_loaded = True
+                seller_after = after
                 seller_cursor = page.next_after
-                seller_page = seller_page + 1 if after is not None else 1
-                render_sellers(page.listings)
+                seller_page = page_number
+                if page.listings != seller_listings:
+                    render_sellers(page.listings)
+                    seller_listings = page.listings
                 seller_status.set_text(f'Page {seller_page} · {len(page.listings)} listings · Checkout unavailable'
-                                       if page.listings else 'No seller listings published yet.')
+                                       if page.listings else ('No seller listings published yet.' if seller_page == 1
+                                                              else f'Page {seller_page} · No listings on this page.'))
             seller_next.set_sensitive(seller_cursor is not None)
             return False
 
@@ -298,13 +305,25 @@ def create_window():
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def show_directory(_tabs, child, _index):
-        if child is directory and not seller_loaded:
-            load_sellers()
+    def refresh_current_page():
+        load_sellers(seller_after, seller_page or 1)
+        return GLib.SOURCE_CONTINUE
 
-    seller_refresh.connect('clicked', lambda _button: load_sellers())
-    seller_next.connect('clicked', lambda _button: load_sellers(seller_cursor))
-    tabs.connect('switch-page', show_directory)
+    def start_refresh(_directory):
+        nonlocal seller_timer
+        refresh_current_page()
+        seller_timer = GLib.timeout_add_seconds(SELLER_REFRESH_SECONDS, refresh_current_page)
+
+    def stop_refresh(_directory):
+        nonlocal seller_timer
+        if seller_timer is not None:
+            GLib.source_remove(seller_timer)
+            seller_timer = None
+
+    seller_refresh.connect('clicked', lambda _button: load_sellers(None, 1))
+    seller_next.connect('clicked', lambda _button: load_sellers(seller_cursor, seller_page + 1))
+    directory.connect('map', start_refresh)
+    directory.connect('unmap', stop_refresh)
 
     root = state_directory()
     last_mission = economic_mission.latest(root)
