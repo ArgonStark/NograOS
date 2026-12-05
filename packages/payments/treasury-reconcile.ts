@@ -32,6 +32,11 @@ async function getJson(read: MirrorNodeReader, path: string, timeoutMs: number) 
 
 export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch, timeoutMs = 8_000) {
   const { approval, prepared } = input;
+  const before = input.evidence.report.account;
+  const reportedPayer = before.account === approval.payer_account ? before.evm_address?.toLowerCase() : undefined;
+  const payerAddresses = [evm(approval.payer_account)];
+  if (reportedPayer && /^0x[0-9a-f]{40}$/.test(reportedPayer)) payerAddresses.push(reportedPayer);
+
   const mirrorId = mirrorTransactionId(prepared.transaction_id);
   const base = {
     kind: 'treasury_reconciliation_v1',
@@ -88,7 +93,7 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
     { name: 'contract_is_router', ok: tx.entity_id === prepared.contract && tx.name === 'CONTRACTCALL' },
     { name: 'memo_matches_approval', ok: tx.memo_base64 === Buffer.from(prepared.memo).toString('base64') },
     { name: 'calldata_matches_prepared', ok: contract?.function_parameters === '0x' + prepared.calldata },
-    { name: 'sender_is_payer', ok: contract?.from === evm(approval.payer_account) },
+    { name: 'sender_is_payer', ok: typeof contract?.from === 'string' && payerAddresses.includes(contract.from.toLowerCase()) },
     { name: 'payable_matches', ok: String(contract?.amount) === prepared.payable_tinybar },
     { name: 'fee_within_cap', ok: fee >= 0n && fee <= BigInt(prepared.max_fee_tinybar) },
     { name: 'payer_debit_is_amount_plus_fee', ok: payerNet === -(succeeded ? amountIn + fee : fee) },
@@ -100,7 +105,6 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
       { name: 'usdc_transfer_log_matches', ok: callOut !== null && logOut === callOut },
     );
   }
-  const before = input.evidence.report.account;
   const afterState = typeof after === 'string' ? null : after;
   const received = succeeded ? callOut ?? 0n : 0n;
   const expectedHbar = before.hbar_tinybar === undefined ? null

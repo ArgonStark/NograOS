@@ -24,7 +24,7 @@ const fee = 30_000_000;
 const out = 9_969_006n;
 function chain(input: Awaited<ReturnType<typeof setup>>, change: {
   result?: string; out?: bigint; logOut?: bigint; debit?: number; memo?: string; calldata?: string; missing?: boolean;
-  afterHbar?: number; afterUsdc?: number; duplicate?: boolean; reward?: number;
+  afterHbar?: number; afterUsdc?: number; duplicate?: boolean; reward?: number; from?: string;
 } = {}) {
   const { prepared } = input;
   const amount = Number(prepared.payable_tinybar);
@@ -52,7 +52,7 @@ function chain(input: Awaited<ReturnType<typeof setup>>, change: {
     if (path === `/api/v1/contracts/results/${id}`) {
       if (change.missing) return Response.json({ _status: { messages: [{ message: 'Not found' }] } }, { status: 404 });
       return Response.json({
-        result: change.result ?? 'SUCCESS', from: fixtureEvm, amount, gas_used: 143_329,
+        result: change.result ?? 'SUCCESS', from: change.from ?? fixtureEvm, amount, gas_used: 143_329,
         function_parameters: '0x' + (change.calldata ?? prepared.calldata),
         call_result: '0x' + words(32, 2, amount, change.out ?? out),
         logs: [{ address: '0x000000000000000000000000000000000006f89a', topics: [
@@ -103,6 +103,14 @@ test('any field that differs from the approved transaction is a mismatch', async
   assert.deepEqual(await failed({ memo: 'NograOS treasury 0000000000000000' }), ['memo_matches_approval']);
   assert.deepEqual(await failed({ calldata: input.prepared.calldata.replace(/.$/, 'b') }), ['calldata_matches_prepared']);
   assert.equal((await reconcileSwap(input, chain(input, { out: 1n }))).status, 'mismatch');
+});
+
+test('an ECDSA payer alias reconciles only when tied to the observed payer account', async () => {
+  const input = await setup();
+  const alias = '0x' + '1'.repeat(40);
+  assert.notEqual((await reconcileSwap(input, chain(input, { from: alias }))).status, 'reconciled');
+  input.evidence.report.account = { ...input.evidence.report.account, account: fixtureAccount, evm_address: alias };
+  assert.equal((await reconcileSwap(input, chain(input, { from: alias }))).status, 'reconciled');
 });
 
 test('an unreachable Mirror never reports a reconciled swap', async () => {

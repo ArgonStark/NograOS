@@ -1,9 +1,9 @@
 import { ECDH, randomBytes } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { link, lstat, mkdir, open, readdir, rmdir, unlink } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { publicKeyToAddress } from 'viem/accounts';
 import { createMainnetAccountKeyResolver, isCanonicalAccountId } from '../../../packages/payments/account-key.ts';
+import { liveSession, ownerWalletDirectory } from './native-owner-environment.ts';
 import { createOwnerWallet, walletWizardDescriptor } from '../../../packages/payments/native-wallet.ts';
 
 const passphraseLimit = walletWizardDescriptor.passphrase.max_bytes;
@@ -44,17 +44,6 @@ async function readInput(target: Buffer) {
   return target.subarray(0, length);
 }
 
-async function liveSession() {
-  if (process.platform !== 'linux') return false;
-  const boot = await readFile('/proc/cmdline', 'utf8');
-  if (boot.split(/\s+/).includes('boot=live')) return true;
-  try {
-    return (await lstat('/run/live/medium')).isDirectory();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-}
 
 function evmAddress(publicKey: string) {
   const point = ECDH.convertKey(Buffer.from(publicKey, 'hex'), 'secp256k1', undefined, 'hex', 'uncompressed');
@@ -155,9 +144,7 @@ async function main() {
   }
   if (!ownerUid) throw new Error('Invalid request.');
   if (await liveSession()) return { state: 'live_session' };
-  const state = process.env.XDG_STATE_HOME;
-  const root = resolve(state && isAbsolute(state) ? state : join(homedir(), '.local', 'state'));
-  const directory = join(root, 'nograos', 'wallet');
+  const directory = ownerWalletDirectory();
   const path = join(directory, 'owner.encrypted.json');
   const input = Buffer.alloc(passphraseLimit + (attaching ? rawHexBytes : 0));
   let raw: Buffer | undefined;

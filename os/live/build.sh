@@ -31,6 +31,8 @@ if [ "$#" -eq 3 ]; then
 else
     if [ "$#" -eq 2 ]; then (cd "$web" && npm ci); fi
     (cd "$web" && npm run build:native-buyer)
+    (cd "$src/packages/payments" && npm ci --no-audit --no-fund --ignore-scripts)
+    (cd "$web" && npm run build:native-treasury)
     buyer_dist="$web/native-dist"
 fi
 test -s "$web_dist/index.html" || { echo "Missing Mission Control build" >&2; exit 1; }
