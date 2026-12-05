@@ -21,3 +21,13 @@ result returns a nonzero exit status with a reason. No marketplace capacity
 is published by this command. Treat a result as local execution evidence
 only. Before offering a lease, verify this probe on the actual worker and
 integrate admission, expiry, accounting and recovery with the marketplace.
+
+### Observed local results
+
+On Debian 13 x86-64 with KVM, seeds `0`, `17` and `4294967295` produced
+`8388608`, `8388625` and `8388607`. Process CPU time was 4.7–6.3 ms and
+wall time was 39–71 ms for these three runs. With a short or mismatched
+request, the native host exited without a result. Holding an incomplete
+request open caused the configured three-second alarm to terminate the host.
+The Apple Silicon binary built, but this workload timed out on the tested
+host. These observations apply to the fixed workload and measured hosts.
