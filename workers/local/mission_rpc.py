@@ -76,6 +76,15 @@ def cli(argv=None):
         "directory", type=Path)
     actions.add_parser("workspace-test", help="run the fixed unittest target in an isolated temporary project").add_argument(
         "directory", type=Path)
+    fix = actions.add_parser("workspace-fix", help="inspect and propose a fix to a temporary Python project")
+    fix.add_argument("directory", type=Path)
+    fix.add_argument("filename")
+    fix.add_argument("goal")
+    fix.add_argument("--lifetime", type=int, default=900)
+    actions.add_parser("workspace-fix-get", help="read a saved coding mission report").add_argument("mission_id", type=int)
+    advance = actions.add_parser("workspace-fix-resume", help="retry preparation or test an approved disposable copy")
+    advance.add_argument("mission_id", type=int)
+    advance.add_argument("--approve", help="SHA-256 of the reviewed proposal")
     suggest = actions.add_parser("workspace-suggest", help="generate a local model diff for one Python source")
     suggest.add_argument("directory", type=Path)
     suggest.add_argument("filename")
@@ -113,6 +122,16 @@ def cli(argv=None):
         result = call("service.discover", query=args.query)
     elif args.action == "tools":
         result = call("tools.list")
+    elif args.action == "workspace-fix":
+        result = call("workspace.fix.create", path=str(args.directory.absolute()), filename=args.filename,
+                      goal=args.goal, lifetime=args.lifetime)
+        print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
+        result = call("workspace.fix.resume", mission_id=result["mission_id"])
+    elif args.action == "workspace-fix-get":
+        result = call("workspace.fix.get", mission_id=args.mission_id)
+    elif args.action == "workspace-fix-resume":
+        params = {"approve": args.approve} if args.approve is not None else {}
+        result = call("workspace.fix.resume", mission_id=args.mission_id, **params)
     elif args.action == "workspace-suggest":
         result = call("workspace.suggest", path=str(args.directory.absolute()), filename=args.filename, goal=args.goal)
     elif args.action in {"workspace-inspect", "workspace-test"}:
@@ -127,6 +146,8 @@ def cli(argv=None):
         return int(result["status"] == "unavailable")
     if args.action == "workspace-test":
         return result["exit"]
+    if args.action in {"workspace-fix", "workspace-fix-resume"}:
+        return int(result["status"] not in {"awaiting_approval", "completed"})
     return int(args.action in {"run", "resume"} and result["status"] != "completed")
 
 
