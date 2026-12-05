@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "scope": "staging_fixture",
+  "rate_tinybar_per_cpu_second": "1000",
+  "max_cost_tinybar": "1000",
+  "offer_ttl_ms": 30000
+}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "scope": "staging_fixture",
+  "lease_id": "compute-demo-001",
+  "offer_id": "62a67312ce2d0c6fa9ee9580658ed5c3355860bd4b407bd714bf94856239cb2c",
+  "seed": 17,
+  "report": {
+    "status": "completed",
+    "scope": "local_vm_probe",
+    "service": "compute.sum32.v1",
+    "manifest_sha256": "2fe1037d3bfe53f43f482bf16f6865b34bb157e259e59cf23a59b07fb6648e89",
+    "result_u32": 8388625,
+    "worker_cpu_ns": 5800000,
+    "wall_ns": 58000000
+  }
+}

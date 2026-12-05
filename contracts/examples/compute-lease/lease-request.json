@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "scope": "staging_fixture",
+  "lease_id": "compute-demo-001",
+  "offer_id": "62a67312ce2d0c6fa9ee9580658ed5c3355860bd4b407bd714bf94856239cb2c",
+  "service": "compute.sum32.v1",
+  "manifest_sha256": "2fe1037d3bfe53f43f482bf16f6865b34bb157e259e59cf23a59b07fb6648e89",
+  "seed": 17,
+  "max_cost_tinybar": "1000",
+  "deadline_unix_ms": 1796463940000
+}
