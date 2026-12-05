@@ -65,3 +65,20 @@ Chain data establishes the transfer. External buyer classification is an operato
 For the isolated local JSON service, use the [Testnet buyer protocol](../../deploy/web/testnet-json-market.md). The Testnet listener, database marker, settlement route, worker and accounts are separate. A Testnet payment cannot start hosted provider inference. This document describes the staged source. A production origin, funded supplier account and live external purchase require separate deployment evidence.
 
 For a read-only evidence deployment, run `node runtime/hosted-revenue.ts /absolute/private/mainnet/hosted.sqlite https://nograos.com 4296` and forward only `GET /api/mainnet/inference/revenue` to that loopback port. This entry point needs no wallet or provider credential. It opens the existing database read-only, verifies the network marker and joins every classified receipt to its settled payment and matching completed supplier output. Missing, mismatched and unavailable sources produce HTTP 503 with `evidence_unavailable`; they never create a database.
+
+## Investigate a paid order with a missing result
+
+An operator on the ledger host can inspect one order through a read-only command. Supply the private database path, order ID, original Mainnet payment transaction ID in `account@seconds.nanoseconds` form, and independently pinned merchant account. An optional fifth argument identifies an existing reimbursement transaction.
+
+```sh
+node runtime/hosted-refund-preview.ts ABSOLUTE_PRIVATE_DB ORDER_ID ORIGINAL_PAYMENT_TX MERCHANT_ACCOUNT [PRIOR_REFUND_TX]
+```
+
+The command reads two consistent snapshots, one on each side of the official Mainnet Mirror check. It binds the payment channel, exact HBAR principal, payer, buyer, merchant, order memo, consensus time and the worker's saved spend record. A changed ledger returns `state_changed`. Repeat the command against the current ledger. The output contains no buyer prompt, authorization token, supplier response, signing material or transaction bytes.
+
+- `delivery_evidence_present` means a completed or partial output, delivery digest or published sale is present. For a completed response lost in transit, the buyer can retrieve the original result using the existing authenticated result URL.
+- `investigate_supplier` means dispatch is reserved or uncertain. Reconcile the original supplier request without initiating another generation. `delivery_state_unresolved` means the failed dispatch could not be established.
+- `failed_delivery_review` includes the merchant, original buyer, principal in tinybar and a stable reimbursement memo for human review. The buyer's original network fee is excluded. Confirm non-delivery and check the merchant's complete reimbursement records by order and source transaction before proceeding separately.
+- `already_refunded` means the supplied reimbursement transaction independently matches a later successful merchant-to-buyer payment for the same principal and memo. Payments with another memo or processor require separate accounting checks. Omitting the optional transaction ID leaves previous reimbursement status unknown.
+
+Replaying a review produces the same reference for the same source payment. The command creates no refund authorization, modifies no ledger records, and has no signer or broadcast operation.
