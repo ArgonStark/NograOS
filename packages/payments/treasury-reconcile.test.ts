@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decideTreasury } from './treasury-agent.ts';
+import { decideTreasury, sha256 } from './treasury-agent.ts';
 import { readPolicy } from './treasury-decision.ts';
 import { buildSwap, createApproval, freshIntent } from './treasury-executor.ts';
 import { fixtureAccount, fixtureEvm, fixtureMirror, fixtureNow, fixturePolicy, words } from './treasury-fixtures.ts';
@@ -127,4 +127,18 @@ test('a prepared transaction outside the approved bounds never reconciles', asyn
   const report = await reconcileSwap(wider, chain(wider));
   assert.equal(report.status, 'mismatch');
   assert.deepEqual(report.checks.filter(check => !check.ok).map(check => check.name), ['prepared_within_approval']);
+});
+
+
+test('a pre-venue V1 approval and journal retain their hashes and reconcile after upgrade', async () => {
+  const input = await setup();
+  const intent = { ...input.evidence.report.intent!, venue: undefined };
+  const report = { ...input.evidence.report, intent, intent_sha256: sha256(intent) };
+  const evidence = { report, evidence_sha256: sha256(report) } as typeof input.evidence;
+  const approval = { ...input.approval, venue: undefined, evidence_sha256: evidence.evidence_sha256,
+    intent_sha256: report.intent_sha256 } as typeof input.approval;
+  const prepared = { ...input.prepared, venue: undefined } as typeof input.prepared;
+  const output = await reconcileSwap({ evidence, approval, approval_sha256: sha256(approval), prepared },
+    chain({ ...input, prepared }));
+  assert.equal(output.status, 'reconciled');
 });

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PrivateKey, Transaction } from '@hiero-ledger/sdk';
 import { decideTreasury } from './treasury-agent.ts';
 import { readPolicy } from './treasury-decision.ts';
+import type { MarketEvents } from './treasury-events.ts';
 import {
   buildSwap, createApproval, ExecutorError, freshIntent, journal, matchesPrepared, ownerApproved, payerSigned, readApproval,
   signApproval, simulateSwap, submitSigned, swapCalldata,
@@ -108,25 +109,27 @@ test('journal submits one approval at most once, and refuses stale or altered tr
   let calls = 0;
   const submit = async () => { calls += 1; return { status: 'SUCCESS' }; };
   const yes = async () => true;
-  await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit, fixtureNow, async () => false),
+  const window = { approvalExpiresAt: approval.expires_at_unix_s, now: () => fixtureNow };
+  await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit, async () => false, window),
     { code: 'payer_signature_missing' });
 
-  await assert.rejects(submitSigned(tx, approval_sha256, { ...prepared, memo: 'x' }, log, submit, fixtureNow, yes),
+  await assert.rejects(submitSigned(tx, approval_sha256, { ...prepared, memo: 'x' }, log, submit, yes, window),
     { code: 'signed_transaction_mismatch' });
-  await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit, 1_800_000_025_000, yes),
+  await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit, yes,
+    { ...window, now: () => 1_800_000_025_000 }),
     { code: 'swap_deadline_passed' });
   assert.equal(log.used(approval_sha256), false);
 
-  assert.deepEqual(await submitSigned(tx, approval_sha256, prepared, log, submit, fixtureNow, yes),
+  assert.deepEqual(await submitSigned(tx, approval_sha256, prepared, log, submit, yes, window),
     { transaction_id: prepared.transaction_id, status: 'SUCCESS' });
-  await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit, fixtureNow, yes),
+  await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit, yes, window),
     { code: 'approval_already_used' });
   assert.equal(calls, 1);
   assert.deepEqual(log.entries().map(entry => entry.stage), ['prepared', 'prepared', 'submitting', 'submitted']);
 
   const failing = journal(join(dir, 'failing.jsonl'), join(dir, 'claims-2'));
   await assert.rejects(submitSigned(tx, approval_sha256, prepared, failing, async () => { throw new Error('network'); },
-    fixtureNow, yes), { code: 'submission_failed' });
+    yes, window), { code: 'submission_failed' });
   assert.equal(failing.used(approval_sha256), true);
   assert.equal(failing.entries().at(-1).status, 'UNKNOWN');
 });
@@ -235,9 +238,10 @@ test('one approval is claimed once across journal files, and only an owner-signe
   const claims = join(dir, 'claims');
   let calls = 0;
   const submit = async () => { calls += 1; return { status: 'SUCCESS' }; };
-  await submitSigned(tx, approval_sha256, prepared, journal(join(dir, 'a.jsonl'), claims), submit, fixtureNow, async () => true);
+  const window = { approvalExpiresAt: approval.expires_at_unix_s, now: () => fixtureNow };
+  await submitSigned(tx, approval_sha256, prepared, journal(join(dir, 'a.jsonl'), claims), submit, async () => true, window);
   await assert.rejects(submitSigned(tx, approval_sha256, prepared, journal(join(dir, 'b.jsonl'), claims), submit,
-    fixtureNow, async () => true), { code: 'approval_already_used' });
+    async () => true, window), { code: 'approval_already_used' });
   rmSync(join(dir, 'a.jsonl'));
   assert.equal(journal(join(dir, 'a.jsonl'), claims).used(approval_sha256), true);
   assert.equal(calls, 1);
@@ -281,4 +285,70 @@ test('a V2 decision executes on the V2 router only, with its own calldata, gas a
   const tampered = { approval: { ...approval, venue: 'saucerswap-v1', router: '0.0.3045981' } };
   assert.equal(code(() => readApproval({ ...tampered, approval_sha256: sha256(tampered.approval) }, evidence)),
     'approval_evidence_mismatch');
+});
+
+
+test('a fulfilled or unverified approved USDC target stops the fixed-size re-observation', async () => {
+  const options = { targetUsdcAtomic: '11000000', slippageBps: 50 };
+  const initialSizes = ['5000000000', '10000000000'];
+  const policy = readPolicy(JSON.stringify(fixturePolicy));
+  const original = await observeTreasury(fixtureAccount, initialSizes, undefined, fixtureMirror().read, 8_000, options);
+  const evidence = decideTreasury(policy, fixtureAccount, initialSizes, original, 'mainnet_read_only', fixtureNow);
+  const { approval } = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS);
+  const size = [approval.amount_in_tinybar];
+  const observe = (usdc: number) => observeTreasury(fixtureAccount, size, undefined, fixtureMirror({ usdc }).read,
+    8_000, { ...options, quoteTargetSize: false });
+  const active = await observe(100);
+  assert.equal(freshIntent(approval, evidence, active, fixtureNow).intent.amount_in_tinybar, size[0]);
+  const funded = await observe(11_000_000);
+  assert.equal(code(() => freshIntent(approval, evidence, funded, fixtureNow)), 'usdc_target_met');
+  assert.equal(code(() => freshIntent(approval, evidence, { ...active, need: undefined }, fixtureNow)),
+    'usdc_target_recheck_unavailable');
+  assert.equal(code(() => freshIntent(approval, evidence, { ...active, account: 'provider_unavailable' }, fixtureNow)),
+    'usdc_target_recheck_unavailable');
+});
+
+test('owner calendar cannot disappear or change and its next event bounds the router deadline', async () => {
+  const { observation } = await evidenceAt();
+  const posture = { level: 'normal', reasons: [], overlay: {}, defer_discretionary: false,
+    execute_before: null, avoid_nodes: [] } as const;
+  const events: MarketEvents = { scanned_at: new Date(fixtureNow).toISOString(),
+    operator_calendar_sha256: '11'.repeat(32), market: null, price: null, signals: [], sources: [],
+    posture: { ...posture, reasons: [], avoid_nodes: [] } };
+  const evidence = decideTreasury(readPolicy(JSON.stringify(fixturePolicy)), fixtureAccount, ['10000000000'],
+    observation, 'mainnet_read_only', fixtureNow, { events });
+  const { approval } = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS);
+  assert.equal(code(() => freshIntent(approval, evidence, observation, fixtureNow)), 'operator_calendar_required');
+  assert.equal(code(() => freshIntent(approval, evidence, observation, fixtureNow,
+    { ...events, operator_calendar_sha256: '22'.repeat(32) })), 'operator_calendar_changed');
+  const next = new Date(fixtureNow + 4_000).toISOString();
+  const current = { ...events, posture: { ...events.posture, execute_before: { signal: 'event', starts_at: next } } };
+  assert.equal(freshIntent(approval, evidence, observation, fixtureNow, current).intent.deadline_unix_s, nowS + 4);
+  const halt = { ...events, posture: { ...events.posture, level: 'halt' as const } };
+  assert.equal(code(() => freshIntent(approval, evidence, observation, fixtureNow, halt)), 'fresh_decision_hold');
+});
+
+test('both expiry fences are enforced after signature verification, before and after the exclusive claim', async t => {
+  const dir = tempDir(t);
+  const { evidence, observation } = await evidenceAt();
+  const { approval, approval_sha256 } = createApproval(evidence, evidence.report.intent_sha256!.slice(0, 12), nowS);
+  const { tx, prepared } = buildSwap(freshIntent(approval, evidence, observation, fixtureNow).intent, approval_sha256,
+    fixtureNow - 5000);
+  const submit = async () => { throw new Error('an expired or blocked transaction reached the submitter'); };
+  for (const [phase, fence] of [
+    ['signature', 'approval_expired'], ['signature', 'swap_deadline_passed'],
+    ['recheck', 'swap_deadline_passed'], ['claim', 'approval_expired'],
+  ]) {
+    const log = journal(join(dir, phase + fence), join(dir, phase + fence + '-claims'));
+    let now = fixtureNow;
+    const approvalExpiresAt = fence === 'approval_expired' ? nowS + 1 : approval.expires_at_unix_s;
+    const expire = () => { now = (fence === 'approval_expired' ? approvalExpiresAt : prepared.deadline_unix_s) * 1000; };
+    const claim = log.claim.bind(log);
+    log.claim = (...args) => { claim(...args); if (phase === 'claim') expire(); };
+    await assert.rejects(submitSigned(tx, approval_sha256, prepared, log, submit,
+      async () => { if (phase === 'signature') expire(); return true; },
+      { approvalExpiresAt, now: () => now, recheck: async () => { if (phase === 'recheck') expire(); } }),
+    { code: fence });
+    assert.equal(log.used(approval_sha256), phase === 'claim');
+  }
 });

@@ -244,7 +244,11 @@ node treasury-reconcile.ts evidence.json approval.json journal.jsonl > reconcili
 
 `reconciliation.json` is the panel record. It holds the status (`reconciled`, `pending`, `failed_on_chain`, `mismatch` or `provider_unavailable`), the HashScan link, the charged fee, HBAR debited, USDC received against both minimums, balances before and after, and each check by name.
 
-The prepared transaction must be signed and submitted before its router deadline, which is at most `intent_ttl_seconds` after preparation. The example policy allows 60 seconds for wallet signing.
+The approved USDC target is checked against the latest treasury balance during preparation and before submitting separately signed bytes. An already-funded or unverifiable target blocks the swap. Re-observation keeps the exact approved amount and venue.
+
+If the decision used `--calendar EVENTS.json`, supply the same file with `--calendar EVENTS.json` to `prepare`, `execute`, and `submit`. The evidence binds the calendar contents by hash. A missing or changed file blocks execution. Generate new evidence and approval after a calendar change.
+
+The router deadline is bounded by the quote, the approval expiry, and the next event identified during preparation. Both the swap and approval deadlines are checked again after signature verification and immediately before submission. The example policy allows at most 60 seconds for wallet signing.
 
 ## Sources
 

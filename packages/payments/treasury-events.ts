@@ -2,7 +2,8 @@
 // stablecoin pegs, sentiment, the macro calendar, an optional operator calendar and the on-chain HBAR
 // price, and turns them into a risk posture for the treasury agent. It never trades;
 // it can only tighten limits, defer discretionary swaps, halt swaps or ask to act before a known event.
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readEstimateFile } from './read-estimate-file.ts';
 import { readBoundedText } from './json-response.ts';
 import { mainnetMirror } from './mirror.ts';
 import type { MirrorNodeReader } from './mirror.ts';
@@ -60,6 +61,7 @@ export type MarketSnapshot = {
 };
 export type MarketEvents = {
   scanned_at: string;
+  operator_calendar_sha256?: string;
   market: MarketSnapshot | null;
   sources: { name: string; status: 'ok' | 'unavailable' }[];
   price: { now: string; h1: string | null; h24: string | null; move_1h_bps: number | null; move_24h_bps: number | null } | null;
@@ -341,7 +343,11 @@ export function macroSignals(calendar: { title?: string; country?: string; date?
 }
 
 export function readCalendar(path: string, nowMs: number): Signal[] {
-  const entries = JSON.parse(readFileSync(path, 'utf8'));
+  return calendarSignals(readEstimateFile(path), nowMs);
+}
+
+function calendarSignals(contents: string, nowMs: number): Signal[] {
+  const entries = JSON.parse(contents);
   if (!Array.isArray(entries) || entries.length > 50) throw new Error('Calendar must be a JSON array of at most 50 events.');
   return entries.flatMap((entry, index) => {
     const start = Date.parse(entry?.starts_at);
@@ -449,6 +455,7 @@ export async function scanMarketEvents(nowMs: number, { read = fetch as MirrorNo
     // The same story from several outlets counts once.
     .filter((signal, index, all) => all.findIndex(other => other.rule === signal.rule &&
       other.title.slice(0, 30).toLowerCase() === signal.title.slice(0, 30).toLowerCase()) === index);
+  const calendarContents = calendar === undefined ? undefined : readEstimateFile(calendar);
   const signals = [
     ...(hedera ? hederaStatusSignals(hedera) : []),
     ...maintenanceSignals({ scheduled_maintenances: [...(hedera?.scheduled_maintenances ?? []),
@@ -459,14 +466,16 @@ export async function scanMarketEvents(nowMs: number, { read = fetch as MirrorNo
     ...marketSignals(market, price),
     ...macroSignals(macro, nowMs),
     ...corroborate(headlines, price, market),
-    ...(calendar ? readCalendar(calendar, nowMs) : []),
+    ...(calendarContents === undefined ? [] : calendarSignals(calendarContents, nowMs)),
   ];
   const rank: Record<Severity, number> = { critical: 0, elevated: 1, info: 2, ignored: 3 };
   const unique = signals.filter((signal, index) => signals.findIndex(other => other.id === signal.id) === index)
     .sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 40);
   const down = sources.filter(source => source.status === 'unavailable').map(source => source.name);
   sources.sort((a, b) => a.name.localeCompare(b.name));
-  return { scanned_at: new Date(nowMs).toISOString(), market, sources, price, signals: unique,
+  const calendarEvidence = calendarContents === undefined ? {}
+    : { operator_calendar_sha256: createHash('sha256').update(calendarContents).digest('hex') };
+  return { scanned_at: new Date(nowMs).toISOString(), ...calendarEvidence, market, sources, price, signals: unique,
     posture: assessPosture(unique, down, nowMs) };
 }
 
