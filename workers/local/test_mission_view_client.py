@@ -129,6 +129,41 @@ class MissionViewClientTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid model readiness"):
             owner.model_status()
 
+    def test_selected_mission_displays_persisted_model_counts_over_owner_rpc(self):
+        mission = self.create(goal="Inspect disk space.", allow_tools=["disk"])
+        self.assertIn("No token measurements", view.budget_text(self.client.budget(mission)))
+
+        def planner(_instructions, _text, _schema, stage, *, record):
+            record(stage, {"decision": "fits", "reason": "usage_verified", "context_tokens": 4096,
+                           "prompt_tokens": 137, "reserved_output_tokens": 256, "completion_tokens": 7})
+            return {"tasks": ["disk"]}
+
+        with patch.object(supervisor, "structured_reply", side_effect=planner):
+            completed = supervisor.dispatch({"version": 1, "method": "resume", "mission_id": mission})
+        self.assertEqual(completed["status"], "completed")
+        report = view.budget_text(self.client.budget(mission))
+        for expected in ("Planning · Within context", "Usage verified", "Input  137 tokens",
+                         "Reserved output  256 tokens", "Actual output  7 tokens", "Context window  4,096 tokens"):
+            self.assertIn(expected, report)
+        self.assertEqual(self.requests, [{"version": 1, "method": "mission.budget", "mission_id": mission}] * 2)
+
+    def test_budget_refusal_has_no_output_and_cannot_leak_across_missions(self):
+        refused = {"stage": "summary", "decision": "exceeds", "reason": "prompt_plus_reserve_exceeds_context",
+                   "context_tokens": 4096, "prompt_tokens": 3841, "reserved_output_tokens": 256,
+                   "completion_tokens": None, "attachment": "private canary"}
+        request = Mock(return_value={"mission_id": 1, "stages": [refused]})
+        reader = MissionReader(request)
+        report = view.budget_text(reader.budget(1))
+        self.assertIn("Summary · Over context limit", report)
+        self.assertIn("3,841 tokens", report)
+        self.assertNotIn("Actual output", report)
+        self.assertNotIn("private canary", report)
+        with self.assertRaisesRegex(ValueError, "Invalid mission budget ID"):
+            reader.budget(2)
+        refused["decision"] = "fits"
+        with self.assertRaisesRegex(ValueError, "Inconsistent mission token limit"):
+            reader.budget(1)
+
     def test_memory_titles_preserve_source_and_reject_invalid_queries_or_responses(self):
         match = {"source": "supervisor", "mission_id": 1, "goal": "<private>", "status": "completed", "created_at": 123,
                  "checkpoint": {"last_event_seq": 9, "children": [{"tool": "disk", "state": "completed"}]}}
@@ -344,6 +379,7 @@ class MissionViewClientTests(unittest.TestCase):
                     (f"/api/supervisor/missions/{mission_id}", 404), ("/mission_view.py", 404),
                     ("/fixture.sqlite3", 404), ("/nogra-supervisor.sock", 404),
                     ("/model_memory_view.py", 404), ("/api/model/status", 404), ("/api/memory/search", 404),
+                    (f"/api/supervisor/missions/{mission_id}/budget", 404),
                 ):
                     with self.subTest(path=path):
                         connection = http.client.HTTPConnection(*server.server_address, timeout=3)

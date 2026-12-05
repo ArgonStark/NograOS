@@ -61,6 +61,25 @@ def timeline_text(events):
     return "\n".join(lines)
 
 
+def budget_text(stages):
+    if not stages:
+        return "No token measurements recorded for this mission."
+    labels = {"mission_plan": "Planning", "summary": "Summary"}
+    decisions = {"fits": "Within context", "exceeds": "Over context limit",
+                 "unavailable": "Measurement unavailable", "unmeasured": "Unmeasured"}
+    sections = []
+    for row in stages:
+        lines = [f"{labels[row['stage']]} · {decisions[row['decision']]}",
+                 row["reason"].replace("_", " ").capitalize()]
+        for field, title in (("prompt_tokens", "Input"), ("reserved_output_tokens", "Reserved output"),
+                             ("completion_tokens", "Actual output"), ("context_tokens", "Context window")):
+            value = row[field]
+            if value is not None:
+                lines.append(f"{title}  {value:,} tokens")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mission-id", type=int, help="open the exact mission ID returned by nogra-shell")
@@ -191,6 +210,9 @@ def main(argv=None):
         timeline_page.pack_start(scroll(timeline, 150), True, True, 0)
         more = Gtk.Button.new_with_label("Load more events")
         timeline_page.pack_start(more, False, False, 0)
+        budget = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
+        budget.get_accessible().set_name("Recorded model token budget")
+        tabs.append_page(scroll(budget, 150), label("Model tokens"))
 
         agents = {}
         closed = False
@@ -223,6 +245,7 @@ def main(argv=None):
             timeline_missing = False
             events.clear()
             timeline.get_buffer().set_text("")
+            budget.get_buffer().set_text("")
             clear_detail(message)
             update_actions()
 
@@ -323,12 +346,18 @@ def main(argv=None):
                     error, missing = str(exc), True
                 except (SupervisorUnavailable, ValueError):
                     error = "Timeline data unavailable. Refresh to retry."
-                return reader.get(mission_id), page, error, missing
+                mission = reader.get(mission_id)
+                try:
+                    token_report = budget_text(reader.budget(mission_id))
+                except (SupervisorUnavailable, ValueError):
+                    token_report = "Model token budget unavailable. Refresh to retry."
+                return mission, page, error, missing, token_report
 
             def apply(value):
                 nonlocal cursor, more_events, timeline_missing
-                mission, page, error, timeline_missing = value
+                mission, page, error, timeline_missing, token_report = value
                 show_mission(mission)
+                budget.get_buffer().set_text(token_report)
                 if page is not None:
                     events.extend(page["events"])
                     cursor = page["next_after"]
