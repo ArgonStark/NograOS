@@ -19,7 +19,7 @@ REQUEST = {"model": "nogra-local", "prompt": "به فارسی سلام کن", "m
 
 
 @contextmanager
-def model(count=4094, usage=None, reason="length"):
+def model(count=4094, usage=None, reason="length", message=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -32,7 +32,7 @@ def model(count=4094, usage=None, reason="length"):
                 reply = {"tokens": [1] * count}
             elif self.path == "/v1/chat/completions":
                 reply = {"model": REQUEST["model"], "choices": [{"finish_reason": reason, "message":
-                         {"role": "assistant", "content": "سلام"}}],
+                         message if message is not None else {"role": "assistant", "content": "سلام"}}],
                          "usage": usage or {"prompt_tokens": count, "completion_tokens": 2, "total_tokens": count + 2}}
             else:
                 self.send_error(404)
@@ -64,12 +64,43 @@ class TextInferenceTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["messages"], [{"role": "user", "content": REQUEST["prompt"]}])
         self.assertEqual(calls[2][1]["messages"], calls[0][1]["messages"])
         self.assertEqual(calls[2][1]["max_tokens"], 2)
+        self.assertEqual(calls[2][1]["reasoning_format"], "deepseek")
         self.assertEqual(out["text"], "سلام")
         self.assertEqual(out["usage"], {"prompt_tokens": 4094, "completion_tokens": 2, "total_tokens": 4096})
         self.assertEqual(out["finish_reason"], "length")
         self.assertEqual(out["output_sha256"], hashlib.sha256("سلام".encode()).hexdigest())
         canonical = json.dumps(REQUEST, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         self.assertEqual(out["request_sha256"], hashlib.sha256(canonical).hexdigest())
+
+    def test_only_final_content_is_published_for_stop_and_length(self):
+        cases = (
+            ("stop", {"content": "سلام", "reasoning_content": "reasoning fixture"}, "سلام"),
+            ("length", {"content": "<think>\n\n</think>\n\nسلام"}, "سلام"),
+            ("stop", {"content": "The literal tag is <think>."}, "The literal tag is <think>."),
+            ("stop", {"content": "<think>literal tag</think>", "reasoning_content": ""}, "<think>literal tag</think>"),
+        )
+        for reason, message, expected in cases:
+            with self.subTest(reason=reason, message=message), \
+                    model(reason=reason, message={"role": "assistant", **message}) as (port, _), \
+                    patch.object(inference.context_fit, "profile", return_value="a" * 64):
+                out = inference.run(REQUEST, port)
+                self.assertEqual((out["text"], out["finish_reason"]), (expected, reason))
+                self.assertEqual(out["output_sha256"], hashlib.sha256(expected.encode()).hexdigest())
+                self.assertEqual(out["usage"]["completion_tokens"], 2)
+                self.assertNotIn("reasoning_content", out)
+
+    def test_empty_or_unseparated_reasoning_cannot_form_a_result(self):
+        cases = (
+            {"content": "", "reasoning_content": "reasoning fixture"},
+            {"content": None, "reasoning_content": "reasoning fixture"},
+            {"content": "<think>\n</think>\n\n "},
+            {"content": "<think>unclosed reason"},
+            {"content": "<think>unseparated reason</think>سلام"},
+        )
+        for message in cases:
+            with self.subTest(message=message), model(message={"role": "assistant", **message}) as (port, _), \
+                    patch.object(inference.context_fit, "profile", return_value="a" * 64), self.assertRaises(ValueError):
+                inference.run(REQUEST, port)
 
     def test_budget_and_profile_fail_before_generation(self):
         with model(4095) as (port, calls), patch.object(inference.context_fit, "profile", return_value="a" * 64):
