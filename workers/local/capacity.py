@@ -71,14 +71,15 @@ def cgroup_headroom(proc, mount):
     return headroom
 
 
-def measure(proc=Path("/proc"), mount=Path(CGROUP_MOUNT), *, system=None, arch=None):
+def measure(proc=Path("/proc"), mount=Path(CGROUP_MOUNT), *, system=None, arch=None,
+            context_tokens=4096, peak_rss_bytes=PEAK_RSS_BYTES):
     system = platform.system() if system is None else system
     arch = platform.machine() if arch is None else arch
-    required = max(MODEL_BYTES, PEAK_RSS_BYTES)
+    required = max(MODEL_BYTES, peak_rss_bytes)
     result = {
-        "profile": "qwen35-2b-q4km-cpu", "context_tokens": 4096,
+        "profile": "qwen35-2b-q4km-cpu", "context_tokens": context_tokens,
         "os": system, "architecture": arch, "slots": 0, "decision": "declined",
-        "model_bytes": MODEL_BYTES, "measured_peak_rss_bytes": PEAK_RSS_BYTES,
+        "model_bytes": MODEL_BYTES, "measured_peak_rss_bytes": peak_rss_bytes,
         "os_headroom_bytes": OS_HEADROOM_BYTES, "required_bytes": required,
     }
     if system != "Linux" or arch not in {"x86_64", "amd64"}:

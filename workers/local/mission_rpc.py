@@ -96,6 +96,8 @@ def cli(argv=None):
     configure.add_argument("gguf")
     configure.add_argument("--alias", default="nogra-local")
     configure.add_argument("--port", type=int, default=8080)
+    configure.add_argument("--context", choices=supervisor.model_context.CONTEXT_CHOICES, default="auto",
+                           help="pin a measured context on the selected localhost port")
     search = actions.add_parser("memory-search", help="find checkpoints in owner-authorized memory")
     search.add_argument("query")
     search.add_argument("--scope", choices=("owner", "private", "task"), default="owner")
@@ -105,6 +107,9 @@ def cli(argv=None):
     forget.add_argument("mission_id", type=int)
     readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
     readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
+    readiness.add_argument("--context", choices=supervisor.model_context.CONTEXT_CHOICES,
+                           help="check this context instead of the saved preference")
+    readiness.add_argument("--prompt-tokens", type=int, help="check a measured prompt token count")
     actions.add_parser("mission-budget", help="read the latest plan and summary token budgets").add_argument("mission_id", type=int)
     events = actions.add_parser("timeline", help="read recorded mission transitions")
     events.add_argument("mission_id", type=int)
@@ -124,9 +129,14 @@ def cli(argv=None):
             print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
             result = call("resume", mission_id=result["mission_id"])
     elif args.action == "configure-model":
-        result = supervisor.model_context.save_configuration(args.gguf, args.alias, args.port)
+        result = supervisor.model_context.save_configuration(args.gguf, args.alias, args.port, context=args.context)
     elif args.action == "model-status":
-        result = call("model.status", output_tokens=args.output_tokens)
+        params = {"output_tokens": args.output_tokens}
+        if args.context is not None:
+            params["context"] = args.context
+        if args.prompt_tokens is not None:
+            params["prompt_tokens"] = args.prompt_tokens
+        result = call("model.status", **params)
     elif args.action == "memory-forget":
         result = call("memory.forget", source=args.source, mission_id=args.mission_id)
     elif args.action == "memory-search":

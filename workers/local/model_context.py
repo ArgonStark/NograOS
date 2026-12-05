@@ -20,6 +20,9 @@ else:
 
 
 BENCHMARK = Path(__file__).with_name('benchmarks') / 'text-inference-acer.json'
+BENCHMARK_8K = Path(__file__).with_name('benchmarks') / 'model-context-8192-acer.json'
+MEASURED_CONTEXTS = (4096, 8192)
+CONTEXT_CHOICES = ('auto', *(str(tokens) for tokens in MEASURED_CONTEXTS))
 
 
 def verify_weights(path, expected):
@@ -43,16 +46,16 @@ def verify_weights(path, expected):
             raise context_fit.Unavailable('weights_mismatch')
 
 
-def benchmark():
-    with BENCHMARK.open('rb') as file:
+def benchmark(path=None):
+    with (BENCHMARK if path is None else path).open('rb') as file:
         data = file.read(8193)
     if len(data) > 8192:
         raise ValueError('Invalid local model benchmark.')
     return json.loads(data)
 
 
-def save_configuration(weights, alias, port):
-    """Write the three supported systemd EnvironmentFile assignments for future owner requests."""
+def save_configuration(weights, alias, port, *, context='auto'):
+    """Write the owner's supported systemd EnvironmentFile assignments."""
     if not isinstance(weights, str) or not Path(weights).is_absolute():
         raise ValueError('Supply the absolute GGUF path passed to the local server.')
     # systemd EnvironmentFile requires UTF-8 scalar values and excludes BOM and Unicode noncharacters.
@@ -63,7 +66,9 @@ def save_configuration(weights, alias, port):
             raise ValueError('The GGUF path contains a character unsupported in a model environment file.')
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError('The local model port must be 1..65535.')
-    measured = benchmark()
+    if context not in CONTEXT_CHOICES:
+        raise ValueError('The requested context has not been measured.')
+    measured = benchmark(BENCHMARK_8K) if context == '8192' else benchmark()
     if alias != measured['result']['model']:
         raise ValueError('This alias has no measured local model profile.')
     # An offline server can be configured. Validate the existing file before replacing a working selection.
@@ -96,6 +101,8 @@ def save_configuration(weights, alias, port):
         # Double-quoted EnvironmentFile values do not expand shell variables or systemd specifiers.
         quoted = weights.replace('\\', '\\\\').replace('"', '\\"')
         content = f'NOGRA_AGENT_GGUF="{quoted}"\nNOGRA_AGENT_MODEL={alias}\nNOGRA_AGENT_MODEL_PORT={port}\n'
+        if context != 'auto':
+            content += f'NOGRA_AGENT_CONTEXT={context}\n'
         tmp = '.model-' + secrets.token_hex(12)
         pending = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
         try:
@@ -112,7 +119,10 @@ def save_configuration(weights, alias, port):
                 pass
     finally:
         os.close(fd)
-    return {'status': 'configured', 'alias': alias, 'port': port}
+    result = {'status': 'configured', 'alias': alias, 'port': port}
+    if context != 'auto':
+        result['context_tokens'] = int(context)
+    return result
 
 
 def check_server_path(port, weights):
@@ -121,17 +131,34 @@ def check_server_path(port, weights):
         raise context_fit.Unavailable('server_weights_path_mismatch')
 
 
-def measure_profile(weights, port):
+def active_context(port, context):
+    if context not in CONTEXT_CHOICES:
+        raise context_fit.Unavailable('context_not_benchmarked')
+    observed = context_fit.idle_context(port)
+    if observed not in MEASURED_CONTEXTS:
+        raise context_fit.Unavailable('context_not_benchmarked')
+    if context != 'auto' and observed != int(context):
+        raise context_fit.Unavailable('active_context_mismatch')
+    return observed
+
+
+def measure_profile(weights, port, context_tokens=None):
     """Common profile evidence. Callers that will infer must hold the reservation themselves."""
-    measured = benchmark()
+    if context_tokens is None:
+        context_tokens = active_context(port, os.environ.get('NOGRA_AGENT_CONTEXT', 'auto'))
+    if context_tokens not in MEASURED_CONTEXTS:
+        raise context_fit.Unavailable('context_not_benchmarked')
+    measured = benchmark() if context_tokens == 4096 else benchmark(BENCHMARK_8K)
     model = measured['result']['model']
     check_server_path(port, weights)
     verify_weights(weights, measured['gguf_sha256'])
-    observed = context_fit.profile(port, model)
+    observed = context_fit.profile(port, model, context_tokens=context_tokens)
     if observed != measured['result']['profile_sha256']:
         raise context_fit.Unavailable('unbenchmarked_profile')
     check_server_path(port, weights)
-    return measured, observed, capacity.measure()
+    memory = capacity.measure() if context_tokens == 4096 else capacity.measure(
+        context_tokens=context_tokens, peak_rss_bytes=measured['peak_rss_bytes'])
+    return measured, observed, memory
 
 
 def select_context(weights, port, context, prompt_tokens, output_tokens):
@@ -141,23 +168,32 @@ def select_context(weights, port, context, prompt_tokens, output_tokens):
         raise ValueError('port, prompt token count or output reserve outside the supported range')
     report = {'decision': 'unavailable', 'mode': 'auto' if context == 'auto' else 'manual',
               'requested_context': context, 'selected_context_tokens': None,
-              'requested_prompt_tokens': prompt_tokens, 'reserved_output_tokens': output_tokens}
-    if context not in ('auto', str(context_fit.CONTEXT_TOKENS)):
+              'requested_prompt_tokens': prompt_tokens, 'reserved_output_tokens': output_tokens,
+              'candidate_rejections': [{'context_tokens': tokens, 'reason': 'token_budget_exceeds_context'}
+                                       for tokens in MEASURED_CONTEXTS if prompt_tokens + output_tokens > tokens]}
+    if context not in CONTEXT_CHOICES:
         return {**report, 'reason': 'context_not_benchmarked'}
-    if prompt_tokens + output_tokens > context_fit.CONTEXT_TOKENS:
+    if prompt_tokens + output_tokens > (MEASURED_CONTEXTS[-1] if context == 'auto' else int(context)):
         return {**report, 'reason': 'token_budget_exceeds_context'}
     try:
-        measured, observed, memory = measure_profile(weights, port)
+        selected = active_context(port, context)
+        if prompt_tokens + output_tokens > selected:
+            return {**report, 'reason': 'token_budget_exceeds_context'}
+        measured, observed, memory = measure_profile(weights, port, selected)
         report['memory'] = memory
         if memory['slots'] != 1:
             return {**report, 'reason': memory['reason']}
         # A registered worker can own an idle slot. Check the same lock as the local inference client.
         with extract.model_slot(port, exclusive=True):
             pass
-        return {**report, 'decision': 'selected', 'selected_context_tokens': context_fit.CONTEXT_TOKENS,
-                'max_prompt_tokens': context_fit.CONTEXT_TOKENS - output_tokens,
-                'model_id': measured['result']['model_id'], 'model': measured['result']['model'], 'profile_sha256': observed,
-                'gguf_sha256': measured['gguf_sha256']}
+        result = {**report, 'decision': 'selected', 'selected_context_tokens': selected,
+                  'max_prompt_tokens': selected - output_tokens,
+                  'model_id': measured['result']['model_id'], 'model': measured['result']['model'], 'profile_sha256': observed,
+                  'gguf_sha256': measured['gguf_sha256']}
+        for field in ('near_context_prompt_tokens', 'near_context_elapsed_ms', 'inference_timeout_s'):
+            if field in measured:
+                result[field] = measured[field]
+        return result
     except context_fit.Unavailable as exc:
         return {**report, 'reason': str(exc)}
     except extract.ModelSlotBusy:
@@ -166,10 +202,14 @@ def select_context(weights, port, context, prompt_tokens, output_tokens):
         return {**report, 'reason': 'model_or_weights_unavailable'}
 
 
-def owner_status(output_tokens):
+def owner_status(output_tokens, context=None, prompt_tokens=0):
     """Owner socket view of the configured profile. No mission input is tokenized or sent."""
     if type(output_tokens) is not int or not 1 <= output_tokens <= extract.MAX_OUTPUT_TOKENS:
         raise ValueError(f'Output reserve must be 1..{extract.MAX_OUTPUT_TOKENS} tokens.')
+    if context is not None and context not in CONTEXT_CHOICES:
+        raise ValueError('The requested context has not been measured.')
+    if type(prompt_tokens) is not int or not 0 <= prompt_tokens < 2**31:
+        raise ValueError('Expected a nonnegative prompt token count.')
     result = {'status': 'unavailable', 'reason': None, 'model_id': None, 'profile_sha256': None,
               'context_tokens': None, 'ready_slots': None, 'reserved_output_tokens': output_tokens, 'max_prompt_tokens': None,
               'memory': None}
@@ -191,7 +231,13 @@ def owner_status(output_tokens):
         port = 0
     if not 1 <= port <= 65535:
         return {**result, 'reason': 'invalid_model_port'}
-    selected = select_context(weights, port, 'auto', 0, output_tokens)
+    requested_context = os.environ.get('NOGRA_AGENT_CONTEXT', 'auto') if context is None else context
+    selected = select_context(weights, port, requested_context, prompt_tokens, output_tokens)
+    if selected['candidate_rejections']:
+        result['candidate_rejections'] = selected['candidate_rejections']
+    for field in ('near_context_prompt_tokens', 'near_context_elapsed_ms', 'inference_timeout_s'):
+        if field in selected:
+            result[field] = selected[field]
     if 'memory' in selected:
         # Keep observed byte values separate from the benchmark's target context and slot count.
         result['memory'] = {k: v for k, v in selected['memory'].items() if k.endswith('_bytes')}

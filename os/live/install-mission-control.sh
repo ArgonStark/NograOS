@@ -49,6 +49,7 @@ for module in mission_context mission_governor workspace_fix workspace_suggest w
 done
 install -d "$lib/benchmarks"
 install -m 644 "$src/workers/local/benchmarks/text-inference-acer.json" "$lib/benchmarks/"
+install -m 644 "$src/workers/local/benchmarks/model-context-8192-acer.json" "$lib/benchmarks/"
 install -m 755 "$src/workers/local/mission_rpc.py" "$lib/mission_rpc.py"
 install -m 644 "$src/workers/local/mission_view_client.py" "$lib/mission_view_client.py"
 ln -sf ../lib/nogra/mission_rpc.py "$root/usr/local/bin/nogra-shell"

@@ -35,7 +35,7 @@ def generate(filename, goal, source):
         raise ValueError('Invalid local model port.') from None
     if not 1 <= port <= 65535:
         raise ValueError('Invalid local model port.')
-    report = model_context.select_context(weights, port, 'auto', 0, OUTPUT_TOKENS)
+    report = model_context.select_context(weights, port, os.environ.get('NOGRA_AGENT_CONTEXT', 'auto'), 0, OUTPUT_TOKENS)
     if report['decision'] != 'selected':
         raise ValueError('Pinned local model unavailable: ' + report['reason'])
     messages = [{'role': 'system', 'content': INSTRUCTIONS},
@@ -45,7 +45,7 @@ def generate(filename, goal, source):
     try:
         with extract.model_slot(port, exclusive=True):
             model_context.check_server_path(port, weights)
-            if context_fit.profile(port, MODEL) != report['profile_sha256']:
+            if context_fit.profile(port, MODEL, context_tokens=report['selected_context_tokens']) != report['profile_sha256']:
                 raise ValueError('Model profile changed.')
             _, tokens = context_fit.prompt_tokens(port, messages, chat_template_kwargs=template)
             if len(tokens) + OUTPUT_TOKENS > report['selected_context_tokens']:
@@ -54,7 +54,7 @@ def generate(filename, goal, source):
                 'model': MODEL, 'messages': messages, 'temperature': 0, 'max_tokens': OUTPUT_TOKENS,
                 'stream': False, 'chat_template_kwargs': template,
                 'response_format': {'type': 'json_schema', 'json_schema': {'name': 'source_edit', 'schema': SCHEMA}},
-            }, timeout=30, max_bytes=65536)
+            }, timeout=report.get('inference_timeout_s', 30), max_bytes=65536)
             choice, = reply['choices']
             usage = reply['usage']
             if (reply['model'] != MODEL or choice['finish_reason'] != 'stop'
@@ -63,7 +63,7 @@ def generate(filename, goal, source):
                     or not 1 <= usage['completion_tokens'] <= OUTPUT_TOKENS):
                 raise ValueError('Incomplete or unmeasured model response.')
             candidate = json.loads(choice['message']['content'], object_pairs_hook=context_fit.unique_fields)
-            if context_fit.profile(port, MODEL) != report['profile_sha256']:
+            if context_fit.profile(port, MODEL, context_tokens=report['selected_context_tokens']) != report['profile_sha256']:
                 raise ValueError('Model profile changed.')
             model_context.check_server_path(port, weights)
     except (OSError, KeyError, TypeError, IndexError, RecursionError, http.client.HTTPException):

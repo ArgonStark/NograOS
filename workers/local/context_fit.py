@@ -112,13 +112,19 @@ def request_json(port, path, body=None, *, timeout=5, max_bytes=MAX_BYTES):
         return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
 
 
-def profile(port, model):
+def idle_context(port):
+    slots = request_json(port, "/slots")
+    if (not isinstance(slots, list) or len(slots) != 1 or type(slots[0]["n_ctx"]) is not int
+            or slots[0]["is_processing"] is not False):
+        raise Unavailable("slot_profile_mismatch")
+    return slots[0]["n_ctx"]
+
+
+def profile(port, model, *, context_tokens=CONTEXT_TOKENS):
     models = request_json(port, "/v1/models")["data"]
     if not isinstance(models, list) or len(models) != 1 or models[0]["id"] != model:
         raise Unavailable("model_alias_mismatch")
-    slots = request_json(port, "/slots")
-    if (not isinstance(slots, list) or len(slots) != 1 or type(slots[0]["n_ctx"]) is not int
-            or slots[0]["n_ctx"] != CONTEXT_TOKENS or slots[0]["is_processing"] is not False):
+    if idle_context(port) != context_tokens:
         raise Unavailable("slot_profile_mismatch")
     props = request_json(port, "/props")
     template = props["chat_template"]
@@ -129,7 +135,7 @@ def profile(port, model):
             or sha256(template.encode()) != PINNED_TEMPLATE_SHA256):
         raise Unavailable("model_profile_mismatch")
     return sha256(json_bytes({"build": build, "model": model, "template_sha256": PINNED_TEMPLATE_SHA256,
-                              "reasoning_format": reasoning, "context_tokens": CONTEXT_TOKENS, "slots": 1,
+                              "reasoning_format": reasoning, "context_tokens": context_tokens, "slots": 1,
                               "tokenize": TOKENIZE_OPTIONS, "request_format": completion_request("", {"text": ""}, model)}))
 
 

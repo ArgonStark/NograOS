@@ -115,7 +115,7 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(self.select(context, tokens + 1, output)['reason'], 'token_budget_exceeds_context')
 
     def test_untested_sizes_and_invalid_reserve(self):
-        for value in (8192, 16384, 32768, 65536, 131072):
+        for value in (16384, 32768, 65536, 131072):
             report = self.select(str(value))
             self.assertEqual((report['reason'], report['selected_context_tokens']), ('context_not_benchmarked', None))
         for value in (0, 257, True):
@@ -145,8 +145,31 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(self.select()['reason'], 'slot_reserved')
         self.slot['is_processing'] = True
         self.assertEqual(self.select()['reason'], 'slot_profile_mismatch')
-        self.slot.update(n_ctx=8192, is_processing=False)
-        self.assertEqual(self.select()['reason'], 'slot_profile_mismatch')
+        self.slot.update(n_ctx=16384, is_processing=False)
+        self.assertEqual(self.select()['reason'], 'context_not_benchmarked')
+
+    def test_auto_selects_the_active_measured_context_and_explains_the_tight_profile(self):
+        first = self.select(prompt=4500)
+        self.assertEqual(first['reason'], 'token_budget_exceeds_context')
+        self.assertEqual(self.select('8192')['reason'], 'active_context_mismatch')
+        self.slot['n_ctx'] = 8192
+        measured = json.loads(model_context.BENCHMARK_8K.read_text())
+        measured['gguf_sha256'] = hashlib.sha256(self.weights.read_bytes()).hexdigest()
+        measured['result']['profile_sha256'] = context_fit.profile(self.port, 'nogra-local', context_tokens=8192)
+        path = self.benchmark.with_name('benchmark-8192.json')
+        path.write_text(json.dumps(measured))
+        with patch.object(model_context, 'BENCHMARK_8K', path), patch.object(capacity, 'measure', return_value=self.memory) as memory:
+            automatic = self.select(prompt=4500)
+            memory.assert_called_once_with(context_tokens=8192, peak_rss_bytes=measured['peak_rss_bytes'])
+            explicit = self.select('8192', prompt=4500)
+            self.memory.update(slots=0, reason='insufficient_cgroup_memory')
+            self.assertEqual(self.select(prompt=4500)['reason'], 'insufficient_cgroup_memory')
+        for report in (automatic, explicit):
+            self.assertEqual((report['decision'], report['selected_context_tokens']), ('selected', 8192))
+            self.assertEqual(report['candidate_rejections'], [
+                {'context_tokens': 4096, 'reason': 'token_budget_exceeds_context'},
+            ])
+            self.assertEqual(report['near_context_prompt_tokens'], 7893)
 
     def test_cli_offline_endpoint_is_unavailable(self):
         with socket.socket() as offline:
