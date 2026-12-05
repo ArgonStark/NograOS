@@ -40,7 +40,8 @@ def exchange(stream, method, **params):
 
 
 def socket_request(method, **params):
-    if method not in {"list", "get", "create", "resume", "cancel", "timeline", "model.status", "memory.search"}:
+    if method not in {"list", "get", "create", "resume", "cancel", "timeline", "model.status", "memory.search",
+                      "mission.budget"}:
         raise ValueError("Unsupported native mission request.")
     root = os.environ.get("XDG_RUNTIME_DIR")
     if not root or not Path(root).is_absolute() or not hasattr(socket, "AF_UNIX") or not hasattr(os, "getuid"):
@@ -154,6 +155,42 @@ class MissionReader:
 
     def get(self, mission_id):
         return self._mission_request("get", mission_id)
+
+    def budget(self, mission_id):
+        if not mission_id_valid(mission_id):
+            raise ValueError("Invalid mission ID.")
+        raw = self._request("mission.budget", mission_id=mission_id)
+        if not isinstance(raw, dict) or not mission_id_valid(raw.get("mission_id")) or raw["mission_id"] != mission_id:
+            raise ValueError("Invalid mission budget ID.")
+        stages = raw.get("stages")
+        if not isinstance(stages, list) or len(stages) > 2:
+            raise ValueError("Invalid mission budget stages.")
+        visible = []
+        seen = set()
+        for row in stages:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid mission budget stage.")
+            stage, decision, reason = row.get("stage"), row.get("decision"), row.get("reason")
+            if (stage not in ("mission_plan", "summary") or stage in seen
+                    or decision not in ("fits", "exceeds", "unavailable", "unmeasured")
+                    or not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z_]{0,63}", reason)):
+                raise ValueError("Invalid mission budget stage.")
+            counts = tuple(row.get(field) for field in (
+                "context_tokens", "prompt_tokens", "reserved_output_tokens", "completion_tokens",
+            ))
+            if not all(value is None or type(value) is int and 0 <= value < 2**31 for value in counts):
+                raise ValueError("Invalid mission token count.")
+            context, prompt, reserved, completion = counts
+            if not reserved or (completion is not None and not 0 < completion <= reserved):
+                raise ValueError("Invalid mission output reserve.")
+            if decision in ("fits", "exceeds") and (
+                not context or prompt is None or (prompt + reserved <= context) != (decision == "fits")
+            ):
+                raise ValueError("Inconsistent mission token limit.")
+            seen.add(stage)
+            visible.append(dict(stage=stage, decision=decision, reason=reason, context_tokens=context,
+                                prompt_tokens=prompt, reserved_output_tokens=reserved, completion_tokens=completion))
+        return visible
 
     def timeline(self, mission_id, after=0):
         if not mission_id_valid(mission_id) or not timeline_cursor_valid(after):
