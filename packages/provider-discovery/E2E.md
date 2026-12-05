@@ -29,14 +29,14 @@ Open gates (not closable from this repository): a Blocky402 mainnet API key acce
 
 ## 3. Identity (#97, #105)
 
-Live read of Ethereum mainnet, fixed block, one replay (read 2026-12-05):
+Live read of Ethereum mainnet at a fixed block, then one replay (read 2026-12-05; full evidence in `IDENTITY-EVIDENCE.md`):
 
 ```
 node packages/provider-discovery/explorer-cli.ts nograos.eth --out packages/provider-discovery/samples/nograos-eth-proof.json   # exit 3
 node packages/provider-discovery/explorer-cli.ts --replay packages/provider-discovery/samples/nograos-eth-proof.json         # exit 0, "replay": "match"
 ```
 
-Block 26562126, 2026-12-05T06:17:59Z, canonical after all reads. The name has a resolver and an address record. `agent-context`, `agent-endpoint[a2a|mcp|web]` and ENSIP-25 are absent, so the proof is `incomplete` (exit 3). The ENS records have not been published yet; nothing here claims they are.
+The saved sample is block 26563572 (2026-12-05T11:07:47Z), canonical after all reads. The name has a resolver, an address record and an owner. `agent-context`, `agent-endpoint[a2a|mcp|web]` and ENSIP-25 are absent, so the proof is `incomplete` (exit 3). The ENS records have not been published yet; nothing here claims they are. An earlier sample at block 26562126 was replaced by this one.
 
 Controls: a moved canonical hash gives `unknown` (exit 4) for the build and for the replay of the same data; an invalid Agent Card (empty JSON, array-wrapped URL, mode without a media type, unsupported version) is `invalid` and keeps the link incomplete; a short or chain-only ERC-7930 registry is `inconsistent` with exit 1 and no lookup.
 
