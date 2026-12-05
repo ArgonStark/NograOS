@@ -69,8 +69,8 @@ class CheckoutHttpTests(CapacityFixture):
         self.cli = ['node', 'runtime/checkout-http.ts', str(self.file), '0', '--hosted-blocky402']
 
     @contextmanager
-    def listening(self, mode='settled', *, hosted=False, **settings):
-        command = self.cli if hosted else ['node', '--input-type=module', '-e', FIXTURE, str(self.file), mode]
+    def listening(self, mode='settled', *, hosted=False, fixture=FIXTURE, **settings):
+        command = self.cli if hosted else ['node', '--input-type=module', '-e', fixture, str(self.file), mode]
         with subprocess.Popen(command, cwd=ROOT, env=dict(self.env, **settings), text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
