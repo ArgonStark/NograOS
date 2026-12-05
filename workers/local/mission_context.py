@@ -18,7 +18,8 @@ class Stopped(ValueError):
 def reply(instructions, text, schema, stage, record):
     reserve = terminal.MODEL_OUTPUT_TOKENS
     report = {'decision':'unavailable', 'reason':'measurement_started', 'model_id':None, 'profile_sha256':None,
-              'context_tokens':None, 'prompt_tokens':None, 'reserved_output_tokens':reserve, 'completion_tokens':None}
+              'context_tokens':None, 'prompt_tokens':None, 'reserved_output_tokens':reserve, 'completion_tokens':None,
+              'allocatable_bytes':None, 'required_bytes':None}
 
     def save(decision, reason):
         report.update(decision=decision, reason=reason)
@@ -73,10 +74,12 @@ def reply(instructions, text, schema, stage, record):
             if not stat.S_ISREG(identity.st_mode):
                 raise context_fit.Unavailable('weights_not_regular')
             measured, profile, memory = model_context.measure_profile(weights, port)
+            report.update(model_id=measured['result']['model_id'], profile_sha256=profile,
+                          allocatable_bytes=memory.get('allocatable_bytes'), required_bytes=memory.get('required_bytes'))
             if memory['slots'] != 1:
                 raise context_fit.Unavailable(memory['reason'])
             window = context_fit.CONTEXT_TOKENS
-            report.update(model_id=measured['result']['model_id'], profile_sha256=profile, context_tokens=window)
+            report['context_tokens'] = window
             verify()
             save('unavailable', 'rendering_prompt')
             _, tokens = context_fit.prompt_tokens(port, payload['messages'], chat_template_kwargs=payload['chat_template_kwargs'],

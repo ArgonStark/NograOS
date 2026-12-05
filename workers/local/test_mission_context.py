@@ -144,6 +144,17 @@ class BudgetTests(unittest.TestCase):
             row, = send('mission.budget', mission_id=other)['stages']
             self.assertEqual((row['decision'],row['prompt_tokens']), ('unmeasured',None))
 
+    def test_measured_memory_shortfall_records_its_reason_before_tokenization(self):
+        mid = send('create', goal='Inspect disk', allow_tools=['disk'])['mission_id']
+        memory = {'slots':0, 'reason':'insufficient_host_memory', 'allocatable_bytes':100, 'required_bytes':101}
+        with patch.object(model_context, 'measure_profile', return_value=({'result':{'model_id':'fixture'}}, 'a'*64, memory)):
+            self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+        row, = send('mission.budget', mission_id=mid)['stages']
+        self.assertEqual((row['reason'], row['model_id'], row['allocatable_bytes'], row['required_bytes']),
+                         ('insufficient_host_memory', 'fixture', 100, 101))
+        self.assertIsNone(row['prompt_tokens'])
+        self.assertEqual(self.requests, [])
+
     def test_missing_weights_occupied_slot_and_ownership(self):
         mid = send('create', goal='disk', allow_tools=['disk'])['mission_id']
         with extract.model_slot(56891):
@@ -183,7 +194,13 @@ class RealBudgetTests(unittest.TestCase):
             with patch.object(context_fit, 'request_json', side_effect=hold_at_dispatch) as observed, ThreadPoolExecutor(1) as pool:
                 first = pool.submit(call, 'resume', mission_id=mid)
                 try:
-                    self.assertTrue(reached.wait(15))
+                    for _ in range(300):
+                        if reached.wait(.1):
+                            break
+                        if first.done():
+                            self.fail('Model unavailable before dispatch: ' + json.dumps(call('mission.budget', mission_id=mid)))
+                    else:
+                        self.fail('First request did not reach model dispatch within the measurement test deadline.')
                     self.assertEqual(call('resume', mission_id=other)['status'], 'failed')
                     self.assertEqual(call('mission.budget', mission_id=other)['stages'][0]['reason'], 'slot_reserved')
                 finally:

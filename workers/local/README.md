@@ -365,7 +365,7 @@ An oversize request records `exceeds` and skips generation. A missing/busy profi
 timeout or mismatched usage records `unavailable` with its reason. An inference I/O timeout
 keeps the measured `fits` decision with reason `inference_timeout` and null completion tokens.
 Fitting the context window alone does not establish completion within the server's I/O timeout. The RPC keeps counts, decision,
-reason, the verified model ID and profile hash; it omits prompts, source excerpts and token IDs. Legacy
+reason, the verified model ID and profile hash, and measured allocatable vs required bytes when available; it omits prompts, source excerpts and token IDs. Legacy
 unconfigured/custom-alias calls retain their prior behavior and report `unmeasured`.
 The manifest grants, saved attachments and exact-evidence check still govern a summary.
 The budget path does not retrieve other missions or truncate an owner's source.
