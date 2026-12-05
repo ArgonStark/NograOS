@@ -57,4 +57,40 @@ describe("browser desktop", () => {
     expect(screen.getByText(/No account is connected/)).toBeVisible();
     expect(screen.getByRole("link", { name: "Open read-only wallet" })).toHaveAttribute("href", "?view=wallet");
   });
+
+  it("lets the owner choose disk and summary and returns keyboard focus to the terminal", () => {
+    render(<DesktopDemo />);
+    const terminal = screen.getByRole("region", { name: "Agent Terminal window" });
+    expect(screen.queryByRole("region", { name: "Tool permissions window" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open Tool permissions" }));
+
+    const panel = screen.getByRole("region", { name: "Tool permissions window" });
+    const permissions = within(panel);
+    const disk = permissions.getByRole("checkbox", { name: "Disk" });
+    const summary = permissions.getByRole("checkbox", { name: "Document summary" });
+    const ram = permissions.getByRole("checkbox", { name: "RAM" });
+    const selection = permissions.getByRole("status");
+    expect(panel).toHaveFocus();
+    expect(permissions.getByText("Browser simulation")).toBeVisible();
+    expect(selection).toHaveTextContent("Selected tools None");
+    expect(disk).not.toBeChecked();
+    expect(summary).not.toBeChecked();
+    expect(ram).toBeDisabled();
+    expect(ram).not.toBeChecked();
+    expect(permissions.getByText("External data transfer").nextElementSibling).toHaveTextContent("Blocked");
+    expect(permissions.getByText("Spend").nextElementSibling).toHaveTextContent("0 tinybar");
+
+    fireEvent.click(disk);
+    fireEvent.click(summary);
+    expect(selection).toHaveTextContent("Selected tools Disk, Document summary");
+    fireEvent.click(disk);
+    expect(selection).toHaveTextContent("Selected tools Document summary");
+
+    act(() => summary.focus());
+    expect(summary).toHaveFocus();
+    fireEvent.keyDown(summary, { key: "Escape" });
+    expect(panel).not.toBeInTheDocument();
+    expect(terminal).toHaveFocus();
+    expect(within(terminal).getByRole("status")).toHaveTextContent("Awaiting command");
+  });
 });

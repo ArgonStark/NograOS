@@ -104,6 +104,14 @@ the user goal, tool measurements, validated summary and source excerpt.
     nogra-shell cancel 1
     nogra-shell recall 'disk space'
 
+To restrict a mission to disk inspection and the attached document, grant each tool explicitly:
+
+```sh
+nogra-shell run 'Report disk space and summarize my note.' --allow-tool disk --allow-tool summary --file ./notes.txt
+```
+
+`create` and `run` accept repeated `--allow-tool` flags. The equivalent version 1 `create` RPC field is `"allow_tools":["disk","summary"]`. The mission snapshot stores the selected tools under `capabilities`. The planner may choose any subset of these tools. A request for an additional tool fails before any child executes. Omitting the list keeps the default memory and disk grants plus summary when a document is attached. An explicit empty RPC list grants no tools. Cancellation still stops further dispatch and discards late results.
+
 Pass `{"version":1,"method":"create","goal":"Report free disk space"}` and then
 `{"version":1,"method":"resume","mission_id":1}`, substituting the returned ID. Each child
 carries its parent ID, role, single allowed capability, execution state and validated result.
@@ -111,6 +119,159 @@ The mission's deadline and zero external budget apply to every child. Local reso
 and summaries can be retried after interruption. Revoking a mission blocks further dispatch and
 discards late results. Use `/mission GOAL` in the interactive Agent Terminal for resource-only
 missions. Model alias and port default to nogra-local and 8080 in the systemd user environment.
+
+Use the same owner socket to list available local tools and inspect a project directory.
+
+```sh
+nogra-shell tools
+nogra-shell workspace-inspect .
+```
+
+The version 1 `tools.list` RPC returns the same array used by `nogra-shell tools`.
+Each descriptor carries its ID, integer version, role, scope, effect, description and legacy
+`input` label. `input_fields` lists the exact required fields of its JSON input object.
+`output_fields` describes the JSON result object (a trailing `?` marks an optional field).
+`data_boundary` identifies the data class, execution destination and data sent there.
+Mission planning sends the goal to the loopback planner. A child only gets its own inputs;
+the attached document goes to the loopback model for summary. Child results live in the
+owner's private SQLite history. Direct owner-tool results return over the owner socket.
+
+`limits.wall_timeout_s: null` means the backend has no enforced end-to-end wall deadline.
+For example, the sandbox reports a five-second **child** deadline and summary reports the
+model socket's I/O timeout and requested output budget. A mission lifetime is checked at
+state transitions. A listed tool can still report an unavailable backend at invocation.
+
+Send `{"version":1,"method":"tools.list"}` to discover descriptors. Direct owner calls
+can pin a descriptor version, e.g.
+`{"version":1,"method":"workspace.inspect","tool_version":1,"path":"/tmp/project"}`.
+RPC-v1 mission grants and unversioned direct calls refer to descriptor v1. The guard checks
+the mission scope and owner grant before planning and on resumed children. Owner-only IDs,
+unrecognized versions and extra tool arguments are rejected.
+
+`workspace.inspect` accepts
+an explicit absolute path to the project root and returns its top-level project markers,
+ecosystems and whether Git metadata is present. It checks fixed filenames without reading
+file contents or following marker symlinks. It grants no permissions to child agents.
+
+### Search the HOL service registry
+
+On the installed desktop, send an explicit public search term from the private owner shell:
+
+```sh
+nogra-shell discover-service 'evidence extraction'
+```
+
+The `service.discover` socket method accepts one `query` field. The installed Node helper makes one anonymous HTTPS GET to the HOL Registry Broker. It rejects redirects, limits the response to 2 MiB and uses a 15-second request deadline. The handler sets an 18-second process deadline. The first page yields up to five unique UAIDs in registry order.
+
+A `listed` report labels the shortlist `registry_advertised`. Capabilities, protocol endpoints and payment metadata are the listings’ claims; endpoint reachability, service availability and pricing require separate evidence. An `empty` report carries an empty list. An `unavailable` report has a null shortlist, a reason and CLI exit 1. Only the explicit query is sent; mission history, goals, documents and wallet data are outside this method. The tool list identifies this read as owner-scoped. [HOL search API](https://hol.org/docs/registry-broker/search/)
+
+### Remember a local model for the installed desktop
+
+In the owner's login session, supply the existing GGUF path **as passed to llama-server**,
+the server alias and its loopback port. For the measured profile:
+
+```sh
+nogra-shell configure-model "$gguf" --alias nogra-local --port "$model_port"
+nogra-shell model-status
+```
+
+Configuration checks the existing file against the pinned benchmark digest and saves three
+assignments atomically in `$XDG_CONFIG_HOME/nograos/model.env` (normally
+`~/.config/nograos/model.env`, mode 0600). A socket-activated user handler reads this
+optional file before each request. The selection survives logout and reboot on an installed
+system with a persistent home. Before setup, the usual user-service environment and defaults
+apply. To revert to them, move the dedicated file aside. A socket or desktop restart is
+unnecessary when changing the file. A custom XDG configuration home must match the one
+used by the systemd user manager.
+
+The owner provisions and starts the loopback server separately and arranges its startup
+at login if needed. Saving its configuration neither starts the server nor downloads weights.
+On the desktop, request `model.status` from the owner socket on demand: checking readiness
+verifies the GGUF digest. A missing file reports `weights_missing`; an incompatible digest
+reports `weights_mismatch`. An unreachable endpoint reports unavailable, with null context.
+The shell and GNOME consume the same status response.
+
+To exercise user-service restart on Linux, set `NOGRA_CONTINUITY_SMOKE=1` and
+`NOGRA_AGENT_GGUF` (and `NOGRA_AGENT_MODEL_PORT` when needed), then run
+`python3 -B -m unittest discover -s workers/local -p test_model_continuity.py`.
+This optional test uses a unique transient user service, a temporary configuration and private
+socket, and one real local disk mission.
+
+### Read model readiness and saved mission checkpoints
+
+GNOME clients and the shell use the owner socket for both reads. To check a configured
+model and search mission goals, run:
+
+```sh
+nogra-shell model-status --output-tokens 256
+nogra-shell memory-search 'maintenance review'
+```
+
+The version 1 `model.status` RPC accepts the optional integer `output_tokens` (1–256,
+default 256). It checks the existing pinned GGUF, loopback model profile, observed idle slot,
+reservation lock and host/cgroup headroom for the probing process. Configure
+`NOGRA_AGENT_GGUF` and optionally `NOGRA_AGENT_MODEL_PORT` in the user service environment.
+A ready result carries `model_id`, `profile_sha256`, `ready_slots`, `context_tokens`,
+`reserved_output_tokens` and `max_prompt_tokens`. With a measured 4096-token slot and a
+256-token reserve the prompt ceiling is 3840. The probe performs no inference. It checks
+availability on demand and releases the slot check immediately. It does not measure a
+mission's actual token use. When unavailable the context, prompt ceiling and ready-slot
+count are null; `reason` identifies the failed check (CLI exit 1). The optional `memory`
+object retains byte quantities from the capacity probe, including measured host availability
+and the benchmark's required bytes.
+
+### Search and forget owner checkpoints
+
+`nogra-shell memory-search QUERY` uses the private owner socket and reads SQLite in one
+snapshot. The default `owner` view includes private and explicitly task-scoped history.
+`--scope private` limits retrieval to private records, including legacy history. To enable
+one mission's task view, the owner selects `--memory-scope task` at creation:
+
+```sh
+nogra-shell create 'Check storage' --allow-tool disk --memory-scope task
+# Use the ID returned by create in place of 12.
+nogra-shell memory-search 'storage' --scope task --mission-id 12
+```
+
+```json
+{"version":1,"method":"memory.search","query":"storage","scope":"task","mission_id":12}
+```
+
+A task view consults only the explicitly opted-in supervisor ID. It closes on cancellation
+or deadline expiry. An unknown ID and a private mission both report that task memory is
+unavailable. The owner can still inspect historical checkpoints. Sources are `supervisor`
+and `agent_terminal`; their numeric IDs can overlap. Terminal records are private. This
+interface uses the local OS owner's authorization; agents, the model and public workers do
+not receive this socket or a new memory tool. A workspace path can be reused and this
+schema has no persistent project identity or membership. Supporting a shared project view
+requires an owner-selected stable ID and a server-verified membership binding.
+
+Search accepts up to 512 UTF-8 bytes and returns at most 20 records, newest first. It
+filters the source and scope before matching. Indexed supervisor goals use a quoted FTS5
+phrase; old, missing or mismatched index rows use a case-folded literal search of the
+stored goal. Persian queries also use literal matching after folding Arabic yeh/kaf and
+mapping half-spaces to word spaces. The response preserves the original writing. Legacy
+terminal requests use the same normalized literal search. Each result names `source`,
+`mission_id`, `memory_scope`, `matched_field`, and `match_reason` (`normalized_literal` or
+`fts_phrase`), and returns the status, creation time and checkpoint. The checkpoint holds
+the last event sequence and ordered child readings. Attachments are outside the search;
+a stored summary can include an excerpt and belongs in the owner's session.
+
+`nogra-shell memory-forget SOURCE MISSION_ID` sends `memory.forget` with `source` and
+`mission_id`. It clears one finished checkpoint's goal, document, error, readings, saved
+workspace proposal, task sharing and FTS entry in one transaction. Retry is idempotent.
+Finish or cancel a resumable supervisor mission first. Numeric IDs, terminal status, tool
+grants, deadlines and transition audit survive. A private terminal checkpoint with the same
+number is separate. This is logical erasure in the active SQLite database. An already-open
+read snapshot, database backups, freed pages, external copies and model caches have their
+own retention lifetimes. Memory text does not feed back into Guard grants or budgets.
+A future cross-agent reader would need an authenticated agent identity bound to a mission.
+Expiring preferences, user-defined retention across backups, embeddings and prompt-token
+budgeting require their own lifecycle and acceptance tests.
+
+Run the fixture suite with `python3 -B -m unittest discover -s workers/local`.
+On the configured Linux owner host, set `NOGRA_MODEL_STATUS_SMOKE=1` to include the actual
+loopback profile and disconnected-port shell checks.
 
 ### Select a local model context
 
@@ -139,3 +300,85 @@ The sample returns `{"version": 1, "service_id": "csv-summary", "headers": ["rec
 The worker accepts at most 64 KiB of UTF-8 CSV, with an optional BOM, up to 500 records beyond the header, 32 columns and 128 UTF-8 bytes per header. It allows one second of wall time for reading stdin and validating the CSV. Exit 2 indicates invalid arguments, malformed input or a size limit. Exit 124 indicates timeout. Exit 1 indicates an input error. A failed invocation emits no result.
 
 This smoke exercises the worker through a local process pipe. The marketplace's buyer result route requires a supported admission, a settled delivery link and the matching reader capability.
+
+The [loopback CSV demo](../../contracts/csv-private-delivery.md) exercises buyer-bound result delivery with a separate local database.
+
+### Run an isolated Python project test
+
+On x86-64 Debian with Bubblewrap, unprivileged user namespaces and libseccomp, run from the repository root:
+
+```sh
+project=$(mktemp -d /tmp/nogra-project.XXXXXXXX)
+cp workers/local/examples/isolated-python/*.py "$project/"
+nogra-shell workspace-test "$project"
+```
+
+The runner accepts one operator-owned directory directly under `/tmp`. It snapshots visible top-level regular `.py` files and runs the fixed unittest target `test_project.py`. The sample profile permits 128 directory entries and 1 MiB of Python source. Keep private data outside the supplied Python sources. The isolated process receives a read-only project, selected system Python runtime files, and an 8 MiB writable temporary filesystem. A syscall allowlist prevents network connections and new processes. The time limit is five seconds and combined output is capped at 16 KiB.
+
+The CLI and Python function `run(project)` return `{outcome, exit, output}`. Exit codes are 0 for passed tests, 1 for failed tests, 2 for an unavailable sandbox, 3 for timeout, 4 for excess output, 5 for invalid or empty projects, and 6 for abnormal execution. An unavailable backend ends the request. The installed `nogra-shell workspace-test DIR` command sends `{"version":1,"method":"workspace.test","path":"/tmp/your-project"}` to the owner's mode-0600 Unix socket. It prints the runner result and returns its exit code. The tool list identifies this explicit owner action with `scope: "owner"` and `effect: "execute"`. The mission planner has its own read-only tool list. For a standalone invocation from the source checkout, use `python3 workers/local/workspace_unittest.py "$project"`. Treat test output as untrusted project text.
+
+### Review a Python change before testing it
+
+`workspace_change.py` accepts a complete UTF-8 replacement on stdin for one existing top-level Python file. Use the same private project under `/tmp` as the unittest runner. For example, to correct an off-by-one error in `project.py`, enter the corrected source in a file outside the temporary project, then preview it:
+
+```sh
+base=$(sha256sum "$project/project.py" | cut -d' ' -f1)
+python3 workers/local/workspace_change.py preview "$project" project.py --base-sha256 "$base" < corrected.py
+```
+
+Read the returned unified diff. To approve it, pass its exact `proposal_sha256` with the same project, base SHA and replacement:
+
+```sh
+python3 workers/local/workspace_change.py apply "$project" project.py --base-sha256 "$base" --approve "$reviewed_proposal_sha256" < corrected.py
+```
+
+Run `nogra-shell workspace-test` with the newly returned `workspace` path. Apply snapshots the runner's eligible Python sources again and checks the directory, filenames, original contents and replacement against the approved digest. It replaces the target atomically in that private copy. The source project and its Git metadata stay untouched. Each successful apply yields a fresh disposable workspace for the owner. Each source version under review is limited to 64 KiB and 2,048 lines.
+
+### Ask the local model for a workspace edit
+
+The owner can request a proposed change to one explicitly selected file over the private mission socket. Configure the handler's `NOGRA_AGENT_GGUF` with the absolute path passed to the loopback llama.cpp server and, if needed, set `NOGRA_AGENT_MODEL_PORT` (default 8080). The handler verifies the Qwen weights and benchmarked profile with the context selector, requires an available exclusive slot, and measures the formatted input with 256 tokens reserved for the response.
+
+```sh
+nogra-shell workspace-suggest "$project" project.py 'Correct the off-by-one error in total.' > suggestion.json
+```
+
+Save the JSON outside the temporary project. Only the selected filename, its source and the owner's goal enter the local model prompt. The helper also hashes the project's eligible source files locally to detect changes during generation. The result includes the complete proposed replacement, unified diff, base SHA and proposal SHA. Read the diff, including any newline changes. Use the existing approval command above only after reviewing the proposal. To preserve the returned replacement byte-for-byte, `jq -j '.replacement' suggestion.json` writes it to standard output without appending a newline. On an installed system the approval helper is at `/usr/local/lib/nogra/workspace_change.py`.
+
+An unavailable model, conflicting workspace snapshot, over-budget prompt, unfinished response, invalid Python or unchanged replacement ends the request. Suggestion generation has no apply or test step. The owner chooses whether to approve and test a new copy.
+
+### Verify a proposed fix in a disposable Python workspace
+
+Start a coding mission from the private owner shell. The directory uses the existing sandbox
+profile (an owner-controlled direct child of `/tmp` with top-level Python sources and
+`test_project.py`). Select a source basename and describe the desired change.
+
+```sh
+nogra-shell workspace-fix /tmp/my-example project.py 'Make total return the sum without the extra one.'
+nogra-shell workspace-fix-get 1
+nogra-shell workspace-fix-resume 1 --approve "$proposal_sha256"
+nogra-shell timeline 1
+```
+
+Substitute the returned mission ID. Read the unified diff and original file hash before
+setting `proposal_sha256` to the exact proposal SHA. The installed model uses the same pinned loopback profile
+as `workspace-suggest`. The ID is printed as soon as the private mission is created. A
+prepared proposal is reusable after restarting the shell, within the mission lifetime.
+For a model that was unavailable, retry preparation with `workspace-fix-resume ID`.
+
+Approval binds the selected directory, all eligible filenames and contents, and the replacement
+bytes. The first sandbox tests the original snapshot; the second tests a separate snapshot with
+the proposed change. Both report the runner's typed outcome, exit code and bounded output.
+Read both reports: a passing candidate establishes red-to-green only when the original checks
+failed and the test itself was unchanged. Each snapshot uses the existing five-second child
+limit, 16 KiB output limit and local Bubblewrap isolation.
+
+The private report keeps the diff and results under the same ID. The timeline carries stage
+names and timestamps. A completed comparison is replayable without executing again. An
+unavailable sandbox, timeout or output limit leaves a typed report; retry the same reviewed
+proposal once the condition clears. Use `nogra-shell cancel ID` to revoke the mission.
+For another edit, create another mission. Applying a change to the original project remains
+a separate owner action.
+
+The offline fixture suite is `python3 -B -m unittest discover -s workers/local -p test_workspace_fix.py`.
+On a Linux host with the measured loopback model, set `NOGRA_AGENT_GGUF` to its configured
+file and `NOGRA_FIX_MODEL_SMOKE=1` to include the real-model owner-socket comparison.

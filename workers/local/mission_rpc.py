@@ -66,25 +66,106 @@ def cli(argv=None):
         sub = actions.add_parser(name)
         sub.add_argument("goal")
         sub.add_argument("--file", help="Grant this mission a local snapshot of one UTF-8 document (8 KiB)")
+        sub.add_argument("--allow-tool", action="append", choices=tuple(supervisor.ROLES),
+                         help="Grant only the named tools (repeat for each tool); summary requires --file")
+        sub.add_argument("--memory-scope", choices=("private", "task"), help="Make this checkpoint searchable in its task scope")
         sub.add_argument("--lifetime", type=int, default=900)
     actions.add_parser("list")
+    actions.add_parser("discover-service", help="send your explicit query to the public HOL registry").add_argument("query")
+    actions.add_parser("tools", help="list available local tools")
+    actions.add_parser("workspace-inspect", help="inspect project markers in a workspace").add_argument(
+        "directory", type=Path)
+    actions.add_parser("workspace-test", help="run the fixed unittest target in an isolated temporary project").add_argument(
+        "directory", type=Path)
+    fix = actions.add_parser("workspace-fix", help="inspect and propose a fix to a temporary Python project")
+    fix.add_argument("directory", type=Path)
+    fix.add_argument("filename")
+    fix.add_argument("goal")
+    fix.add_argument("--lifetime", type=int, default=900)
+    actions.add_parser("workspace-fix-get", help="read a saved coding mission report").add_argument("mission_id", type=int)
+    advance = actions.add_parser("workspace-fix-resume", help="retry preparation or test an approved disposable copy")
+    advance.add_argument("mission_id", type=int)
+    advance.add_argument("--approve", help="SHA-256 of the reviewed proposal")
+    suggest = actions.add_parser("workspace-suggest", help="generate a local model diff for one Python source")
+    suggest.add_argument("directory", type=Path)
+    suggest.add_argument("filename")
+    suggest.add_argument("goal")
     actions.add_parser("recall").add_argument("query")
+    configure = actions.add_parser("configure-model", help="save a verified existing GGUF and loopback endpoint for your user service")
+    configure.add_argument("gguf")
+    configure.add_argument("--alias", default="nogra-local")
+    configure.add_argument("--port", type=int, default=8080)
+    search = actions.add_parser("memory-search", help="find checkpoints in owner-authorized memory")
+    search.add_argument("query")
+    search.add_argument("--scope", choices=("owner", "private", "task"), default="owner")
+    search.add_argument("--mission-id", type=int, help="Required for a task-scoped query")
+    forget = actions.add_parser("memory-forget", help="Clear the saved content of one finished checkpoint")
+    forget.add_argument("source", choices=("supervisor", "agent_terminal"))
+    forget.add_argument("mission_id", type=int)
+    readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
+    readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
+    events = actions.add_parser("timeline", help="read recorded mission transitions")
+    events.add_argument("mission_id", type=int)
+    events.add_argument("--after", type=int, default=0, help="return events after this sequence number")
     for name in ("get", "resume", "cancel"):
         actions.add_parser(name).add_argument("mission_id", type=int)
     args = parser.parse_args(argv)
     if args.action in {"create", "run"}:
         document = read_attachment(args.file) if args.file else None
-        result = call("create", goal=args.goal, document=document, lifetime=args.lifetime)
+        params = {"goal": args.goal, "document": document, "lifetime": args.lifetime}
+        if args.memory_scope is not None:
+            params["memory_scope"] = args.memory_scope
+        if args.allow_tool is not None:
+            params["allow_tools"] = args.allow_tool
+        result = call("create", **params)
         if args.action == "run":
             print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
             result = call("resume", mission_id=result["mission_id"])
+    elif args.action == "configure-model":
+        result = supervisor.model_context.save_configuration(args.gguf, args.alias, args.port)
+    elif args.action == "model-status":
+        result = call("model.status", output_tokens=args.output_tokens)
+    elif args.action == "memory-forget":
+        result = call("memory.forget", source=args.source, mission_id=args.mission_id)
+    elif args.action == "memory-search":
+        params = {"mission_id":args.mission_id} if args.mission_id is not None else {}
+        result = call("memory.search", query=args.query, scope=args.scope, **params)
+    elif args.action == "timeline":
+        result = call("timeline", mission_id=args.mission_id, after=args.after)
     elif args.action == "recall":
         result = call("recall", query=args.query)
     elif args.action == "list":
         result = call("list")
+    elif args.action == "discover-service":
+        result = call("service.discover", query=args.query)
+    elif args.action == "tools":
+        result = call("tools.list")
+    elif args.action == "workspace-fix":
+        result = call("workspace.fix.create", path=str(args.directory.absolute()), filename=args.filename,
+                      goal=args.goal, lifetime=args.lifetime)
+        print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
+        result = call("workspace.fix.resume", mission_id=result["mission_id"])
+    elif args.action == "workspace-fix-get":
+        result = call("workspace.fix.get", mission_id=args.mission_id)
+    elif args.action == "workspace-fix-resume":
+        params = {"approve": args.approve} if args.approve is not None else {}
+        result = call("workspace.fix.resume", mission_id=args.mission_id, **params)
+    elif args.action == "workspace-suggest":
+        result = call("workspace.suggest", path=str(args.directory.absolute()), filename=args.filename, goal=args.goal)
+    elif args.action in {"workspace-inspect", "workspace-test"}:
+        method = "workspace.test" if args.action == "workspace-test" else "workspace.inspect"
+        result = call(method, path=str(args.directory.absolute()))
     else:
         result = call(args.action, mission_id=args.mission_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.action == "model-status":
+        return int(result["status"] != "ready")
+    if args.action == "discover-service":
+        return int(result["status"] == "unavailable")
+    if args.action == "workspace-test":
+        return result["exit"]
+    if args.action in {"workspace-fix", "workspace-fix-resume"}:
+        return int(result["status"] not in {"awaiting_approval", "completed"})
     return int(args.action in {"run", "resume"} and result["status"] != "completed")
 
 

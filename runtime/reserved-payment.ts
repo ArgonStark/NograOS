@@ -2,16 +2,24 @@
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createPaymentEndpoint, storedPaymentReplay, type Facilitator } from '../packages/payments/adapter.ts';
+import { invokedDirectly } from './node-entrypoint.ts';
 
 type Route = { orderId: string; resourceUrl: string; recipient: string; feePayer: string; expectedProfileSha256: string };
+export type NewCheckoutGate = (orderId: string) => Promise<{ ready: boolean; reason: string }>;
 
-export function createReservedPaymentEndpoint(route: Route, facilitator: Facilitator, db: DatabaseSync) {
+export function createReservedPaymentEndpoint(route: Route, facilitator: Facilitator | null, db: DatabaseSync,
+                                              newCheckoutGate?: NewCheckoutGate) {
   const {orderId, resourceUrl, recipient, feePayer, expectedProfileSha256} = route;
   return async (request: Request): Promise<Response> => {
     if (request.method !== 'POST' || request.url !== resourceUrl) return new Response(null, {status: 404});
     try {
       const replay = storedPaymentReplay(db, orderId, request);
       if (replay) return replay;
+      if (newCheckoutGate) {
+        const gate = await newCheckoutGate(orderId);
+        if (!gate.ready) return Response.json({ error: 'checkout_not_ready', reason: gate.reason }, { status: 503 });
+      }
+      if (!facilitator) return Response.json({ error: 'checkout_not_ready', reason: 'provider_transport_unavailable' }, { status: 503 });
       const row = db.prepare('SELECT snapshot_json FROM admissions WHERE order_id=? AND length(CAST(snapshot_json AS BLOB))<=262144')
         .get(orderId) as {snapshot_json: string} | undefined;
       if (!row) return new Response(null, {status: 404});
@@ -26,7 +34,7 @@ export function createReservedPaymentEndpoint(route: Route, facilitator: Facilit
 }
 
 // Standalone command prints an unsigned local challenge using the same gate.
-if (import.meta.main) {
+if (invokedDirectly(import.meta)) {
   const [file, orderId, resourceUrl, recipient, feePayer] = process.argv.slice(2);
   if (process.argv.length !== 7) {
     console.error('Usage: NOGRA_WORKER_PROFILE_SHA256=<pin> node runtime/reserved-payment.ts DATABASE ORDER_ID RESOURCE_URL RECIPIENT FEE_PAYER');

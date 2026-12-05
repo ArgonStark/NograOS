@@ -1,3 +1,5 @@
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -18,6 +20,110 @@ class SupervisorTests(unittest.TestCase):
 
     def send(self, method, **args):
         return supervisor.dispatch({"version":1,"method":method,**args})
+
+    def test_workspace_inspection_reads_only_fixed_markers(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path / "Cargo.toml").write_text("[package]")
+            (path / "README.md").write_text("Project")
+            (path / ".git").mkdir()
+            (path / ".env").write_text("fixture")
+            (path / "package.json").symlink_to(path / ".env")
+            (path / "AGENTS.md").mkdir()
+            result = self.send("workspace.inspect", path=root)
+        self.assertEqual(result, {"workspace": path.name, "markers": ["Cargo.toml", "README.md"],
+                                  "ecosystems": ["rust"], "git_metadata_present": True})
+
+    def test_workspace_inspection_requires_an_owner_selected_directory(self):
+        with self.assertRaises(ValueError):
+            self.send("workspace.inspect", path="relative/project")
+        with tempfile.TemporaryDirectory() as root:
+            symlink = Path(root) / "link"
+            symlink.symlink_to(root)
+            with self.assertRaises(OSError):
+                self.send("workspace.inspect", path=str(symlink))
+
+    def test_tool_discovery_does_not_read_mission_history(self):
+        with patch.object(supervisor.terminal, "open_history", side_effect=AssertionError):
+            tools = {item["id"]: item for item in self.send("tools.list")}
+        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect", "workspace.test", "workspace.suggest", "service.discover"})
+        self.assertEqual(tools["summary"]["input"], "attached-document")
+        self.assertEqual(tools["workspace.inspect"]["effect"], "read")
+
+        test_tool = tools["workspace.test"]
+        self.assertEqual((test_tool["scope"], test_tool["effect"]), ("owner", "execute"))
+
+    def test_workspace_test_requires_an_explicit_typed_path(self):
+        requests = [{}, {"path": None}, {"path": 3}, {"path": []}, {"path": "relative"}, {"path": "/tmp/x\0"},
+                    {"path": "/tmp/project", "command": "custom"}]
+        with patch.object(supervisor.workspace_unittest, "run") as run:
+            for params in requests:
+                with self.subTest(params=params), self.assertRaises(ValueError):
+                    self.send("workspace.test", **params)
+            run.assert_not_called()
+
+    def test_workspace_test_preserves_runner_exit_and_unavailable_response(self):
+        with patch.object(supervisor.workspace_unittest, "BWRAP", Path("/missing/bwrap")), \
+                patch.object(mission_rpc, "call", side_effect=self.send), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(mission_rpc.cli(["workspace-test", "/tmp/no-backend"]), 2)
+            self.assertEqual(json.loads(out.getvalue()), {"outcome": "unavailable", "exit": 2, "output": ""})
+
+    def test_model_cannot_delegate_workspace_execution(self):
+        with patch.object(supervisor.workspace_unittest, "run") as run:
+            mission = self.send("create", goal="test a project", document="test_project.py")
+            with patch.object(supervisor, "structured_reply", return_value={"tasks": ["workspace.test"]}):
+                state = self.send("resume", mission_id=mission["mission_id"])
+            self.assertEqual(state["status"], "failed")
+            run.assert_not_called()
+
+    def test_create_rejects_malformed_or_unavailable_grants_without_creating_a_mission(self):
+        for grants in (None, "disk", {}, 1, ["disk", "disk"], [["disk"]], [True], ["unknown"],
+                       ["summary"], ["workspace.test"], ["service.discover"]):
+            with self.subTest(grants=grants), self.assertRaises(ValueError):
+                self.send("create", goal="test grants", allow_tools=grants)
+        self.assertEqual(self.send("list"), [])
+
+    def test_explicit_empty_grants_and_legacy_defaults(self):
+        default = self.send("create", goal="old client")
+        self.assertEqual(default["capabilities"], ["memory", "disk"])
+        attached = self.send("create", goal="old client with file", document="A note.")
+        self.assertEqual(attached["capabilities"], ["memory", "disk", "summary"])
+        denied = self.send("create", goal="no tools", document="Unused text.", allow_tools=[])
+        self.assertEqual(denied["capabilities"], [])
+        with patch.object(supervisor, "structured_reply", side_effect=AssertionError):
+            resumed = self.send("resume", mission_id=denied["mission_id"])
+        self.assertEqual((resumed["status"], resumed["agents"]), ("unsupported", []))
+
+    def test_cli_run_persists_owner_grants_across_requests(self):
+        grants = ["disk", "summary"]
+        with tempfile.TemporaryDirectory() as work:
+            note = Path(work) / "notes.txt"
+            note.write_text("System ready.")
+            with patch.object(mission_rpc, "call", side_effect=self.send), \
+                    patch.object(supervisor, "structured_reply", side_effect=[
+                        {"tasks": grants}, {"summary": "Ready.", "evidence": "System ready."}]) as planner, \
+                    patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO):
+                code = mission_rpc.cli(["run", "Hardware acceptance", "--allow-tool", "disk",
+                                        "--allow-tool", "summary", "--file", str(note)])
+        self.assertEqual(code, 0)
+        state = json.loads(out.getvalue())
+        self.assertEqual(state["capabilities"], grants)
+        self.assertEqual([a["capabilities"] for a in state["agents"]], [["disk"], ["summary"]])
+        self.assertEqual(state, self.send("get", mission_id=state["mission_id"]))
+        plan_schema = planner.call_args_list[0].args[2]
+        self.assertEqual(plan_schema["properties"]["tasks"]["items"]["enum"], grants)
+
+    def test_model_cannot_expand_persisted_grants_and_retry_keeps_restriction(self):
+        created = self.send("create", goal="include RAM", document="Owner note.", allow_tools=["disk", "summary"])
+        mid = created["mission_id"]
+        with patch.object(supervisor, "structured_reply", return_value={"tasks": ["disk", "memory"]}), \
+                patch.object(supervisor, "execute_tool", side_effect=AssertionError):
+            for _ in range(2):
+                result = self.send("resume", mission_id=mid)
+                self.assertEqual((result["status"], result["agents"]), ("failed", []))
+                self.assertEqual(result["capabilities"], ["disk", "summary"])
+        with self.assertRaises(ValueError):
+            self.send("resume", mission_id=mid, allow_tools=["memory"])
 
     def test_role_graph_and_recall_after_reopening(self):
         m = self.send("create", goal="disk report and summary", document="Workers reported ready.")
@@ -54,12 +160,12 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(self.send("resume",mission_id=m["mission_id"])["status"],"completed")
 
     def test_revocation_during_running_child_prevents_next_child_and_discards_late_result(self):
-        m = self.send("create", goal="disk and memory")
+        m = self.send("create", goal="disk and summary", document="Note.", allow_tools=["disk", "summary"])
         mid = m["mission_id"]
         def cancel_on_measure(tool, document):
             self.send("cancel", mission_id=mid)
             return {"available_bytes":1, "total_bytes":2}
-        with patch.object(supervisor,"plan",return_value=["disk","memory"]), patch.object(
+        with patch.object(supervisor,"plan",return_value=["disk","summary"]), patch.object(
                 supervisor,"execute_tool",side_effect=cancel_on_measure) as tools:
             result = self.send("resume", mission_id=mid)
         self.assertEqual(tools.call_count, 1)

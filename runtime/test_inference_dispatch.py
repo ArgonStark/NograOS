@@ -138,7 +138,7 @@ class InferenceDispatchFixture(unittest.TestCase):
         return self.http(self.worker, "POST", "/worker/" + endpoint, TOKEN, body)
 
     @contextmanager
-    def running_gateway(self, intake_port):
+    def running_gateway(self, intake_port, *, inference_intake_port=None):
         requests = []
 
         class NoCheckout(BaseHTTPRequestHandler):
@@ -155,6 +155,8 @@ class InferenceDispatchFixture(unittest.TestCase):
         ledger = self.path.with_name("buyer-gateway.sqlite3")
         command = ["node", "--input-type=module", "-e", GATEWAY.replace("buyerLedger(file, 2)", "buyerLedger(file, 8)"),
                    ledger, str(intake_port), str(checkout), "challenge"]
+        if inference_intake_port is not None:
+            command.append(str(inference_intake_port))
         gateway = subprocess.Popen(command, cwd=ROOT, env={"PATH": os.environ["PATH"], "NOGRA_INTAKE_TOKEN": INTAKE},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -255,8 +257,12 @@ class InferenceDispatchTests(InferenceDispatchFixture):
             self.db.execute("INSERT INTO payment_attempts VALUES (?,?,?,?)", (self.id, "simulated-verification", TX, status))
 
     def test_paid_result_is_private_and_recoverable_after_a_worker_disconnects(self):
-        port, _ = self.public_gateway()
-        self.assertEqual(self.public_request(port, "/api/quotes", order=self.order)[0], 200)
+        primary = self.start_server(quote_http.handler_for(
+            self.path.with_name("primary.sqlite3"), self.intake, INTAKE, buyer_results=True))
+        with self.running_gateway(primary, inference_intake_port=self.quote) as (port, checkout):
+            self.assertEqual(self.public_request(port, "/api/quotes", order=self.order)[0], 200)
+            self.assertEqual(self.public_request(port, f"/api/orders/{self.id}/payment")[0], 503)
+            self.assertEqual(checkout, [])
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER)[0], 404)
         with self.assertRaisesRegex(ValueError, "unsupported by the extraction queue"):
             delivery.enqueue(self.db, self.id)
@@ -299,8 +305,11 @@ class InferenceDispatchTests(InferenceDispatchFixture):
         result = {"version": 2, "service_id": "text-inference", "order_id": self.id, "model": "nogra-local",
                   "output_text": TEXT, "usage": USAGE, "output_sha256": hashlib.sha256(TEXT.encode()).hexdigest()}
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER), (200, result))
-        self.assertEqual(self.public_request(port, self.result_path, method="GET"), (200, result))
-        self.assertEqual(self.public_request(port, self.result_path, method="GET", buyer="cb" * 32)[0], 404)
+        with self.running_gateway(primary, inference_intake_port=self.quote) as (port, checkout):
+            self.assertEqual(self.public_request(port, self.result_path, method="GET"), (200, result))
+            self.assertEqual(self.public_request(port, self.result_path, method="GET", buyer="cb" * 32)[0], 404)
+            self.assertEqual(self.public_request(port, f"/api/orders/{self.id}/payment")[0], 503)
+            self.assertEqual(checkout, [])
 
     def test_expired_capacity_or_incorrect_settlement_cannot_start_execution(self):
         _, candidate = self.post("inference/candidate", {"order_id": self.id})
