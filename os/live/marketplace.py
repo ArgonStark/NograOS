@@ -10,6 +10,7 @@ import tempfile
 import threading
 
 import economic_mission
+from market_sellers import NETWORKS, read_public_directory
 
 LIB = Path(__file__).resolve().parent
 ORIGIN = 'https://nograos.com'
@@ -100,7 +101,7 @@ def create_window():
 
     def panel():
         box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), 'nogra-panel')
-        winbox.pack_start(box, False, False, 0)
+        installed.pack_start(box, False, False, 0)
         return box
 
     def field(parent, title, widget):
@@ -123,6 +124,12 @@ def create_window():
     heading.pack_start(brand_mark(Gtk, 36), False, False, 0)
     label(heading, 'Marketplace', 'nogra-heading')
     winbox.pack_start(heading, False, False, 0)
+    tabs = Gtk.Notebook()
+    winbox.pack_start(tabs, True, True, 0)
+    installed = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12), 'nogra-tab-content')
+    directory = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12), 'nogra-tab-content')
+    tabs.append_page(installed, Gtk.Label(label='Local services'))
+    tabs.append_page(directory, Gtk.Label(label='Network sellers'))
 
     catalog = panel()
     head = Gtk.Box(spacing=8)
@@ -214,10 +221,91 @@ def create_window():
     route_actions.pack_start(retry_mission, False, False, 0)
     inference.pack_start(route_actions, False, False, 0)
 
-    status = label(winbox, '')
+    status = label(installed, '')
     status.set_selectable(True)
     busy = False
     closed = False
+
+    directory_header = Gtk.Box(spacing=8)
+    directory.pack_start(directory_header, False, False, 0)
+    label(directory_header, 'Seller directory', 'nogra-section-title')
+    seller_refresh = Gtk.Button(label='Refresh listings')
+    seller_next = Gtk.Button(label='Next page')
+    seller_next.set_sensitive(False)
+    directory_header.pack_end(seller_next, False, False, 0)
+    directory_header.pack_end(seller_refresh, False, False, 0)
+    seller_status = label(directory, '', 'nogra-muted')
+    seller_status.get_accessible().set_name('Seller directory status')
+    seller_cards = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
+                               row_spacing=8, min_children_per_line=1, max_children_per_line=2)
+    seller_cards.get_accessible().set_name('Published seller listings')
+    directory.pack_start(seller_cards, False, False, 0)
+    seller_cursor = None
+    seller_loaded = False
+    seller_busy = False
+    seller_page = 0
+
+    def render_sellers(listings):
+        for card in seller_cards.get_children():
+            seller_cards.remove(card)
+        for listing in listings:
+            card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'nogra-panel')
+            label(card, listing.name, 'nogra-section-title')
+            label(card, listing.description)
+            label(card, f'{listing.service_id} · Revision {listing.revision} · {listing.capability}', 'nogra-muted')
+            seller_name = label(card, f'Seller {listing.seller_id[:18]}…{listing.seller_id[-6:]}', 'nogra-muted')
+            seller_name.set_tooltip_text(listing.seller_id)
+            label(card, f'{int(listing.price_tinybar):,} tinybar · {NETWORKS[listing.network]}', 'nogra-muted')
+            label(card, 'Seller signature checked · Pending review', 'nogra-caption')
+            seller_cards.add(card)
+            card.get_parent().set_can_focus(False)
+        seller_cards.show_all()
+
+    def load_sellers(after=None):
+        nonlocal seller_busy
+        if seller_busy:
+            return
+        seller_busy = True
+        seller_refresh.set_sensitive(False)
+        seller_next.set_sensitive(False)
+        seller_status.set_text('Reading the public seller directory…')
+
+        def finish(page):
+            nonlocal seller_busy, seller_loaded, seller_cursor, seller_page
+            seller_busy = False
+            if closed:
+                return False
+            seller_refresh.set_sensitive(True)
+            if page is None:
+                seller_status.set_text('Could not refresh the directory. Showing the last page.' if seller_loaded
+                                       else 'Seller directory unavailable. Local services are available.')
+            else:
+                seller_loaded = True
+                seller_cursor = page.next_after
+                seller_page = seller_page + 1 if after is not None else 1
+                render_sellers(page.listings)
+                seller_status.set_text(f'Page {seller_page} · {len(page.listings)} listings · Checkout unavailable'
+                                       if page.listings else 'No seller listings published yet.')
+            seller_next.set_sensitive(seller_cursor is not None)
+            return False
+
+        def worker():
+            try:
+                page = read_public_directory(after)
+            except (OSError, ValueError, RecursionError):
+                page = None
+            GLib.idle_add(finish, page)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_directory(_tabs, child, _index):
+        if child is directory and not seller_loaded:
+            load_sellers()
+
+    seller_refresh.connect('clicked', lambda _button: load_sellers())
+    seller_next.connect('clicked', lambda _button: load_sellers(seller_cursor))
+    tabs.connect('switch-page', show_directory)
+
     root = state_directory()
     last_mission = economic_mission.latest(root)
     last = max((p for p in root.glob('order-*') if (p/'order.json').is_file() and not p.is_symlink()),

@@ -70,6 +70,16 @@ def main():
         if not args.live_quote:
             inquire = module.inquire
             module.inquire = lambda job: inquire(job, origin=origin)
+        from market_sellers import SellerListing, SellerPage
+        seller_reads = []
+        def read_catalog(after=None):
+            seller_reads.append(after)
+            if len(seller_reads) == 1:
+                return SellerPage((SellerListing("1" * 64, "ed25519:" + "2" * 64, "fixture-seller", 1,
+                    "Signed demo seller", "Native signed listing fixture.", "inference", "http:json",
+                    "4200", "hedera:mainnet"),), None)
+            raise OSError("fixture seller directory offline")
+        module.read_public_directory = read_catalog
         window = module.create_window()
         widgets = []
 
@@ -124,6 +134,30 @@ def main():
             print('GTK local model:', result)
         assert len(list(Path(state).rglob('session.json'))) == 1
         cards['csv-to-records'].clicked(); assert not execute.is_visible()
+        assert seller_reads == []
+        tabs, = [w for w in widgets if isinstance(w, Gtk.Notebook)]
+        seller_status, = [w for w in widgets if w.get_accessible().get_name() == 'Seller directory status']
+
+        def await_status(prefix):
+            until = time.monotonic() + 4
+            while not seller_status.get_text().startswith(prefix) and time.monotonic() < until:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                time.sleep(.02)
+            assert seller_status.get_text().startswith(prefix), seller_status.get_text()
+
+        tabs.set_current_page(1)
+        await_status('Page 1')
+        assert seller_reads == [None]
+        widgets.clear()
+        inspect(window)
+        assert any(isinstance(w, Gtk.Label) and w.get_text() == 'Seller signature checked · Pending review' for w in widgets)
+        refresh, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Refresh listings']
+        refresh.clicked()
+        await_status('Could not refresh')
+        tabs.set_current_page(0)
+        cards['evidence-extraction'].clicked()
+        assert submit.is_visible()
         window.destroy()
 
 
