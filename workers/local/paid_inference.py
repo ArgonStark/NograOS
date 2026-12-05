@@ -83,12 +83,16 @@ def validate_receipt(receipt, order_id, quote_tinybar, min_tinybar, recipient):
     return dict(receipt)
 
 
-def open_ledger(path):
-    db = sqlite3.connect(path, isolation_level=None)
-    db.execute("PRAGMA journal_mode=WAL")
+def ensure_spend_table(db):
     db.execute("CREATE TABLE IF NOT EXISTS spend (order_id TEXT PRIMARY KEY, transaction_id TEXT UNIQUE NOT NULL,"
                " vendor TEXT NOT NULL, reserved_microusd INTEGER NOT NULL, status TEXT NOT NULL,"
                " output_text TEXT, output_sha256 TEXT, usage TEXT, updated_at INTEGER NOT NULL)")
+
+
+def open_ledger(path):
+    db = sqlite3.connect(path, isolation_level=None)
+    db.execute("PRAGMA journal_mode=WAL")
+    ensure_spend_table(db)
     return db
 
 

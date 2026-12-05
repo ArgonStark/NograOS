@@ -12,46 +12,41 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import paid_inference as p
+import admission_policy as ap
 
-MIN_ENV = "NOGRA_HOSTED_MIN_TINYBAR"
-BUDGET_ENV = "NOGRA_HOSTED_BUDGET_MICROUSD"
 NETWORK = "hedera:mainnet"
-POSITIVE = re.compile(r"[1-9][0-9]{0,18}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 USAGE_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens")
 
 
-def positive_int64(env, name):
-    value = env.get(name)
-    if type(value) is not str or not POSITIVE.fullmatch(value) or int(value) > p.MAX_TINYBAR:
-        raise p.PaidError("operator configuration missing or invalid")
-    return int(value)
-
-
-def load_order(db_path, order_id):
-    if type(order_id) is not str or not p.ID.fullmatch(order_id):
-        raise p.PaidError("invalid order id")
-    uri = pathlib.Path(db_path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=10)) as db:
-        db.execute("BEGIN")  # one consistent snapshot of all three tables
-        try:
-            if db.execute("PRAGMA application_id").fetchone()[0] != 0x4e484d31:
-                raise p.PaidError("expected Mainnet hosted market database")
-            order = db.execute("SELECT order_id, model, prompt, max_output_tokens, amount_atomic, recipient,"
-                               " price_valid_until, fee_payer, payment_url, verified_tx FROM hosted_orders WHERE order_id=?", (order_id,)).fetchone()
-            quote = db.execute("SELECT quote FROM payment_orders WHERE order_id=?", (order_id,)).fetchone()
-            attempt = db.execute("SELECT transaction_id, status FROM payment_attempts WHERE order_id=?",
-                                 (order_id,)).fetchone()
-        finally:
-            db.execute("COMMIT")
+def load_order(db, order_id):
+    order = db.execute("SELECT order_id, model, prompt, max_output_tokens, amount_atomic, recipient,"
+                       " price_valid_until, fee_payer, payment_url, verified_tx FROM hosted_orders WHERE order_id=?",
+                       (order_id,)).fetchone()
+    quote = db.execute("SELECT quote FROM payment_orders WHERE order_id=?", (order_id,)).fetchone()
+    attempt = db.execute("SELECT transaction_id, status FROM payment_attempts WHERE order_id=?", (order_id,)).fetchone()
     if not order or not quote or not attempt:
         raise p.PaidError("order or payment not found")
     return order, quote[0], attempt
 
 
+def frozen_policy(db, order_id, model, amount):
+    row = db.execute("SELECT policy_json,policy_sha256,reserve_microusd FROM hosted_quote_policies WHERE order_id=?",
+                     (order_id,)).fetchone()
+    if not row:
+        raise p.PaidError("missing model policy")
+    raw, digest, reserve = row
+    policy = ap.admit_policy(json.loads(raw, object_pairs_hook=ap.unique_fields))
+    canonical = ap.LEGACY_MODEL if model == ap.LEGACY_ALIAS else model
+    if (policy.canonical_json() != raw or policy.digest() != digest or policy.model != canonical or
+            policy.reserve_microusd != reserve or policy.amount_atomic != amount):
+        raise p.PaidError("stored model policy conflicts with invoice")
+    return policy
+
+
 def check_terms(order, quote_raw, attempt):
     order_id, model, prompt, max_tokens, amount, recipient, valid_until, payer_pin, payment_url, mirror_tx = order
-    if model != "openrouter-haiku45" or type(prompt) is not str or type(max_tokens) is not int \
+    if type(model) is not str or type(prompt) is not str or type(max_tokens) is not int \
             or not 1 <= max_tokens <= p.MAX_OUTPUT_TOKENS or type(valid_until) is not int \
             or type(recipient) is not str or not p.ACCOUNT.fullmatch(recipient):
         raise p.PaidError("hosted order terms rejected")
@@ -110,23 +105,48 @@ def stored_result(ledger, order_id, model, max_tokens, tx):
 
 
 def deliver(db_path, order_id, env, *, transport=p.https_send, clock=time.time):
-    """Vendor API keys are read by run_paid from os.environ; env carries operator config."""
-    min_tinybar = positive_int64(env, MIN_ENV)
-    budget = positive_int64(env, BUDGET_ENV)
-    order, quote_raw, attempt = load_order(db_path, order_id)
-    model, prompt, max_tokens, quote_tinybar, recipient, valid_until, receipt = \
-        check_terms(order, quote_raw, attempt)
-    p.validate_receipt(receipt, order_id, quote_tinybar, 1, recipient)
-    tx = receipt["transaction_id"]
-    with closing(p.open_ledger(db_path)) as ledger:
-        done = stored_result(ledger, order_id, model, max_tokens, tx)
-        if done is not None:
-            return done  # reread even after pricing expired; no vendor call
-        out = p.run_paid(order_id, prompt, receipt, vendor_key=model, quote_tinybar=quote_tinybar,
-                         min_tinybar=min_tinybar, recipient=recipient, price_valid_until=valid_until,
-                         ledger=ledger, transport=transport, clock=clock,
-                         max_output_tokens=max_tokens, budget_microusd=budget)
-        return envelope(order_id, model, tx, out["output_text"], out["output_sha256"], out["usage"], max_tokens)
+    if type(order_id) is not str or not p.ID.fullmatch(order_id):
+        raise p.PaidError("invalid order id")
+    uri = pathlib.Path(db_path).resolve(strict=True).as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)) as ledger:
+        ledger.execute("BEGIN IMMEDIATE")
+        try:
+            if ledger.execute("PRAGMA application_id").fetchone()[0] != 0x4e484d31:
+                raise p.PaidError("expected Mainnet hosted market database")
+            model, prompt, max_tokens, amount, recipient, _, receipt = check_terms(*load_order(ledger, order_id))
+            p.validate_receipt(receipt, order_id, amount, 1, recipient)
+            policy = frozen_policy(ledger, order_id, model, amount)
+            tx = receipt["transaction_id"]
+            p.ensure_spend_table(ledger)
+            done = stored_result(ledger, order_id, model, max_tokens, tx)
+            if done is not None:
+                ledger.execute("COMMIT")
+                return done
+            host, path, headers, body = ap.build_request(policy, prompt, max_tokens, env)
+            # Quote admission already holds this exact amount. Persist the unique call before any network I/O.
+            ledger.execute("INSERT INTO spend VALUES (?,?,?,?, 'reserved',NULL,NULL,NULL,?)",
+                           (order_id, tx, model, policy.reserve_microusd, int(clock())))
+            ledger.execute("COMMIT")
+        except BaseException:
+            if ledger.in_transaction:
+                ledger.execute("ROLLBACK")
+            raise
+        try:
+            status, ctype, raw = transport(host, path, headers, body)
+        except Exception:
+            p.finish(ledger, order_id, "uncertain", clock)
+            raise p.PaidError("supplier call uncertain; reconciliation required") from None
+        try:
+            if status != 200 or len(raw) > p.RESPONSE_LIMIT or ctype.split(";")[0].strip().lower() != "application/json":
+                raise p.PaidError("supplier refused delivery")
+            text, usage = ap.check_response(policy, raw, max_tokens)
+            sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            result = envelope(order_id, model, tx, text, sha, usage, max_tokens)
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            p.finish(ledger, order_id, "failed_delivery", clock)
+            raise p.PaidError("invalid supplier result; reconciliation required") from None
+        p.finish(ledger, order_id, "completed", clock, text, sha, usage)
+        return result
 
 
 def main(argv, env=None, *, transport=p.https_send, clock=time.time, out=None, err=None):
