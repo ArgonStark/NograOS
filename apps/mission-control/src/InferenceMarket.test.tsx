@@ -1,0 +1,109 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import catalog from "../../../contracts/services.json";
+import { inferenceQuoteCatalog } from "../fixtures/inference-quote-catalog.mjs";
+import { InferenceMarket } from "./InferenceMarket";
+
+function reply(value: unknown) {
+  return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("shows the measured NograOS run and searchable external listings without activating a quote", async () => {
+  const fetcher = vi.fn().mockResolvedValue(reply(catalog));
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+
+  const benchmark = within(await screen.findByRole("region", { name: "Measured local run" }));
+  expect(benchmark.getByText("306 ms")).toBeVisible();
+  expect(benchmark.getByText("19 in · 2 out")).toBeVisible();
+  expect(screen.getByText("106 advertised")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Request a v2 quote" })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "Rhizo" } });
+  fireEvent.change(screen.getByLabelText("Workload"), { target: { value: "image" } });
+  fireEvent.change(screen.getByLabelText("Find a model"), { target: { value: "GPT Image 1" } });
+  const model = within(screen.getByRole("region", { name: "GPT Image 1" }));
+  expect(model.getByText("Advertised")).toBeVisible();
+  expect(model.getByText("$0.0252 / image")).toBeVisible();
+  expect(model.getByText(/exact HBAR amount and downstream terms are unverified/)).toBeVisible();
+
+  fireEvent.change(screen.getByLabelText("Minimum context"), { target: { value: "131072" } });
+  expect(screen.getByText("No models match your filters.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+  expect(screen.getByRole("region", { name: "Measured local run" })).toBeVisible();
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/contracts/services.json"]);
+});
+
+it("uses one order and bearer for quote replay and a privately retrieved v2 result", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const output = "Private inference output.";
+  const outputHash = "364431623ef0d141654db9e9261c37e7caba96e1421c14649d7ee50828330dd8";
+  const digest = vi.fn().mockResolvedValue(Uint8Array.from(outputHash.match(/../g)!, byte => parseInt(byte, 16)).buffer);
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto), subtle: { digest } });
+  const requests: { path: string; init: RequestInit }[] = [];
+  let originalOrder = { order_id: "" };
+  let attempt = 0;
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    if (path === "/contracts/services.json") return reply(inferenceQuoteCatalog);
+    requests.push({ path, init });
+    if (path === "/api/quotes") {
+      const order = JSON.parse(String(init.body));
+      originalOrder = order;
+      return reply({ version: 2, service_id: "text-inference", order_id: order.order_id, model: "nogra-local",
+        max_output_tokens: 32, guard: { decision: "approved" }, status: "quoted",
+        quote: { network: "hedera:mainnet", asset: "0.0.0", amount_atomic: "5400", deadline_unix_s: now + 60 },
+        inference_capacity: attempt++ === 0 ? { state: "available", valid_until_unix_s: now + 15 }
+          : { state: "unavailable" },
+      });
+    }
+    if (path === `/api/orders/${originalOrder.order_id}/result`) return reply({
+      version: 2, service_id: "text-inference", order_id: originalOrder.order_id, model: "nogra-local",
+      output_text: output, usage: { prompt_tokens: 9, completion_tokens: 12, total_tokens: 21 }, output_sha256: outputHash,
+    });
+    throw new Error("Unexpected traffic");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+
+  const quote = within(await screen.findByRole("region", { name: "NograOS quote session" }));
+  fireEvent.change(quote.getByLabelText("Prompt"), { target: { value: "Summarize this sample." } });
+  fireEvent.click(quote.getByRole("button", { name: "Get price and capacity" }));
+  expect(await quote.findByText("Worker capacity observed")).toBeVisible();
+  expect(quote.getByText(/^5400 tinybar/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "Rhizo" } });
+  fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "NograOS" } });
+  fireEvent.click(quote.getByRole("button", { name: "Refresh price and capacity" }));
+  expect(await quote.findByText("Worker capacity unavailable")).toBeVisible();
+  expect(quote.getByText(/^5400 tinybar/)).toBeVisible();
+  fireEvent.click(quote.getByRole("button", { name: "Check private result" }));
+  expect(await quote.findByText(output)).toBeVisible();
+  expect(quote.getByText("9 input + 12 output = 21 tokens")).toBeVisible();
+  expect(digest).toHaveBeenCalledWith("SHA-256", new TextEncoder().encode(output));
+
+  const [first, replay, result] = requests;
+  expect(requests.map(request => request.path)).toEqual([
+    "/api/quotes", "/api/quotes", `/api/orders/${originalOrder.order_id}/result`,
+  ]);
+  expect(first.init.method).toBe("POST");
+  expect(replay.init.body).toBe(first.init.body);
+  expect(result.init.method).toBe("GET");
+  expect(result.init.body).toBeUndefined();
+  const authorization = new Headers(first.init.headers).get("Authorization");
+  expect(authorization).toMatch(/^Bearer [a-f0-9]{64}$/);
+  expect(new Headers(replay.init.headers).get("Authorization")).toBe(authorization);
+  expect(new Headers(result.init.headers).get("Authorization")).toBe(authorization);
+});
+
+it("suppresses a malformed opt-in profile even when the catalog is available", async () => {
+  const corrupt = { ...inferenceQuoteCatalog, services: inferenceQuoteCatalog.services.map((service: { id: string }) =>
+    service.id === "text-inference" ? { ...service, purchase_enabled: true } : service) };
+  const fetcher = vi.fn().mockResolvedValue(reply(corrupt));
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+
+  expect(await screen.findByText(/catalog has no public quote form/)).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Request a v2 quote" })).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
