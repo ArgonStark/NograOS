@@ -51,3 +51,48 @@ An example from the acceptance test follows. All amounts are tinybar strings.
 ```
 
 The fixture CLI also accepts `fixture ADMISSION COSTS OFFER RECEIPT ARTIFACT MIRROR FIXTURE_JOURNAL` for local rehearsal. Use a disposable journal. Keep the receipt and artifact private. The fixture report has no realized cost-item export, and the acceptance test verifies that the original orders database and real profit report stay unchanged. Actual supplier selection, permission to use data, signing and spending remain Lead and owner decisions.
+
+## Compare local and external offers
+
+Use the decision command for a v1 extraction order whose useful input is a rubric derived from public material. It compares a measured local path with up to two independently reviewed supplier offers. It reads local files, prints version 1 JSON for the owner, and leaves the admission and ledger untouched.
+
+```sh
+node packages/payments/supplier-input-cli.ts discover
+node packages/payments/quote-economics-export.ts "$ORDERS_DB" "$ORDER_ID" > admission.json
+node packages/payments/supplier-input-cli.ts decide admission.json downstream-costs.json owner-policy.json rhizo-offer.json other-offer.json
+```
+
+Use `discover` without order files. It sends one anonymous GET to each official catalog and returns dated advertisement records. At **2026-12-05 14:35:02 Tehran**, Rhizo advertised USD `0.003` per request and a `0.02` HBAR markup. The two HOL search hits omitted price, settlement network and asset. Neither read produced an exact payable HBAR amount or verified downstream permission. The [Rhizo Quickstart](https://rhizo.reza.dev/#quickstart) describes live-rate pricing and the inference challenge and receipt flow. The [HOL search documentation](https://hol.org/docs/registry-broker/search/#example-agents-with-x402-payments) describes x402 metadata as a discovery surface. [Rhizo catalog](https://api.rhizo.reza.dev/v1/models) · [Bounded HOL search](https://hol.org/registry/api/v1/search?q=evidence+extraction&limit=2&includeAggregations=false)
+
+The decision uses the saved Rust sale amount, buyer ceiling, original deadline and the existing margin arithmetic. Supply `minimum_margin_bps` and `inference`, `compute` and `fees` costs in `downstream-costs.json` using the [existing cost policy](#public-catalog-and-optional-cost-screen). These three estimates cover work shared by every option. The local input cost is the extra cost of preparing the rubric locally. For an external input, the buyer's principal plus quoted buyer-paid fee is the extra cost and must fit the owner's supplier budget. Keep a separate facilitator-paid network fee outside this buyer total.
+
+The independent owner policy pins `sha256sum admission.json`. Give it `version: 1`, `scope: "operator_reviewed"`, `admission_sha256` and `supplier_budget_atomic` as a decimal tinybar string. Its optional `local` object requires `basis: "measured"`, `observed_at_unix_s`, `valid_until_unix_s`, `delivery_seconds` and `input_cost_atomic`. Measure local capacity and cost using the same intended input. Omit external files to evaluate only the local path.
+
+Keep each exact offer and its review private. For one file per provider, record these fields:
+
+| Fields | Required evidence |
+| --- | --- |
+| `version`, `basis`, `provider`, `supplier` | Version `1`, `provider_exact_quote`, and `rhizo` or `hol`. Use `nvidia/nemotron-3.5-bolt` for Rhizo and the selected published UAID for HOL. |
+| `purpose`, `data_scope`, `admission_sha256` | `public_extraction_rubric`, `public_only` and the digest of the same original Rust export. The owner attaches this digest locally. |
+| `network`, `asset`, `amount_atomic`, `buyer_fee_atomic` | `hedera:mainnet`, `0.0.0`, and exact decimal tinybar strings. An explicit `0` records a zero buyer fee. |
+| `recipient`, `fee_payer`, `source_url` | Separate canonical Hedera account IDs and a credential-free HTTPS reference to the provider source. Keep the original exact quote or challenge with the correspondence and an audit reference in the private handoff. |
+| `offered_at_unix_s`, `expires_at_unix_s`, `delivery_seconds` | Original offer window and bounded lead time, in integer seconds. |
+
+For each offer under review, add an entry under `approvals` in the independent policy. Supply `provider`, `offer_sha256` from `sha256sum` on the exact archived UTF-8 bytes, `valid_until_unix_s` and literal `purchase_allowed: true`. Record `data_scope: "public_only"` and `data_consent_ref`, `commercial_use_allowed: true` and `commercial_terms_url`, then `native_hbar_accepted: true` and `hbar_acceptance_url`. Use controlled HTTPS references to reviewable evidence. Keep terms that include a paid downstream deliverable and permitted public-data handling with the review. Fixture runs use `scope: "fixture"`, `basis: "fixture"` for the offer and local observation, and can use `provider: "fixture"` with a `fixture-` supplier label for the alternative. An operator-reviewed run rejects fixture offers.
+
+The decision checks the owner pin and current offer and approval windows, then verifies enough time remains for both supplier lead time and the quoted NograOS work. The selected candidate is the eligible option with the lowest exact estimated cost. Ties prefer local, then Rhizo, then HOL, then the fixture alternative. When no eligible option meets the current margin, `reprice` identifies a possible new sale quote under the original buyer ceiling; it leaves `selected` null. `valid_until_unix_s` is the exclusive integer-second cutoff for reusing a checked candidate. An offer with mismatched bytes, asset, admission or permissions leaves the local option available if its own checks pass. Exit 0 means an option met the current price, 1 means reprice or deny, and 2 means invalid input. `spend_authorized` is always false and `realized_profit_atomic` remains null.
+
+### Reproduce the comparison
+
+```sh
+node --test packages/payments/supplier-offer-decision.test.ts
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s packages/payments -p test_supplier_input_preview.py -v
+```
+
+Before this change the fixture preview priced one Rhizo input; the HOL assessment only reported advertised terms. The new acceptance test starts with one real Rust quote for `6600` tinybar. The cheaper Rhizo fixture is denied without approval. The approved HOL-shaped fixture has `400` tinybar principal and `100` tinybar buyer fee, for `5500` total estimated order cost and `1100` estimated contribution. A change to the exact offer's bytes invalidates its pin, and the same order selects the local option. The tests also cover refusal with no profitable option and check the orders database is byte-identical across decision calls. Public discovery tests use two synthetic HTTP responses on loopback.
+
+### Owner handoff before and after a purchase
+
+1. Select the intended public rubric and record how the order will use it locally. Obtain the actual supplier's written output reuse and commercial terms, applicable model terms, and retention and subprocessors for the permitted scope. The Rhizo catalog and public quickstart document price and payment mechanics; commercial reuse and retention remain open. A HOL listing still requires an independent quote and terms from the identified supplier. Keep customer documents, buyer tokens and private prompts in the local order system.
+2. The owner obtains a current exact native-HBAR challenge for that public input through a separately authorized process. Preserve its original bytes, amount, fee, recipient, fee payer, expiry, provider reference and verification evidence. Pin the exact offer and admission in the owner policy. Repeat `decide` before the cutoff. Any changed amount, data scope, owner ceiling or order needs another review. The anonymous observations above leave this gate open and provide no exact live HBAR amount.
+3. If the owner spends, retain the original buyer review, provider receipt, canonical outgoing transaction and artifact digest together. After a lost response check the same attempt and receipt before considering another purchase. Verify the one exact native-HBAR debit, credit, separate fee payer and memo with the existing [outgoing buyer verifier](README.md#verify-an-outgoing-buyer-payment-for-the-ledger). Confirm the supplier delivered the useful input and link its evidence to the intended sale. Add the independently verified principal as a cost item once. Establish real seller receipt, independence, delivery and cost coverage through the separate [first-sale recovery and qualification process](../../deploy/web/first-sale-recovery.md). Quote estimates and fixture receipts stay outside realized revenue and profit.
