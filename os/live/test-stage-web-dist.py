@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Stage a small Mission Control dist and check that the brand files travel and strangers do not."""
 import importlib.util
+import os
 from pathlib import Path
+import stat
 import tempfile
 
 spec = importlib.util.spec_from_file_location("stage_web_dist", Path(__file__).with_name("stage-web-dist.py"))
@@ -39,12 +41,20 @@ def build(work, extra=None):
 
 with tempfile.TemporaryDirectory() as tmp:
     src, dist, target = build(Path(tmp) / "ok")
-    stage_web_dist.stage(src, dist, target)
+    previous_mask = os.umask(0o077)
+    try:
+        write(target / "index.html", "previously staged")
+        stage_web_dist.stage(src, dist, target)
+    finally:
+        os.umask(previous_mask)
     staged = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
     built = {p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
     assert staged == built, (staged ^ built)
     assert "brand/nogra-mark.svg" in staged and "favicon.svg" in staged and "favicon-32.png" in staged
     assert {"fonts/Inter-OFL.txt", "fonts/InterVariable.woff2"} <= staged
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    for path in target.rglob("*"):
+        assert stat.S_IMODE(path.stat().st_mode) == (0o755 if path.is_dir() else 0o644), path
 
 with tempfile.TemporaryDirectory() as tmp:
     src, dist, target = build(Path(tmp) / "stray", extra="brand/other.svg")

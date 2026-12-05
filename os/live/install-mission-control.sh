@@ -8,6 +8,7 @@ fi
 src=$1
 root=$2
 dist=$3
+umask 022
 test -s "$dist/index.html"
 test -d "$dist/assets"
 lib=$root/usr/local/lib/nogra
