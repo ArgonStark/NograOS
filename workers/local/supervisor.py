@@ -321,7 +321,9 @@ def execute_tool(tool, document):
 def resume(db, mission):
     if db.execute("SELECT 1 FROM workspace_fixes WHERE mission=?", (mission,)).fetchone():
         from workspace_fix import advance
-        return advance(db, mission)
+
+        advance(db, mission)
+        return snapshot(db, mission)
     with execution_lock(db, mission):
         with db:
             db.execute("BEGIN IMMEDIATE")

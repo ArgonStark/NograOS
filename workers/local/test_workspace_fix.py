@@ -79,7 +79,10 @@ class CodingTests(unittest.TestCase):
         with patch.object(runner, 'run', side_effect=AssertionError):
             for bad in (None, '', '0'*64, True):
                 if bad is None:
-                    self.assertEqual(self.send('resume', mission_id=mid)['status'], 'awaiting_approval')
+                    resumed = self.send('resume', mission_id=mid)
+                    self.assertEqual(resumed, self.send('get', mission_id=mid))
+                    self.assertEqual(resumed['status'], 'awaiting_approval')
+                    self.assertNotIn('proposal', resumed)
                     with self.assertRaises(ValueError):
                         self.send('workspace.fix.resume', mission_id=mid, approve=None)
                 else:
