@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 """Run the unpaid CSV demo and serve its buyer-bound results on loopback."""
 import argparse
-from contextlib import closing, contextmanager
 import hashlib
 import hmac
 from http.server import HTTPServer
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
-import stat
 import subprocess
 import sys
 from time import time
 
 from quote_http import PrivateOrderHandler
+import private_demo_store
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from workers.local.csv_summary import LIMITS, MAX_SECONDS
+from workers.local.json_input import unique_fields
 
 
 SERVICE = "csv-summary"
@@ -34,6 +33,14 @@ BILLING = "unpaid_demo"
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 WORKER_KEYS = {"version", "service_id", "headers", "column_count", "row_count"}
 MISSING = (404, b'{"error":"result_unavailable"}', None)
+SCHEMA = """
+CREATE TABLE csv_demo_orders (
+    order_id TEXT PRIMARY KEY NOT NULL,
+    buyer_digest TEXT UNIQUE NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    result_json BLOB NOT NULL
+);
+"""
 
 
 class InvalidOrder(ValueError):
@@ -48,52 +55,12 @@ class OfferRejected(ValueError):
     pass
 
 
-def open_database(path, mode):
-    return sqlite3.connect(path.absolute().as_uri() + f"?mode={mode}", uri=True, timeout=2)
-
-
-def check_database(db):
-    if db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
-        raise ValueError("a dedicated CSV demo database is required")
-
-
 def initialize(path):
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
-            raise ValueError("database must be a private, operator-owned regular file") from None
-        with closing(open_database(path, "ro")) as db:
-            check_database(db)
-    else:
-        os.close(fd)
-        with closing(open_database(path, "rw")) as db:
-            db.executescript(f"""
-                BEGIN IMMEDIATE;
-                PRAGMA application_id={APPLICATION_ID};
-                CREATE TABLE csv_demo_orders (
-                    order_id TEXT PRIMARY KEY NOT NULL,
-                    buyer_digest TEXT UNIQUE NOT NULL,
-                    request_sha256 TEXT NOT NULL,
-                    result_json BLOB NOT NULL
-                );
-                COMMIT;
-            """)
+    private_demo_store.initialize(path, APPLICATION_ID, "CSV", SCHEMA)
 
 
-@contextmanager
 def demo_database(path, mode):
-    with closing(open_database(path, mode)) as db, db:
-        check_database(db)
-        yield db
-
-
-def unique_fields(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise InvalidOrder("duplicate JSON field")
-    return fields
+    return private_demo_store.demo_database(path, mode, APPLICATION_ID, "CSV")
 
 
 def canonical_json(document):

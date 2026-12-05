@@ -35,6 +35,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("discover", help="print the machine-readable service catalog")
     invoke = commands.add_parser("invoke").add_subparsers(dest="service_id", required=True)
+    invoke.add_parser("json-normalize", help="validate and normalize a bounded UTF-8 JSON document from standard input")
     text = invoke.add_parser("text-inference", help="run a bounded general text prompt from standard input")
     text_inference.arguments(text)
     text.set_defaults(run=text_inference.invoke)
@@ -54,13 +55,16 @@ def main():
         else:
             raise ValueError(f"unregistered local implementation for {service['id']}")
     args = parser.parse_args()
+    if args.command == "invoke" and args.service_id == "json-normalize":
+        from .json_normalize import run_stdio
+        return run_stdio()
     result = catalog if args.command == "discover" else args.run(args)
     print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
             http.client.HTTPException, csv.Error) as exc:
         sys.exit(f"nogra-services: {exc}")

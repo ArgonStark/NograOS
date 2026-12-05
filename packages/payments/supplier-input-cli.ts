@@ -3,6 +3,8 @@ import { readEstimateFile } from './read-estimate-file.ts';
 import { readRhizoCatalog } from './rhizo-catalog.ts';
 import { openSupplierFixtureJournal, recordSupplierFixtureReceipt } from './supplier-fixture-receipt.ts';
 import { previewFixtureSupplier, readFixtureSupplierOffer, screenRhizoAdvertisement } from './supplier-input-preview.ts';
+import { decideSupplierOffers } from './supplier-offer-decision.ts';
+import { discoverSupplierOffers } from './supplier-offer-discovery.ts';
 
 function localArchive(file: string, maxBytes: number) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
@@ -29,6 +31,18 @@ try {
       { ...report, decision: 'deny', reason: report.price ? 'downstream_terms_unconfirmed' : 'catalog_unavailable' } :
       screenRhizoAdvertisement(readEstimateFile(admission), readEstimateFile(costs), readEstimateFile(input), report)));
     process.exitCode = report.price ? 0 : 1;
+  } else if (mode === 'discover' && flags === 3) {
+    const report = await discoverSupplierOffers();
+    console.log(JSON.stringify(report));
+    process.exitCode = report.candidates.some(candidate => candidate.status === 'unavailable') ? 1 : 0;
+  } else if (mode === 'decide' && flags >= 6 && flags <= 8) {
+    const offers = process.argv.slice(6).map(path => {
+      try { return readEstimateFile(path, true); }
+      catch { return null; }
+    });
+    const report = decideSupplierOffers(readEstimateFile(admission, true), readEstimateFile(costs), readEstimateFile(input), offers);
+    console.log(JSON.stringify(report));
+    process.exitCode = report.decision === 'accept' ? 0 : 1;
   } else if (mode === 'fixture' && (flags === 6 || flags === 10)) {
     const offer = readFixtureSupplierOffer(readEstimateFile(input));
     const preview = previewFixtureSupplier(readEstimateFile(admission), readEstimateFile(costs), offer);
@@ -45,10 +59,12 @@ try {
       } finally { db.close(); }
     }
   } else {
-    console.error('Usage: node supplier-input-cli.ts catalog [ADMISSION COSTS USD_RATE] | fixture ADMISSION COSTS OFFER [RECEIPT ARTIFACT MIRROR FIXTURE_JOURNAL]');
+    console.error('Usage: node supplier-input-cli.ts catalog [ADMISSION COSTS USD_RATE] | discover | decide ADMISSION COSTS OWNER_POLICY [OFFER ...] | fixture ADMISSION COSTS OFFER [RECEIPT ARTIFACT MIRROR FIXTURE_JOURNAL]');
     process.exitCode = 2;
   }
 } catch {
-  console.log(JSON.stringify({ scope: mode === 'catalog' ? 'public_catalog' : 'fixture', status: 'invalid_or_unavailable_input' }));
+  const scope = mode === 'catalog' ? 'public_catalog' : mode === 'discover' ? 'public_advertisements' :
+    mode === 'decide' ? 'decision' : 'fixture';
+  console.log(JSON.stringify({ scope, status: 'invalid_or_unavailable_input' }));
   process.exitCode = 2;
 }

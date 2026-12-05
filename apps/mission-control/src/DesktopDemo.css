@@ -105,7 +105,9 @@
 .nd-permission-limits dt { color: #b7c1d9; font-size: 12px; }
 .nd-permission-limits dd { font-size: 14px; font-weight: 650; }
 .nd-footer { display: grid; justify-items: center; gap: 8px; padding: 8px 12px 12px; position: relative; z-index: 5; pointer-events: none; }
-.nd-footer > p { margin: 0; color: #e8edff; text-align: center; font-size: 12px; text-shadow: 0 1px 5px #080c20; }
+.nd-footer-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 16px; }
+.nd-footer-links p { margin: 0; color: #e8edff; text-align: center; font-size: 12px; text-shadow: 0 1px 5px #080c20; }
+.nd-footer-links a { pointer-events: auto; }
 .nd-dock-area { position: relative; pointer-events: auto; }
 .nd-dock { display: flex; align-items: center; gap: 8px; background: #141a32ec; border: 1px solid #b4bdeb60; border-radius: 19px; padding: 7px; box-shadow: 0 4px 22px #0408126b; }
 .nd-dock button { position: relative; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 11px; }

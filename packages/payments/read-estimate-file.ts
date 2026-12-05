@@ -3,7 +3,7 @@ import { InputError } from './contribution-estimate.ts';
 
 const MAX_INPUT_BYTES = 16 * 1024;
 
-export function readEstimateFile(path: string) {
+export function readEstimateFile(path: string, preserveBom = false) {
   const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     if (!fstatSync(file).isFile()) throw new InputError('Expected a local JSON file.');
@@ -15,7 +15,7 @@ export function readEstimateFile(path: string) {
       size += read;
     }
     if (size > MAX_INPUT_BYTES) throw new InputError('Input exceeds 16 KiB.');
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size));
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBom }).decode(bytes.subarray(0, size));
   } finally {
     closeSync(file);
   }

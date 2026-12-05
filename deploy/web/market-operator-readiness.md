@@ -50,6 +50,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s runtime -p test_csv
 
 Use `node runtime/market-operator-readiness.mjs --evidence "$OPERATOR_EVIDENCE"` with an operator-owned file. Add `--csv-origin http://127.0.0.1:PORT` for the optional credential-free offer GET. It checks the CSV limits against the existing worker manifest. The loopback offer describes a fixed executor and price; worker execution evidence comes from the rehearsal. A loopback failure reports `error` and leaves the other entries readable.
 
+Add `--compute-evidence "$COMPUTE_ARCHIVE"` to show the private fixed-workload Compute Exchange rehearsal in a separate `compute` section. The fixture and KVM archive sources stay distinct. The option never changes the three `services` entries or the public catalog. [Native Compute archive and owner handoff](../../runtime/compute-native-lease.md#project-a-private-archive-into-the-operator-report)
+
 The file is one JSON object with `version: 1`, `scope: "fixture"` or `scope: "operator_archive"`, and the optional entries below. For each entry record `observed_at_unix_s` at observation time and put the existing command's JSON object in `report`. When a command fails without its report format, save `{ "observed_at_unix_s": 1796467800, "error": true }` using the failure's real Unix time. Omit an input to show missing evidence. The combined rehearsal assembles this format automatically.
 
 | Entry | Producer | Interpretation |

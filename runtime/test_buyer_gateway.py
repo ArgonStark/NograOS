@@ -147,6 +147,9 @@ class BuyerGatewayTests(CapacityFixture):
         with self.gateway('disabled') as port:
             self.assertEqual(self.buyer(port, '/api/quotes', method='GET')[0], 405)
             self.assertEqual(self.buyer(port, '/api/worker/claim')[0], 404)
+            self.assertEqual(self.buyer(port, '/api/json-orders')[0], 404)
+            self.assertEqual(self.buyer(port, '/api/json-offer', method='GET')[0], 404)
+            self.assertEqual(self.buyer(port, '/api/orders/json-demo-001/result', method='GET')[0], 404)
             self.assertEqual(self.buyer(port, '/api/orders/a/snapshot', method='GET')[0], 404)
             self.assertEqual(self.buyer(port, '/api/quotes', key=self.token, order=self.order)[0], 401)
             self.assertEqual(self.buyer(port, '/api/quotes', extra=[('Content-Length', '262145')])[0], 413)
