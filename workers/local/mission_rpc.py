@@ -95,6 +95,9 @@ def cli(argv=None):
     search.add_argument("query")
     search.add_argument("--scope", choices=("owner", "private", "task"), default="owner")
     search.add_argument("--mission-id", type=int, help="Required for a task-scoped query")
+    forget = actions.add_parser("memory-forget", help="Clear the saved content of one finished checkpoint")
+    forget.add_argument("source", choices=("supervisor", "agent_terminal"))
+    forget.add_argument("mission_id", type=int)
     readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
     readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
     events = actions.add_parser("timeline", help="read recorded mission transitions")
@@ -116,6 +119,8 @@ def cli(argv=None):
             result = call("resume", mission_id=result["mission_id"])
     elif args.action == "model-status":
         result = call("model.status", output_tokens=args.output_tokens)
+    elif args.action == "memory-forget":
+        result = call("memory.forget", source=args.source, mission_id=args.mission_id)
     elif args.action == "memory-search":
         params = {"mission_id":args.mission_id} if args.mission_id is not None else {}
         result = call("memory.search", query=args.query, scope=args.scope, **params)

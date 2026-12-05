@@ -90,3 +90,38 @@ def search(query, scope='owner', task_id=None):
                             'matched_field': 'goal' if source == 'supervisor' else 'request',
                             'checkpoint': {'last_event_seq': last_seq, 'children': children}})
         return {'matches': matches}
+
+
+def forget(source, mid):
+    """Clear one owner-selected checkpoint's content, retaining the ID and policy/audit facts."""
+    if source not in ('supervisor', 'agent_terminal') or type(mid) is not int or not 1 <= mid < 2**63-1:
+        raise ValueError('Provide a checkpoint source and positive mission ID.')
+    try:
+        db = terminal.open_history(existing=True)
+    except FileNotFoundError:
+        raise ValueError('Unknown checkpoint.') from None
+    with closing(db), db:
+        db.execute('BEGIN IMMEDIATE')
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        table = 'supervisor_goals' if source == 'supervisor' else 'missions'
+        row = db.execute(f'SELECT status FROM {table} WHERE id=?', (mid,)).fetchone() if table in tables else None
+        if row is None:
+            raise ValueError('Unknown checkpoint.')
+        if source == 'supervisor':
+            if row[0] not in ('completed', 'unsupported', 'cancelled'):
+                raise ValueError('Finish or cancel the mission before forgetting it.')
+            if 'supervisor_search' in tables:
+                db.execute('DELETE FROM supervisor_search WHERE rowid=?', (mid,))
+            if 'supervisor_agents' in tables:
+                db.execute('UPDATE supervisor_agents SET result=NULL WHERE mission=?', (mid,))
+            if 'workspace_fixes' in tables:
+                db.execute('DELETE FROM workspace_fixes WHERE mission=?', (mid,))
+            if 'memory_task_scopes' in tables:
+                db.execute('DELETE FROM memory_task_scopes WHERE mission=?', (mid,))
+            db.execute("UPDATE supervisor_goals SET goal='',document=NULL,error='' WHERE id=?", (mid,))
+        else:
+            # Terminal rows are inserted only when its synchronous execution finishes.
+            if 'subtasks' in tables:
+                db.execute('UPDATE subtasks SET reading=NULL WHERE mission_id=?', (mid,))
+            db.execute("UPDATE missions SET request='',detail='' WHERE id=?", (mid,))
+    return {'source': source, 'mission_id': mid, 'status': 'forgotten'}

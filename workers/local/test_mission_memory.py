@@ -146,6 +146,69 @@ class MemoryTests(unittest.TestCase):
                                 text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout)['result']['matches'], [first])
 
+    def test_owner_forget_clears_only_the_finished_source_and_preserves_audit_and_guard(self):
+        mid = send('create', goal='Sensitive secret', document='Sensitive attachment.',
+                   memory_scope='task', allow_tools=['summary'])['mission_id']
+        params = {'source': 'supervisor', 'mission_id': mid}
+        with self.assertRaisesRegex(ValueError, 'Finish or cancel'):
+            send('memory.forget', **params)
+        with patch.object(supervisor, 'structured_reply', side_effect=[{'tasks':['summary']},
+                {'summary':'Sensitive abstract.', 'evidence':'Sensitive attachment.'}]):
+            completed = send('resume', mission_id=mid)
+        self.assertEqual(completed['status'], 'completed')
+        timeline = send('timeline', mission_id=mid)
+        with closing(terminal.open_history()) as db, db:
+            db.execute("INSERT INTO missions VALUES(?,200,'Sensitive terminal','completed','Sensitive detail')", (mid,))
+            db.execute("INSERT INTO subtasks VALUES(?,0,'disk',?)", (mid, json.dumps({'secret':'temporary'})))
+            db.execute("INSERT INTO workspace_fixes(mission,project,filename,report,replacement) VALUES(?,?,?,?,?)",
+                       (mid,'/tmp/test','one.py','{}','Sensitive code'))
+        with owner_socket(self.root), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mission_rpc.cli(['memory-forget', 'supervisor', str(mid)]), 0)
+        first = json.loads(out.getvalue())
+        self.assertEqual(send('memory.forget', **params), first)
+        keep, = send('memory.search', query='Sensitive')['matches']
+        self.assertEqual(keep['source'], 'agent_terminal')
+        with self.assertRaisesRegex(ValueError,'unavailable'):
+            send('memory.search', query='Sensitive', scope='task', mission_id=mid)
+        current = send('get', mission_id=mid)
+        for field in ('status','capabilities','deadline','external_data_allowed','external_budget_tinybar'):
+            self.assertEqual(current[field],completed[field])
+        self.assertEqual(current['goal'], '')
+        self.assertIsNone(current['agents'][0]['result'])
+        self.assertEqual(send('timeline', mission_id=mid), timeline)
+        with closing(terminal.open_history(read_only=True)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM supervisor_search WHERE rowid=?', (mid,)).fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT count(*) FROM workspace_fixes WHERE mission=?', (mid,)).fetchone()[0],0)
+        send('memory.forget', source='agent_terminal', mission_id=mid)
+        with closing(terminal.open_history(read_only=True)) as db:
+            self.assertEqual(db.execute('SELECT request,detail FROM missions WHERE id=?',(mid,)).fetchone(),('',''))
+            self.assertEqual(db.execute('SELECT reading FROM subtasks WHERE mission_id=?',(mid,)).fetchone(),(None,))
+        self.assertFalse(send('memory.search', query='Sensitive')['matches'])
+        self.assertGreater(send('create', goal='A new checkpoint')['mission_id'], mid)
+
+    def test_forget_rejects_bad_inputs_and_is_atomic_in_an_old_partial_index(self):
+        for params in ({}, {'source':'other','mission_id':1}, {'source':'supervisor','mission_id':True},
+                       {'source':'supervisor','mission_id':1,'scope':'owner'}, {'source':'supervisor','mission_id':1}):
+            with self.assertRaises(ValueError):
+                send('memory.forget', **params)
+        self.assertEqual(list(self.root.iterdir()), [])
+        mid = send('create', goal='Do not lose this')['mission_id']
+        send('cancel', mission_id=mid)
+        with closing(terminal.open_history()) as db, db:
+            db.execute('DROP TABLE memory_task_scopes')
+            db.execute('DROP TABLE workspace_fixes')
+            db.execute("CREATE TRIGGER stop_forget BEFORE UPDATE OF goal ON supervisor_goals "
+                       "BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'fixture rollback'):
+            send('memory.forget', source='supervisor', mission_id=mid)
+        with closing(terminal.open_history(existing=True)) as db, db:
+            self.assertEqual(db.execute('SELECT goal FROM supervisor_search WHERE rowid=?',(mid,)).fetchone(),
+                             ('Do not lose this',))
+            db.execute('DROP TRIGGER stop_forget')
+            db.execute('DROP TABLE supervisor_search')
+        self.assertEqual(send('memory.forget', source='supervisor', mission_id=mid)['status'], 'forgotten')
+        self.assertEqual(send('memory.search',query='lose')['matches'], [])
+
     @unittest.skipUnless(os.environ.get('NOGRA_MODEL_STATUS_SMOKE') == '1', 'opt-in configured Linux loopback profile')
     def test_installed_profile_and_disconnected_port_through_shell(self):
         with owner_socket(self.root):
