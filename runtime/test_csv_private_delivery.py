@@ -131,6 +131,9 @@ class CsvPrivateDeliveryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM csv_demo_orders").fetchone()[0], 1)
         for secret in (BUYER.encode(), UTF8_CSV.encode(), "آزمایش".encode()):
             self.assertNotIn(secret, self.path.read_bytes())
+        print(json.dumps({"scope": "loopback_csv_acceptance", "result_replay": "byte_identical", "wrong_bearer": 404,
+                          "worker_runs": worker.call_count, "deliveries": 1,
+                          "billing": json.loads(result)["quote"]["billing"]}), flush=True)
 
     def test_priced_order_worker_disconnect_discards_attempt_and_accepts_retry(self):
         order = {**ORDER, "version": 2, "csv": UTF8_CSV, "price_tinybar": "100",

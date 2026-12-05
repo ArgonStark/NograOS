@@ -2,6 +2,8 @@
 
 The rehearsal follows one v1 evidence-extraction order from A2A discovery through a private buyer result. It uses the release interfaces on loopback with a disposable SQLite pair, an offline verifier and settlement fixture, and a fixture model response. The buyer CLI retains its session through gateway and checkout restarts.
 
+For an operator report covering extraction, v2 inference and private CSV together, follow [Market operator readiness](market-operator-readiness.md).
+
 ## Run the rehearsal
 
 Use Node 24, Python 3.9 or later, and the locked Rust dependencies. Install the two Node packages before the offline run. Add `--offline` to `npm ci` when the cache is warm.

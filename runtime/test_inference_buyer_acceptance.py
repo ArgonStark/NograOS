@@ -239,6 +239,7 @@ class InferenceBuyerAcceptanceTests(inference.InferenceDispatchFixture):
             "scope": "loopback_inference_acceptance", "payment_scope": "seeded_settlement_fixture",
             "order_id": self.id, "model": self.model_id, "max_output_tokens": profile["sample_max_output_tokens"],
             "catalog_sha256": profile["catalog_sha256"], "profile": profile["status"],
+            "profile_preflight": profile,
             "worker_offline": "unavailable", "reservation_without_heartbeat": 409, "same_quote_on_retry": True,
             "changed_cap_same_order": 409, "pending_settlement_claim": 204, "unsigned_and_signed_checkout": 503,
             "wrong_bearer": 404,

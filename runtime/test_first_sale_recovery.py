@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import delivery
@@ -217,6 +218,7 @@ class FirstSaleRecoveryTests(unittest.TestCase):
             self.assertEqual(quoted["quote"], waiting["quote"])
             status, headers, _ = self.request(self.payment_path)
             self.assertEqual(status, 402)
+            self.unsigned_challenge_status = status
             self.reservation = self.db.execute("SELECT reserved_order, reserved_until_s FROM worker_capacity").fetchone()
             self.assertEqual(self.reservation, (self.order_id, quoted["quote"]["deadline_unix_s"]))
             expectation = {"buyerAccount": "0.0.91", "nodeAccountIds": ["0.0.3"], "orderId": self.order_id,
@@ -278,7 +280,9 @@ class FirstSaleRecoveryTests(unittest.TestCase):
             self.gate["allowNewCheckout"] = True
             self.write_inputs()
             self.offer_capacity()
-            gates = self.inspect(0)["gates"]
+            capacity_checked_at = int(time.time())
+            readiness_report = self.inspect(0)
+            gates = readiness_report["gates"]
             self.assertEqual(set(gates.values()), {"ready"})
             settings = {"FIXTURE_READINESS_CONFIG": str(self.gate_file),
                         "FIXTURE_READINESS_OBSERVATIONS": str(self.observations_file),
@@ -341,6 +345,8 @@ class FirstSaleRecoveryTests(unittest.TestCase):
         print(json.dumps({
             "scope": "loopback_fixture", "order_id": self.order_id, "a2a": "catalog_matched",
             "gates": gates, "verify_response_lost": 503, "settled_response_lost": True,
+            "readiness": readiness_report, "capacity_checked_at_unix_s": capacity_checked_at,
+            "unsigned_challenge_http_status": self.unsigned_challenge_status,
             "capacity_reservations": 1, "settle_calls": 1, "deliveries": 1, "wrong_bearer": 404,
             "receipt": "fixture_replayed", "independent_receipt": "required", "realized_profit_atomic": None,
             "quote_tinybar": quote["amount_atomic"], "estimated_cost_tinybar": quote["estimated_cost_atomic"],
