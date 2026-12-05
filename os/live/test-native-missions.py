@@ -165,7 +165,7 @@ def resume_async(mission):
 
 def expect_readiness(expected, **overrides):
     command = subprocess.run([sys.executable, "-B", str(LIB / "first_boot.py"), "--check"],
-                             env={**os.environ, **overrides}, capture_output=True, text=True, timeout=16)
+                             env={**os.environ, **overrides}, capture_output=True, text=True, timeout=22)
     assert command.stdout, command.stderr
     report = json.loads(command.stdout)
     assert {name: item["ready"] for name, item in report.items()} == expected, report

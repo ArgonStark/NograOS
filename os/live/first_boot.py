@@ -41,7 +41,7 @@ def check_supervisor(environ=os.environ, run=subprocess.run):
         client = Path(terminal_path).with_name("mission_rpc.py")
         status = run([sys.executable, "-B", str(client), "tools"], env=environ,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     timeout=4, check=False)
+                     timeout=10, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return Check(False, "The supervisor RPC did not answer. Check nogra-supervisor.socket in the user session, then Refresh.")
     if status.returncode != 0:

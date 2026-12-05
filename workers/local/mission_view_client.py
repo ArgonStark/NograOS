@@ -53,7 +53,7 @@ def socket_request(method, **params):
             if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise SupervisorUnavailable("The supervisor socket must be private to this user.")
         with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(160 if method == "resume" else 4)
+            connection.settimeout(160 if method == "resume" else 10)
             connection.connect(str(path))
             with connection.makefile("rwb") as stream:
                 return exchange(stream, method, **params)
