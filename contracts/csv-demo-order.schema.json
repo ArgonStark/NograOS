@@ -4,8 +4,11 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "service_id", "order_id", "csv"],
+  "if": { "properties": { "version": { "const": 2 } } },
+  "then": { "required": ["price_tinybar", "deadline_unix_s"] },
+  "else": { "not": { "anyOf": [{ "required": ["price_tinybar"] }, { "required": ["deadline_unix_s"] }] } },
   "properties": {
-    "version": { "const": 1 },
+    "version": { "enum": [1, 2] },
     "service_id": { "const": "csv-summary" },
     "order_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
     "csv": {
@@ -13,6 +16,8 @@
       "minLength": 1,
       "maxLength": 65536,
       "description": "The encoded UTF-8 data is limited to 65536 bytes, 500 data rows, 32 columns and 128 bytes per header."
-    }
+    },
+    "price_tinybar": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+    "deadline_unix_s": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
   }
 }
