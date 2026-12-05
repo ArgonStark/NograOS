@@ -1,5 +1,6 @@
-// Market events agent: reads public status pages, news feeds, an optional operator calendar and the
-// on-chain HBAR price, and turns them into a risk posture for the treasury agent. It never trades;
+// Market events agent: reads public status pages, Hedera and crypto-market news, market-wide prices,
+// stablecoin pegs, sentiment, the macro calendar, an optional operator calendar and the on-chain HBAR
+// price, and turns them into a risk posture for the treasury agent. It never trades;
 // it can only tighten limits, defer discretionary swaps, halt swaps or ask to act before a known event.
 import { readFileSync } from 'node:fs';
 import { readBoundedText } from './json-response.ts';
@@ -13,7 +14,20 @@ export const EVENT_SOURCES = {
   circle_status: 'https://status.circle.com/api/v2/summary.json',
   hedera_blog: 'https://hedera.com/blog/rss.xml',
   news: 'https://news.google.com/rss/search?q=Hedera%20OR%20HBAR%20OR%20SaucerSwap%20OR%20%22USDC%20depeg%22&hl=en-US&gl=US&ceid=US:en',
+  market_news: 'https://news.google.com/rss/search?q=bitcoin%20OR%20%22crypto%20market%22%20OR%20stablecoin%20OR%20%22exchange%20hack%22&hl=en-US&gl=US&ceid=US:en',
+  crypto_news: 'https://cointelegraph.com/rss',
+  market_prices: 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,hedera-hashgraph,usd-coin,tether&vs_currencies=usd&include_24hr_change=true',
+  market_global: 'https://api.coingecko.com/api/v3/global',
+  fear_greed: 'https://api.alternative.me/fng/?limit=1',
+  macro_calendar: 'https://nfs.faireconomy.media/ff_calendar_thisweek.json',
 } as const;
+
+// FOMC rate decisions (statement at 14:00 New York time), from federalreserve.gov/monetarypolicy/fomccalendars.htm
+// as published on 2026-11-18. Dates are tentative until confirmed at the preceding meeting.
+export const FOMC_DECISIONS = [
+  '2026-12-09T19:00:00Z', '2027-01-27T19:00:00Z', '2027-03-17T18:00:00Z', '2027-04-28T18:00:00Z',
+  '2027-06-09T18:00:00Z', '2027-07-28T18:00:00Z', '2027-09-15T18:00:00Z', '2027-10-27T18:00:00Z', '2027-11-17T19:00:00Z',
+];
 
 export type Severity = 'critical' | 'elevated' | 'info' | 'ignored';
 export type Signal = {
@@ -39,8 +53,14 @@ export type Posture = {
   execute_before: { signal: string; starts_at: string } | null;
   avoid_nodes: string[];
 };
+// Crypto-wide context: 24 h moves in percent, stablecoin prices in USD, Fear & Greed 0–100.
+export type MarketSnapshot = {
+  btc_24h_pct: number | null; eth_24h_pct: number | null; hbar_24h_pct: number | null; hbar_usd: number | null;
+  usdc_usd: number | null; usdt_usd: number | null; total_cap_24h_pct: number | null; fear_greed: number | null;
+};
 export type MarketEvents = {
   scanned_at: string;
+  market: MarketSnapshot | null;
   sources: { name: string; status: 'ok' | 'unavailable' }[];
   price: { now: string; h1: string | null; h24: string | null; move_1h_bps: number | null; move_24h_bps: number | null } | null;
   signals: Signal[];
@@ -56,7 +76,14 @@ const SUBJECTS: [string, RegExp][] = [
   ['hedera', /\b(hedera|hbar|hashgraph)\b/i],
   ['usdc', /\b(usdc|circle)\b/i],
   ['bonzo', /\bbonzo\b/i],
+  ['bitcoin', /\b(bitcoin|btc)\b/i],
+  ['ethereum', /\b(ethereum|ether|eth)\b/i],
+  ['crypto_market', /\bcrypto(currenc(y|ies))?\b|\bdigital assets?\b/i],
+  ['stablecoin', /\b(stablecoins?|tether|usdt)\b/i],
+  ['exchange', /\b(binance|coinbase|kraken|okx|bybit|bitfinex|upbit)\b/i],
 ];
+// Subjects whose price is read from the market snapshot rather than the SaucerSwap pool.
+const MARKET_WIDE = ['bitcoin', 'ethereum', 'crypto_market'];
 const SECURITY = /\b(hack(ed)?|exploit(ed)?|drain(ed)?|attack(ed)?|breach(ed)?|stolen|vulnerabilit(y|ies)|compromised|rug ?pull)\b/i;
 const DEPEG = /\b(de-?peg(ged)?|loses? (its )?peg|lost (its )?peg)\b/i;
 const OUTAGE = /\b(outage|halt(ed)?|network (is )?down|stopped producing|paused)\b/i;
@@ -88,21 +115,35 @@ export function classifyHeadline(source: string, item: { title: string; url: str
   const base = { source, subjects, title: item.title.slice(0, 200), at: item.at, url: item.url };
   const id = (kind: string) => `${source}:${kind}:${(item.at ?? '').slice(0, 16)}:${item.title.slice(0, 40)}`;
   const onPath = subjects.some(subject => subject === 'saucerswap' || subject === 'hedera' || subject === 'usdc');
+  const speculative = SPECULATIVE.test(item.title);
   if (SECURITY.test(item.title) && age <= SECURITY_WINDOW) {
-    return { ...base, id: id('security'), kind: 'security', severity: onPath ? 'critical' : 'elevated', rule: 'security_incident_headline' };
+    if (onPath || subjects.includes('bonzo')) {
+      return { ...base, id: id('security'), kind: 'security', severity: onPath ? 'critical' : 'elevated', rule: 'security_incident_headline' };
+    }
+    // An exchange or stablecoin hack elsewhere spreads through liquidity and sentiment, not through this path.
+    if (!speculative && subjects.some(subject => subject === 'exchange' || subject === 'stablecoin')) {
+      return { ...base, id: id('security'), kind: 'security', severity: 'elevated', rule: 'market_security_headline' };
+    }
   }
-  if (DEPEG.test(item.title) && subjects.includes('usdc') && age <= SECURITY_WINDOW) {
-    return { ...base, id: id('depeg'), kind: 'depeg', severity: 'critical', rule: 'usdc_depeg_headline' };
+  if (DEPEG.test(item.title) && age <= SECURITY_WINDOW && !speculative) {
+    if (subjects.includes('usdc')) return { ...base, id: id('depeg'), kind: 'depeg', severity: 'critical', rule: 'usdc_depeg_headline' };
+    if (subjects.includes('stablecoin')) {
+      return { ...base, id: id('depeg'), kind: 'depeg', severity: 'elevated', rule: 'stablecoin_depeg_headline' };
+    }
   }
   if (age > NEWS_WINDOW) return null;
   if (OUTAGE.test(item.title) && subjects.includes('hedera')) {
     return { ...base, id: id('outage'), kind: 'outage', severity: 'elevated', rule: 'outage_headline' };
   }
   const move = MOVE.exec(item.title)?.groups;
-  if (move && subjects.includes('hedera') && !SPECULATIVE.test(item.title)) {
-    const down = /^(down|drop|fell|fall|plung|crash|slid|slump|tumbl)/i.test(move.verb);
-    return { ...base, id: id('move'), kind: 'market_move', severity: 'info',
-      rule: `price_claim_${down ? '-' : '+'}${move.pct}pct_uncorroborated` };
+  if (move && !speculative) {
+    const sign = /^(down|drop|fell|fall|plung|crash|slid|slump|tumbl)/i.test(move.verb) ? '-' : '+';
+    if (subjects.includes('hedera')) {
+      return { ...base, id: id('move'), kind: 'market_move', severity: 'info', rule: `price_claim_${sign}${move.pct}pct_uncorroborated` };
+    }
+    if (subjects.some(subject => MARKET_WIDE.includes(subject)) && Number(move.pct) >= 5) {
+      return { ...base, id: id('move'), kind: 'market_move', severity: 'info', rule: `market_claim_${sign}${move.pct}pct_uncorroborated` };
+    }
   }
   return null;
 }
@@ -206,14 +247,96 @@ export function priceSignals(price: PriceMoves): Signal[] {
   return signals;
 }
 
-// A headline price claim counts only if the chain moved the same way by at least half as much.
-export function corroborate(signals: Signal[], price: PriceMoves) {
+// A headline price claim counts only if the data moved the same way by at least half as much: HBAR claims
+// against the SaucerSwap pool, market-wide claims against Bitcoin's 24 h move.
+export function corroborate(signals: Signal[], price: PriceMoves, market: MarketSnapshot | null = null) {
   return signals.map(signal => {
-    const claim = /^price_claim_([+-])(\d+(?:\.\d+)?)pct_uncorroborated$/.exec(signal.rule);
-    if (!claim || !price || price.move_24h_bps === null) return signal;
-    const claimed = Number(claim[2]) * 100 * (claim[1] === '-' ? -1 : 1);
-    const agrees = Math.sign(claimed) === Math.sign(price.move_24h_bps) && Math.abs(price.move_24h_bps) >= Math.abs(claimed) / 2;
-    return agrees ? { ...signal, severity: 'elevated' as const, rule: signal.rule.replace('uncorroborated', 'corroborated_onchain') } : signal;
+    const claim = /^(price|market)_claim_([+-])(\d+(?:\.\d+)?)pct_uncorroborated$/.exec(signal.rule);
+    if (!claim) return signal;
+    const observed = claim[1] === 'price' ? price?.move_24h_bps ?? null
+      : market?.btc_24h_pct == null ? null : Math.round(market.btc_24h_pct * 100);
+    if (observed === null) return signal;
+    const claimed = Number(claim[3]) * 100 * (claim[2] === '-' ? -1 : 1);
+    const agrees = Math.sign(claimed) === Math.sign(observed) && Math.abs(observed) >= Math.abs(claimed) / 2;
+    return agrees ? { ...signal, severity: 'elevated' as const,
+      rule: signal.rule.replace('uncorroborated', claim[1] === 'price' ? 'corroborated_onchain' : 'corroborated_by_market') } : signal;
+  });
+}
+
+const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+export function readMarketSnapshot(prices: any, global: any, fearGreed: any): MarketSnapshot | null {
+  if (!prices && !global && !fearGreed) return null;
+  const fg = Number(fearGreed?.data?.[0]?.value);
+  return {
+    btc_24h_pct: finite(prices?.bitcoin?.usd_24h_change), eth_24h_pct: finite(prices?.ethereum?.usd_24h_change),
+    hbar_24h_pct: finite(prices?.['hedera-hashgraph']?.usd_24h_change), hbar_usd: finite(prices?.['hedera-hashgraph']?.usd),
+    usdc_usd: finite(prices?.['usd-coin']?.usd), usdt_usd: finite(prices?.tether?.usd),
+    total_cap_24h_pct: finite(global?.data?.market_cap_change_percentage_24h_usd),
+    fear_greed: Number.isInteger(fg) && fg >= 0 && fg <= 100 ? fg : null,
+  };
+}
+
+// Market-wide stress: big moves in Bitcoin, Ether or total market value, stablecoins off their peg, extreme
+// sentiment, and the SaucerSwap pool drifting away from the market price of HBAR.
+export function marketSignals(market: MarketSnapshot | null, price: PriceMoves): Signal[] {
+  if (!market) return [];
+  const signals: Signal[] = [];
+  const push = (rule: string, severity: Severity, title: string, subjects: string[], kind: Signal['kind'] = 'market_move') =>
+    signals.push({ id: `market:${rule}`, source: 'market', kind, severity, subjects, title, rule, at: null });
+  const pct = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(2)}%`;
+  for (const [name, value, subject] of [['BTC', market.btc_24h_pct, 'bitcoin'], ['ETH', market.eth_24h_pct, 'ethereum'],
+    ['Crypto market cap', market.total_cap_24h_pct, 'crypto_market']] as const) {
+    if (value === null || Math.abs(value) < 5) continue;
+    push(`market_move_${subject}_24h`, Math.abs(value) >= 25 ? 'critical' : 'elevated', `${name} ${pct(value)} over 24h`, [subject]);
+  }
+  const peg = (value: number | null) => value === null ? null : Math.abs(1 - value) * 100;
+  const usdc = peg(market.usdc_usd);
+  if (usdc !== null && usdc >= 0.5) {
+    push(usdc >= 2 ? 'usdc_depeg' : 'usdc_off_peg', usdc >= 2 ? 'critical' : 'elevated',
+      `USDC at $${market.usdc_usd!.toFixed(4)}`, ['usdc'], 'depeg');
+  }
+  const usdt = peg(market.usdt_usd);
+  if (usdt !== null && usdt >= 1) {
+    push(usdt >= 5 ? 'usdt_depeg' : 'usdt_off_peg', usdt >= 5 ? 'critical' : 'elevated',
+      `USDT at $${market.usdt_usd!.toFixed(4)}`, ['stablecoin'], 'depeg');
+  }
+  if (market.fear_greed !== null && (market.fear_greed <= 25 || market.fear_greed >= 75)) {
+    const extreme = market.fear_greed <= 10 || market.fear_greed >= 90;
+    push(market.fear_greed <= 25 ? 'extreme_fear' : 'extreme_greed', extreme ? 'elevated' : 'info',
+      `Fear & Greed index ${market.fear_greed}`, ['crypto_market']);
+  }
+  // The pool's HBAR price against the market's: a large gap means a stale, thin or manipulated pool.
+  if (price && market.hbar_usd && market.usdc_usd) {
+    const pool = Number(price.now) / 1e10;
+    const reference = market.hbar_usd / market.usdc_usd;
+    const gap = Math.abs(pool - reference) / reference * 100;
+    if (gap >= 3) {
+      push('pool_off_market', gap >= 10 ? 'critical' : 'elevated',
+        `SaucerSwap HBAR ${pool.toFixed(5)} vs market ${reference.toFixed(5)} USDC (${gap.toFixed(1)}% apart)`, ['hedera', 'saucerswap']);
+    }
+  }
+  return signals;
+}
+
+// High-impact US releases (FOMC, CPI, payrolls) move every risk asset at once.
+export function macroSignals(calendar: { title?: string; country?: string; date?: string; impact?: string }[] | null,
+  nowMs: number, fomc: readonly string[] = FOMC_DECISIONS): Signal[] {
+  const events = [
+    ...(calendar ?? []).filter(event => event.country === 'USD' && event.impact === 'High')
+      .map(event => ({ source: 'macro_calendar', title: `USD ${event.title ?? 'release'}`, start: Date.parse(event.date ?? '') })),
+    ...fomc.map(at => ({ source: 'fomc_schedule', title: 'FOMC rate decision', start: Date.parse(at) })),
+  ];
+  return events.flatMap(event => {
+    if (Number.isNaN(event.start)) return [];
+    const until = event.start - nowMs;
+    if (until < -30 * 60_000 || until > 7 * 24 * HOUR) return [];
+    const [severity, rule]: [Severity, string] = until <= 15 * 60_000 ? ['critical', 'macro_release_window']
+      : until <= 24 * HOUR ? ['elevated', 'macro_event_within_24h'] : ['info', 'macro_event_upcoming'];
+    const starts = new Date(event.start).toISOString();
+    return [{ id: `${event.source}:${starts}:${event.title.slice(0, 40)}`, source: event.source, kind: 'scheduled_event' as const,
+      severity, subjects: ['macro'], title: event.title.slice(0, 200), rule, at: null, starts_at: starts,
+      ends_at: new Date(event.start + 30 * 60_000).toISOString() }];
   });
 }
 
@@ -237,9 +360,10 @@ export function readCalendar(path: string, nowMs: number): Signal[] {
 export function assessPosture(signals: Signal[], sourcesDown: string[], nowMs: number): Posture {
   const relevant = signals.filter(signal => signal.severity === 'critical' || signal.severity === 'elevated');
   const critical = relevant.filter(signal => signal.severity === 'critical');
-  const statusDown = sourcesDown.some(name => name === 'hedera_status' || name === 'chain');
+  const statusDown = sourcesDown.some(name => name === 'hedera_status' || name === 'chain' || name === 'market_prices');
   const level = critical.length ? 'halt' : relevant.length || statusDown ? 'cautious' : 'normal';
   const upcoming = signals.filter(signal => (signal.rule === 'network_maintenance_within_24h' ||
+    signal.rule === 'macro_event_within_24h' ||
     signal.rule === 'calendar_event_upcoming') && signal.severity === 'elevated' && signal.starts_at &&
     Date.parse(signal.starts_at) > nowMs).sort((a, b) => Date.parse(a.starts_at!) - Date.parse(b.starts_at!));
   return {
@@ -299,16 +423,32 @@ export async function scanMarketEvents(nowMs: number, { read = fetch as MirrorNo
     }
   };
   const json = (url: string) => async () => JSON.parse(await getText(read, url, timeoutMs));
-  const [hedera, maintenance, circle, blog, news, price] = await Promise.all([
+  const rss = (url: string) => async () => parseRss(await getText(read, url, timeoutMs));
+  const [hedera, maintenance, circle, blog, news, marketNews, cryptoNews, prices, global, fearGreed, macro, price] = await Promise.all([
     tryRead('hedera_status', json(EVENT_SOURCES.hedera_status)),
     tryRead('hedera_maintenance', json(EVENT_SOURCES.hedera_maintenance)),
     tryRead('circle_status', json(EVENT_SOURCES.circle_status)),
-    tryRead('hedera_blog', async () => parseRss(await getText(read, EVENT_SOURCES.hedera_blog, timeoutMs))),
-    tryRead('news', async () => parseRss(await getText(read, EVENT_SOURCES.news, timeoutMs))),
+    tryRead('hedera_blog', rss(EVENT_SOURCES.hedera_blog)),
+    tryRead('news', rss(EVENT_SOURCES.news)),
+    tryRead('market_news', rss(EVENT_SOURCES.market_news)),
+    tryRead('crypto_news', rss(EVENT_SOURCES.crypto_news)),
+    tryRead('market_prices', json(EVENT_SOURCES.market_prices)),
+    tryRead('market_global', json(EVENT_SOURCES.market_global)),
+    tryRead('fear_greed', json(EVENT_SOURCES.fear_greed)),
+    tryRead('macro_calendar', async () => {
+      const list = JSON.parse(await getText(read, EVENT_SOURCES.macro_calendar, timeoutMs));
+      if (!Array.isArray(list)) throw new Error('calendar');
+      return list as { title?: string; country?: string; date?: string; impact?: string }[];
+    }),
     tryRead('chain', () => readPriceMoves(read, nowMs, timeoutMs)),
   ]);
-  const headlines = [...(blog ?? []).map(item => classifyHeadline('hedera_blog', item, nowMs)),
-    ...(news ?? []).map(item => classifyHeadline('news', item, nowMs))].filter((signal): signal is Signal => signal !== null);
+  const market = readMarketSnapshot(prices, global, fearGreed);
+  const headlines = ([['hedera_blog', blog], ['news', news], ['market_news', marketNews], ['crypto_news', cryptoNews]] as const)
+    .flatMap(([name, items]) => (items ?? []).map(item => classifyHeadline(name, item, nowMs)))
+    .filter((signal): signal is Signal => signal !== null)
+    // The same story from several outlets counts once.
+    .filter((signal, index, all) => all.findIndex(other => other.rule === signal.rule &&
+      other.title.slice(0, 30).toLowerCase() === signal.title.slice(0, 30).toLowerCase()) === index);
   const signals = [
     ...(hedera ? hederaStatusSignals(hedera) : []),
     ...maintenanceSignals({ scheduled_maintenances: [...(hedera?.scheduled_maintenances ?? []),
@@ -316,13 +456,17 @@ export async function scanMarketEvents(nowMs: number, { read = fetch as MirrorNo
       all.findIndex(other => other.name === item.name) === index) }, nowMs),
     ...(circle ? circleSignals(circle) : []),
     ...priceSignals(price),
-    ...corroborate(headlines, price),
+    ...marketSignals(market, price),
+    ...macroSignals(macro, nowMs),
+    ...corroborate(headlines, price, market),
     ...(calendar ? readCalendar(calendar, nowMs) : []),
   ];
-  const unique = signals.filter((signal, index) => signals.findIndex(other => other.id === signal.id) === index).slice(0, 40);
+  const rank: Record<Severity, number> = { critical: 0, elevated: 1, info: 2, ignored: 3 };
+  const unique = signals.filter((signal, index) => signals.findIndex(other => other.id === signal.id) === index)
+    .sort((a, b) => rank[a.severity] - rank[b.severity]).slice(0, 40);
   const down = sources.filter(source => source.status === 'unavailable').map(source => source.name);
   sources.sort((a, b) => a.name.localeCompare(b.name));
-  return { scanned_at: new Date(nowMs).toISOString(), sources, price, signals: unique,
+  return { scanned_at: new Date(nowMs).toISOString(), market, sources, price, signals: unique,
     posture: assessPosture(unique, down, nowMs) };
 }
 

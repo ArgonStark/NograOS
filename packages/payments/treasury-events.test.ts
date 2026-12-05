@@ -5,7 +5,7 @@ import { decideTreasury, explain, sha256, verifyEvidence } from './treasury-agen
 import { readPolicy } from './treasury-decision.ts';
 import {
   assessPosture, circleSignals, classifyHeadline, corroborate, EVENT_SOURCES, hederaStatusSignals, maintenanceSignals,
-  parseRss, priceSignals, readCalendar, scanMarketEvents,
+  macroSignals, marketSignals, parseRss, priceSignals, readCalendar, scanMarketEvents,
 } from './treasury-events.ts';
 import type { MarketEvents } from './treasury-events.ts';
 import { submissionNodes } from './treasury-executor.ts';
@@ -29,6 +29,14 @@ const quiet = {
   circle: { components: [{ name: 'USDC - HBAR - Minting/Redeeming', status: 'operational' }], incidents: [] },
   blog: rss([['Fixture: Hedera community update', -2 * HOUR]]),
   news: rss([['Fixture: HBAR could rise 1,286% says analyst', -HOUR]]),
+  market_news: rss([['Fixture: Bitcoin steady as traders await data', -HOUR]]),
+  crypto_news: rss([]),
+  // 0.01 USDC per HBAR, the price of the flat chain fixture below.
+  market_prices: { bitcoin: { usd: 1, usd_24h_change: 0.4 }, ethereum: { usd: 1, usd_24h_change: -0.8 },
+    'hedera-hashgraph': { usd: 0.01, usd_24h_change: 0.1 }, 'usd-coin': { usd: 1.0001 }, tether: { usd: 0.9998 } },
+  market_global: { data: { market_cap_change_percentage_24h_usd: 0.3 } },
+  fear_greed: { data: [{ value: '52' }] },
+  macro_calendar: [] as { title: string; country: string; date: string; impact: string }[],
 };
 
 // The V1 pool now and an hour and a day ago, as USDC and WHBAR reserves (fixture values).
@@ -44,6 +52,11 @@ function chainReader(reserves: Record<string, [bigint, bigint]>, feeds: Partial<
     if (named === 'circle_status') return Response.json(body.circle);
     if (named === 'hedera_blog') return new Response(body.blog);
     if (named === 'news') return new Response(body.news);
+    if (named === 'market_news') return new Response(body.market_news);
+    if (named === 'crypto_news') return new Response(body.crypto_news);
+    if (named === 'market_prices' || named === 'market_global' || named === 'fear_greed' || named === 'macro_calendar') {
+      return Response.json(body[named]);
+    }
     if (down.includes('chain')) return new Response('', { status: 503 });
     if (url.includes('/api/v1/blocks?timestamp=lte:')) {
       const at = Number(/lte:([\d.]+)/.exec(url)![1]) * 1000;
@@ -62,6 +75,7 @@ function chainReader(reserves: Record<string, [bigint, bigint]>, feeds: Partial<
 const flat = { now: [100_000_000_000n, 1_000_000_000_000_000n] as [bigint, bigint],
   h1: [100_000_000_000n, 1_000_000_000_000_000n] as [bigint, bigint],
   h24: [100_000_000_000n, 1_000_000_000_000_000n] as [bigint, bigint] };
+const withHbar = (usd: number) => ({ ...quiet.market_prices, 'hedera-hashgraph': { usd, usd_24h_change: -8 } });
 // HBAR down 8% over the day: fewer USDC per HBAR now than a day ago.
 const falling = { ...flat, now: [92_000_000_000n, 1_000_000_000_000_000n] as [bigint, bigint],
   h1: [92_500_000_000n, 1_000_000_000_000_000n] as [bigint, bigint] };
@@ -128,7 +142,7 @@ test('scan: a quiet market is normal; a corroborated fall is cautious; a missing
   assert.ok(calm.sources.every(source => source.status === 'ok'));
 
   const fall = await scanMarketEvents(now, { read: chainReader(falling, {
-    news: rss([['Fixture: Why is Hedera price down 7.8% today?', -HOUR]]),
+    news: rss([['Fixture: Why is Hedera price down 7.8% today?', -HOUR]]), market_prices: withHbar(0.0092),
     hedera: { components: [network(), node(11, 14, 'partial_outage')], incidents: [] } }) });
   assert.equal(fall.posture.level, 'cautious');
   assert.deepEqual(fall.posture.reasons, ['onchain_move_24h', 'price_claim_-7.8pct_corroborated_onchain']);
@@ -168,7 +182,8 @@ test('decision: a halt holds every swap, and the evidence hash covers the market
 });
 
 test('decision: a cautious market defers a discretionary swap but still covers a real shortfall, tighter', async () => {
-  const cautious = await scanned({ news: rss([['Fixture: Why is Hedera price down 7.8% today?', -HOUR]]) }, falling);
+  const cautious = await scanned({ news: rss([['Fixture: Why is Hedera price down 7.8% today?', -HOUR]]),
+    market_prices: withHbar(0.0092) }, falling);
   const deferred = await decideWith(cautious);
   assert.equal(deferred.report.decision, 'hold');
   assert.ok(deferred.report.reasons.includes('deferred_by_market_events'));
@@ -208,4 +223,67 @@ test('operator calendar: a known event within a day asks to act before it; malfo
   assert.deepEqual(signals.map(s => [s.severity, s.rule, s.starts_at]),
     [['elevated', 'calendar_event_upcoming', '2027-01-15T14:00:00.000Z']]);
   assert.deepEqual(assessPosture(signals, [], now).execute_before, { signal: signals[0].id, starts_at: '2027-01-15T14:00:00.000Z' });
+});
+
+test('whole market: Bitcoin, Ether and total value moves, stablecoin pegs, sentiment and pool drift', () => {
+  const calm = { btc_24h_pct: 1, eth_24h_pct: -2, hbar_24h_pct: 0, hbar_usd: 0.01, usdc_usd: 1, usdt_usd: 1,
+    total_cap_24h_pct: 0.5, fear_greed: 50 };
+  const pool = { now: '100000000', h1: null, h24: null, move_1h_bps: null, move_24h_bps: null };
+  assert.deepEqual(marketSignals(calm, pool), []);
+  const crash = marketSignals({ ...calm, btc_24h_pct: -15.4, eth_24h_pct: -16.5, total_cap_24h_pct: -15.3, fear_greed: 9 }, pool);
+  assert.deepEqual(crash.map(s => [s.rule, s.severity]), [['market_move_bitcoin_24h', 'elevated'],
+    ['market_move_ethereum_24h', 'elevated'], ['market_move_crypto_market_24h', 'elevated'], ['extreme_fear', 'elevated']]);
+  assert.equal(assessPosture(crash, [], now).level, 'cautious');
+  assert.deepEqual(marketSignals({ ...calm, btc_24h_pct: -30 }, pool).map(s => s.severity), ['critical']);
+  assert.deepEqual(marketSignals({ ...calm, usdc_usd: 0.97 }, pool).map(s => [s.rule, s.severity]), [['usdc_depeg', 'critical']]);
+  assert.deepEqual(marketSignals({ ...calm, usdc_usd: 0.994 }, pool).map(s => s.rule), ['usdc_off_peg']);
+  assert.deepEqual(marketSignals({ ...calm, usdt_usd: 0.98 }, pool).map(s => [s.rule, s.severity]), [['usdt_off_peg', 'elevated']]);
+  assert.deepEqual(marketSignals({ ...calm, fear_greed: 20 }, pool).map(s => s.severity), ['info']);
+  // The pool 5% above the market price of HBAR: someone is about to arbitrage it, or it is thin.
+  assert.deepEqual(marketSignals({ ...calm, hbar_usd: 0.0095 }, pool).map(s => [s.rule, s.severity]),
+    [['pool_off_market', 'elevated']]);
+  assert.deepEqual(marketSignals({ ...calm, hbar_usd: 0.008 }, pool).map(s => s.severity), ['critical']);
+});
+
+test('market headlines: exchange hacks and stablecoin depegs elsewhere are elevated, claims need the market to agree', () => {
+  const classify = (title: string) => classifyHeadline('market_news', { title, url: null, at: iso(-HOUR) }, now);
+  assert.deepEqual([classify('Fixture: Binance hot wallet hacked')?.rule, classify('Fixture: Binance hot wallet hacked')?.severity],
+    ['market_security_headline', 'elevated']);
+  assert.equal(classify('Fixture: quantum computers could attack Bitcoin wallets'), null);
+  assert.equal(classify('Fixture: Tether loses peg in heavy selling')?.rule, 'stablecoin_depeg_headline');
+  assert.equal(classify('Fixture: Bitcoin up 2% in quiet trading'), null);
+  const claim = classify('Fixture: Bitcoin plunges 13.8% to $41,399')!;
+  assert.equal(claim.rule, 'market_claim_-13.8pct_uncorroborated');
+  const market = { btc_24h_pct: -15.4, eth_24h_pct: null, hbar_24h_pct: null, hbar_usd: null, usdc_usd: null, usdt_usd: null,
+    total_cap_24h_pct: null, fear_greed: null };
+  assert.equal(corroborate([claim], null, market)[0].rule, 'market_claim_-13.8pct_corroborated_by_market');
+  assert.equal(corroborate([claim], null, { ...market, btc_24h_pct: -2 })[0].severity, 'info');
+});
+
+test('macro calendar: a high-impact US release within a day asks to act first, its release window halts', () => {
+  const release = (offset: number, impact = 'High', country = 'USD') =>
+    [{ title: 'CPI m/m', country, impact, date: new Date(now + offset).toISOString() }];
+  const soon = macroSignals(release(5 * HOUR), now, []);
+  assert.deepEqual(soon.map(s => [s.rule, s.severity, s.title]), [['macro_event_within_24h', 'elevated', 'USD CPI m/m']]);
+  assert.deepEqual(assessPosture(soon, [], now).execute_before?.starts_at, iso(5 * HOUR));
+  assert.equal(macroSignals(release(10 * 60_000), now, [])[0].rule, 'macro_release_window');
+  assert.equal(macroSignals(release(-20 * 60_000), now, [])[0].severity, 'critical');
+  assert.deepEqual(macroSignals(release(-HOUR), now, []), []);
+  assert.deepEqual(macroSignals(release(HOUR, 'Medium'), now, []), []);
+  assert.deepEqual(macroSignals(release(HOUR, 'High', 'EUR'), now, []), []);
+  assert.deepEqual(macroSignals(null, now, [iso(3 * 24 * HOUR)]).map(s => [s.title, s.severity]),
+    [['FOMC rate decision', 'info']]);
+});
+
+test('scan: a market-wide crash makes the treasury cautious even when Hedera itself is quiet', async () => {
+  const crash = await scanMarketEvents(now, { read: chainReader(flat, {
+    market_prices: { ...quiet.market_prices, bitcoin: { usd: 1, usd_24h_change: -15 } },
+    market_global: { data: { market_cap_change_percentage_24h_usd: -14 } }, fear_greed: { data: [{ value: '9' }] },
+    crypto_news: rss([['Fixture: Bitcoin plunges 13.8% as sell-off deepens', -HOUR]]) }) });
+  assert.equal(crash.posture.level, 'cautious');
+  assert.deepEqual(crash.posture.reasons, ['market_move_bitcoin_24h', 'market_move_crypto_market_24h', 'extreme_fear',
+    'market_claim_-13.8pct_corroborated_by_market']);
+  assert.equal(crash.market!.fear_greed, 9);
+  const blind = await scanMarketEvents(now, { read: chainReader(flat, {}, ['market_prices']) });
+  assert.deepEqual(blind.posture.reasons, ['event_source_unavailable']);
 });

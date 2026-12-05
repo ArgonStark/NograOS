@@ -272,9 +272,18 @@ export function explain(evidence: ReturnType<typeof decideTreasury>) {
     const { posture, signals, price } = report.market_events;
     lines.push(`Market: ${posture.level.toUpperCase()}` + (posture.reasons.length ? ` (${posture.reasons.join(', ')})` : '') +
       (price?.move_24h_bps != null ? ` · HBAR 1h ${(price.move_1h_bps! / 100).toFixed(2)}% · 24h ${(price.move_24h_bps / 100).toFixed(2)}%` : ''));
-    for (const signal of signals.filter(signal => signal.severity !== 'ignored' && signal.severity !== 'info').slice(0, 5)) {
+    const market = report.market_events.market;
+    if (market) {
+      const pct = (value: number | null) => value === null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(1)}%`;
+      const usd = (value: number | null) => value === null ? '—' : value.toFixed(4);
+      lines.push(`  crypto 24h: BTC ${pct(market.btc_24h_pct)} · ETH ${pct(market.eth_24h_pct)} · total ${pct(market.total_cap_24h_pct)}` +
+        ` · Fear & Greed ${market.fear_greed ?? '—'} · USDC ${usd(market.usdc_usd)} · USDT ${usd(market.usdt_usd)}`);
+    }
+    for (const signal of signals.filter(signal => signal.severity !== 'ignored' && signal.severity !== 'info').slice(0, 6)) {
       lines.push(`  ${signal.severity === 'critical' ? '!!' : ' !'} ${signal.title} [${signal.rule}]`);
     }
+    const macro = signals.find(signal => signal.rule === 'macro_event_upcoming');
+    if (macro && !posture.execute_before) lines.push(`  next macro event: ${macro.title} at ${macro.starts_at}`);
     if (posture.execute_before) lines.push(`  next known event: ${posture.execute_before.signal} at ${posture.execute_before.starts_at}`);
     if (posture.avoid_nodes.length) lines.push(`  submission avoids nodes ${posture.avoid_nodes.join(', ')}`);
     const tightened = report.effective_policy ? (['max_slippage_bps', 'max_price_impact_bps', 'intent_ttl_seconds'] as const)
