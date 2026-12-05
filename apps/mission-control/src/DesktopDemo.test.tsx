@@ -6,6 +6,14 @@ import { publishedIso, verifiedBoot } from "./releaseStatus";
 afterEach(() => vi.useRealTimers());
 
 describe("browser desktop", () => {
+  it("uses the shared NograOS mark beside the desktop title", () => {
+    render(<DesktopDemo />);
+    const header = within(screen.getByRole("banner"));
+    const title = header.getByText("NograOS");
+    expect(title.querySelector("img")).toHaveAttribute("src", "/brand/nogra-mark.svg");
+    expect(title.querySelector("img")).toHaveAttribute("alt", "");
+  });
+
   it("shows each sample checkpoint, the answer with literal evidence, and the missing result", () => {
     vi.useFakeTimers();
     render(<DesktopDemo />);

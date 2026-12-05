@@ -28,7 +28,7 @@
   background: #080c20f2; border-bottom: 1px solid var(--nd-line); z-index: 4;
 }
 .nd-brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 720; letter-spacing: -.025em; }
-.nd-brandmark { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 7px; font-size: 14px; font-weight: 800; background: linear-gradient(135deg, var(--nd-blue), var(--nd-violet)); }
+.nd-brandmark { display: block; flex: none; object-fit: contain; }
 .nd-tag { color: #b6bedc; font: 11px var(--nd-mono); border-inline-start: 1px solid var(--nd-line); padding-inline-start: 16px; }
 .nd-sys { color: #9fb0d8; font-size: 11px; letter-spacing: .01em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nd-body { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 0; }

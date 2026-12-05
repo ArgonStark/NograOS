@@ -244,9 +244,9 @@ export default function DesktopDemo() {
   };
   return <main className="nd-desktop" aria-label="NograOS browser desktop" onKeyDown={keyDown}>
     <header className="nd-panel">
-      <div className="nd-brand"><span className="nd-brandmark" aria-hidden="true">N</span>NograOS</div>
+      <div className="nd-brand"><img className="nd-brandmark" src="/brand/nogra-mark.svg" alt="" width={25} height={25} />NograOS</div>
       <span className="nd-tag">Browser demo</span>
-      <span className="nd-sys">GNOME {verifiedBoot.candidate} · Browser walkthrough</span>
+      <span className="nd-sys">GNOME · Browser walkthrough</span>
       <a className="nd-exit" href="./">Exit demo <Icon name="out" /></a>
     </header>
     <div className="nd-body">
