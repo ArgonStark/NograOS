@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
-import { Market } from "./Market";
+import { MissionControlRouter } from "./MissionControlRouter";
 import Wallet from "./Wallet";
 import { walletConfig } from "./walletBalance";
 
@@ -102,10 +102,17 @@ describe("brand in the page", () => {
     expect(mark?.getAttribute("src")).toMatch(/brand\/nogra-mark\.svg$/);
   });
 
-  it("shows the same mark on Market", () => {
-    const { container } = render(<Market />);
-    expect(screen.getByRole("heading", { level: 1, name: "Market" })).toBeInTheDocument();
-    expect(container.querySelector("img.brand-mark")).not.toBeNull();
+  it("shows one shared brand mark on Marketplace", () => {
+    window.history.replaceState({}, "", "/?view=market");
+    try {
+      render(<MissionControlRouter />);
+      expect(screen.getByRole("heading", { level: 1, name: "Marketplace" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "NograOS home" })).toContainElement(
+        screen.getByRole("banner").querySelector("img"),
+      );
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 
   it("shows the same mark on Wallet", () => {

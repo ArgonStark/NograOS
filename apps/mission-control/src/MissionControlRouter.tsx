@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect } from "react";
 import { App } from "./App";
 import { Market } from "./Market";
+import { SiteHeader } from "./components/SiteHeader";
 import { isValidOrderId } from "./runtime";
 
 const ProductHome = lazy(() => import("./ProductHome"));
+const ProductDocs = lazy(() => import("./ProductDocs"));
 const DesktopDemo = lazy(() => import("./DesktopDemo"));
 const Identity = lazy(() => import("./Identity"));
 const Wallet = lazy(() => import("./Wallet"));
@@ -17,12 +19,14 @@ export function MissionControlRouter() {
     : view === "desktop" ? "Desktop demo"
     : view === "identity" ? "Agent identity"
     : view === "wallet" ? "Wallet"
-    : view === "market" ? "Market" : "";
+    : view === "market" ? "Marketplace"
+    : view === "docs" ? "Documentation" : "";
   useEffect(() => { document.title = title ? title + " · NograOS" : "NograOS — The autonomous operating system for the agentic era"; }, [title]);
   if (isOrder || view === "mission") return <App />;
   if (view === "desktop") return <Suspense fallback={<p role="status">Opening the desktop…</p>}><DesktopDemo /></Suspense>;
-  if (params.get("view") === "identity") return <Suspense fallback={<p role="status">Loading identity…</p>}><Identity /></Suspense>;
-  if (params.get("view") === "wallet") return <Suspense fallback={<p role="status">Loading wallet…</p>}><Wallet /></Suspense>;
-  if (view === "market") return <Market />;
+  if (view === "identity") return <div className="os-site"><SiteHeader /><Suspense fallback={<p role="status">Loading identity…</p>}><Identity /></Suspense></div>;
+  if (view === "wallet") return <div className="os-site"><SiteHeader /><Suspense fallback={<p role="status">Loading wallet…</p>}><Wallet /></Suspense></div>;
+  if (view === "market") return <div className="os-site"><SiteHeader current="market" /><Market /></div>;
+  if (view === "docs") return <div className="os-site"><SiteHeader current="docs" /><Suspense fallback={<p role="status">Loading documentation…</p>}><ProductDocs /></Suspense></div>;
   return <Suspense fallback={<p role="status">Loading NograOS…</p>}><ProductHome /></Suspense>;
 }

@@ -4,10 +4,10 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
-from pathlib import Path
 import time
 
 from mission_view_client import MissionController, SupervisorUnavailable, TimelineUnavailable, mission_id_valid
+from native_style import brand_mark, status, style_window, styled
 
 
 def utc(seconds):
@@ -99,15 +99,18 @@ def main(argv=None):
             application.get_active_window().present()
             return
         window = Gtk.ApplicationWindow(application=application, title="NograOS Missions")
-        window.set_default_size(910, 630)
-        settings = Gtk.Settings.get_default()
-        settings.set_property("gtk-application-prefer-dark-theme", True)
-        settings.set_property("gtk-font-name", "Inter 11")
-        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
-        window.add(layout)
+        window.set_default_size(1100, 720)
+        style_window(window, Gtk)
+        split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        split.set_position(246)
+        window.add(split)
+        sidebar = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-sidebar")
+        split.pack1(sidebar, resize=False, shrink=False)
+        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, margin=18)
+        split.pack2(layout, resize=True, shrink=True)
 
-        def label(text="", wrap=False):
-            return Gtk.Label(label=text, xalign=0, selectable=True, wrap=wrap)
+        def label(text="", wrap=False, *, selectable=False):
+            return Gtk.Label(label=text, xalign=0, selectable=selectable, wrap=wrap)
 
         def scroll(widget, height=0):
             area = Gtk.ScrolledWindow()
@@ -117,26 +120,50 @@ def main(argv=None):
             area.add(widget)
             return area
 
-        def column(view, title, index, expand=False):
+        def column(view, title, index, expand=False, min_width=0):
             cell = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
             tree_column = Gtk.TreeViewColumn(title, cell, text=index)
             tree_column.set_expand(expand)
             tree_column.set_resizable(True)
+            if min_width:
+                tree_column.set_min_width(min_width)
             view.append_column(tree_column)
 
-        header = Gtk.Box(spacing=8)
-        layout.pack_start(header, False, False, 0)
-        mark = Path("/usr/share/nogra/mission-control/brand/nogra-mark.svg")
-        if mark.is_file():
-            from gi.repository import GdkPixbuf
+        brand = Gtk.Box(spacing=9, margin_bottom=9)
+        brand.pack_start(brand_mark(Gtk, 29), False, False, 0)
+        brand.pack_start(styled(label("NograOS"), "nogra-brand"), False, False, 0)
+        sidebar.pack_start(brand, False, False, 0)
 
-            header.pack_start(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(str(mark), 28, 28, True)),
-                              False, False, 0)
-        header.pack_start(label("NograOS · Private supervisor"), True, True, 0)
-        for route, name in (("market", "Market"), ("wallet", "Wallet"), ("identity", "Identity")):
-            header.pack_start(Gtk.LinkButton.new_with_label(f"https://nograos.com/?view={route}", name), False, False, 0)
-        owner_info = Gtk.Button.new_with_label("Model & Memory")
-        header.pack_start(owner_info, False, False, 0)
+        def navigation(button, title, icon):
+            child = button.get_child()
+            if child is not None:
+                button.remove(child)
+            content = Gtk.Box(spacing=9)
+            content.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+            content.pack_start(label(title), True, True, 0)
+            button.add(content)
+            button.get_accessible().set_name(title)
+            sidebar.pack_start(styled(button, "nogra-nav"), False, False, 0)
+            return button
+
+        mission_nav = styled(navigation(Gtk.Button(), "Missions", "view-list-symbolic"), "nogra-nav-active")
+        owner_info = navigation(Gtk.Button(), "Core", "preferences-system-symbolic")
+        owner_info.set_tooltip_text("Model & Memory")
+        for route, name, icon in (("market", "Market", "system-software-install-symbolic"),
+                                  ("wallet", "Wallet", "wallet-symbolic"),
+                                  ("identity", "Identity", "avatar-default-symbolic")):
+            navigation(Gtk.LinkButton.new(f"https://nograos.com/?view={route}"), name, icon)
+
+        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, margin_top=4, margin_bottom=4),
+                           False, False, 0)
+        sidebar.pack_start(styled(label("Saved missions"), "nogra-section-title"), False, False, 0)
+
+        header = Gtk.Box(spacing=7)
+        layout.pack_start(header, False, False, 0)
+        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title.pack_start(styled(label("Mission Control"), "nogra-heading"), False, False, 0)
+        title.pack_start(styled(label("Private supervisor"), "nogra-muted"), False, False, 0)
+        header.pack_start(title, True, True, 0)
         owner_window = None
 
         def close_owner_info(_window):
@@ -152,65 +179,95 @@ def main(argv=None):
             owner_window.present()
 
         owner_info.connect("clicked", open_owner_info)
-        new = Gtk.Button.new_with_label("New mission")
-        new.get_style_context().add_class("suggested-action")
-        header.pack_start(new, False, False, 0)
         refresh = Gtk.Button.new_with_label("Refresh")
-        header.pack_end(refresh, False, False, 0)
-        notice = label(wrap=True)
+        refresh.set_valign(Gtk.Align.CENTER)
+        new = styled(Gtk.Button.new_with_label("New mission"), "nogra-primary")
+        new.set_valign(Gtk.Align.CENTER)
+        header.pack_start(refresh, False, False, 0)
+        header.pack_start(new, False, False, 0)
+        notice = styled(label(wrap=True, selectable=True), "nogra-muted")
+        notice.set_no_show_all(True)
         notice.get_accessible().set_name("Supervisor status")
         layout.pack_start(notice, False, False, 0)
-        split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True)
-        split.set_position(255)
-        layout.pack_start(split, True, True, 0)
 
         missions = Gtk.ListStore(str, str, str)
         mission_view = Gtk.TreeView(model=missions, enable_search=False)
         mission_view.get_accessible().set_name("Saved missions")
-        column(mission_view, "Mission", 0)
         column(mission_view, "Goal", 1, expand=True)
-        column(mission_view, "State", 2)
-        split.pack1(scroll(mission_view), resize=False, shrink=False)
+        column(mission_view, "State", 2, min_width=105)
+        sidebar.pack_start(scroll(mission_view), True, True, 0)
+        mission_nav.connect("clicked", lambda _button: mission_view.grab_focus())
 
-        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=10, margin_end=4)
-        split.pack2(scroll(detail), resize=True, shrink=True)
-        goal = label(wrap=True)
-        goal.get_style_context().add_class("title-3")
-        detail.pack_start(goal, False, False, 0)
-        scope = label(wrap=True)
-        detail.pack_start(scope, False, False, 0)
+        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        layout.pack_start(scroll(detail), True, True, 0)
+        overview = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-panel")
+        detail.pack_start(overview, False, False, 0)
+        mission_heading = Gtk.Box(spacing=5)
+        overview.pack_start(mission_heading, False, False, 0)
+        mission_ref = styled(label(), "nogra-muted")
+        mission_heading.pack_start(mission_ref, True, True, 0)
+        mission_status = styled(label(), "nogra-status")
+        mission_status.set_no_show_all(True)
+        mission_heading.pack_end(mission_status, False, False, 0)
+        goal = styled(label(wrap=True, selectable=True), "nogra-goal")
+        overview.pack_start(goal, False, False, 0)
+        scope = styled(label(wrap=True, selectable=True), "nogra-muted")
+        overview.pack_start(scope, False, False, 0)
+
+        facts = Gtk.Box(spacing=6, homogeneous=True)
+        overview.pack_start(facts, False, False, 0)
+
+        def fact(title):
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            facts.pack_start(column, True, True, 0)
+            column.pack_start(styled(label(title), "nogra-muted"), False, False, 0)
+            value = styled(label("—", wrap=True), "nogra-section-title")
+            column.pack_start(value, False, False, 0)
+            return value
+
+        capabilities = fact("Granted tools")
+        privacy = fact("External data")
+        spending = fact("Spent / budget")
         controls = Gtk.Box(spacing=8)
-        resume = Gtk.Button.new_with_label("Run / resume")
+        resume = styled(Gtk.Button.new_with_label("Run / resume"), "nogra-primary")
         cancel = Gtk.Button.new_with_label("Cancel mission")
         for button in (resume, cancel):
             controls.pack_start(button, False, False, 0)
         detail.pack_start(controls, False, False, 0)
         action_notice = label(wrap=True)
+        action_notice.set_no_show_all(True)
         detail.pack_start(action_notice, False, False, 0)
         tabs = Gtk.Notebook()
         detail.pack_start(tabs, True, True, 0)
-        graph_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+        graph_page = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8), "nogra-tab-content")
         tabs.append_page(graph_page, label("Agent graph"))
         graphs = Gtk.TreeStore(str, str, str, str)
         graph = Gtk.TreeView(model=graphs, enable_search=False)
         graph.get_accessible().set_name("Agent graph")
-        for index, name in enumerate(("Node", "Role", "Capability", "State")):
-            column(graph, name, index, expand=index == 1)
-        graph_page.pack_start(scroll(graph, 140), True, True, 0)
-        graph_note = label(wrap=True)
+        for index, (name, width) in enumerate((("Node", 62), ("Role", 120), ("Capability", 134), ("State", 104))):
+            column(graph, name, index, expand=index == 1, min_width=width)
+        graph_page.pack_start(scroll(graph, 118), True, True, 0)
+        graph_note = styled(label(wrap=True), "nogra-muted")
+        graph_note.set_no_show_all(True)
         graph_page.pack_start(graph_note, False, False, 0)
-        graph_page.pack_start(label("Selected child result"), False, False, 0)
+        graph_page.pack_start(styled(label("Selected child result"), "nogra-section-title"), False, False, 0)
         result = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
+        result.set_top_margin(7)
+        result.set_bottom_margin(7)
         result.get_accessible().set_name("Selected child result")
-        graph_page.pack_start(scroll(result, 115), True, True, 0)
-        timeline_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+        graph_page.pack_start(scroll(result, 100), True, True, 0)
+        timeline_page = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8), "nogra-tab-content")
         tabs.append_page(timeline_page, label("Timeline"))
         timeline = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
+        timeline.set_top_margin(7)
+        timeline.set_bottom_margin(7)
         timeline.get_accessible().set_name("Recorded mission timeline")
         timeline_page.pack_start(scroll(timeline, 150), True, True, 0)
         more = Gtk.Button.new_with_label("Load more events")
         timeline_page.pack_start(more, False, False, 0)
         budget = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
+        budget.set_top_margin(7)
+        budget.set_bottom_margin(7)
         budget.get_accessible().set_name("Recorded model token budget")
         tabs.append_page(scroll(budget, 150), label("Model tokens"))
 
@@ -236,6 +293,10 @@ def main(argv=None):
             cancel.set_sensitive(active and current_id not in cancelling)
             more.set_sensitive(more_events and not reading)
 
+        def show_notice(widget, message):
+            widget.set_text(message)
+            widget.set_visible(bool(message))
+
         def reset_mission(message):
             nonlocal current, cursor, more_events, timeline_missing
             current = None
@@ -252,9 +313,13 @@ def main(argv=None):
         def clear_detail(message):
             agents.clear()
             graphs.clear()
+            mission_ref.set_text("")
+            mission_status.hide()
             goal.set_text(message)
             scope.set_text("")
-            graph_note.set_text("")
+            for value in (capabilities, privacy, spending):
+                value.set_text("—")
+            show_notice(graph_note, "")
             result.get_buffer().set_text("")
 
         def show_mission(mission):
@@ -264,17 +329,18 @@ def main(argv=None):
             previous_child = model[row][0] if row is not None else None
             current = mission
             window.set_title(f"NograOS Missions · #{mission['mission_id']} · {state}")
-            clear_detail(f"Mission #{mission['mission_id']} · {state}\n{mission['goal']}")
+            clear_detail(mission["goal"])
+            mission_ref.set_text(f"Mission #{mission['mission_id']}")
+            tone = {"Completed": "positive", "Running": "activity", "Failed": "warning",
+                    "Deadline expired": "warning", "Deadline passed": "warning"}.get(state, "neutral")
+            status(mission_status, state, tone)
+            mission_status.show()
             allowed = ", ".join(mission["capabilities"]) or "None"
             external_data = "Allowed" if mission["external_data_allowed"] else "Disabled"
-            scope.set_text(
-                f"Created  {utc(mission['created_at'])}\n"
-                f"Deadline  {utc(mission['deadline'])}\n"
-                f"Mission capabilities  {allowed}\n"
-                f"External data  {external_data}\n"
-                f"External budget  {mission['external_budget_tinybar']} tinybar · "
-                f"Spent  {mission['spent_tinybar']} tinybar"
-            )
+            scope.set_text(f"Created {utc(mission['created_at'])} · Deadline {utc(mission['deadline'])}")
+            capabilities.set_text(allowed)
+            privacy.set_text(external_data)
+            spending.set_text(f"{mission['spent_tinybar']} / {mission['external_budget_tinybar']} tinybar")
             parent = graphs.append(None, (str(mission["mission_id"]), "Supervisor", allowed, state))
             selected = None
             for child in mission["agents"]:
@@ -285,7 +351,7 @@ def main(argv=None):
             graph.expand_all()
             if selected is not None:
                 graph.get_selection().select_iter(selected)
-            graph_note.set_text(note)
+            show_notice(graph_note, note)
             model, row = mission_view.get_selection().get_selected()
             if row is not None and model[row][0] == str(current_id):
                 model.set_value(row, 2, state)
@@ -304,7 +370,7 @@ def main(argv=None):
             if pending_read is not None:
                 pending_read.cancel()
             refresh.set_sensitive(False)
-            notice.set_text("Reading the local supervisor…")
+            show_notice(notice, "Reading the local supervisor…")
 
             def finish(value, error):
                 nonlocal reading
@@ -312,7 +378,7 @@ def main(argv=None):
                     return False
                 reading = False
                 refresh.set_sensitive(True)
-                notice.set_text(error)
+                show_notice(notice, error)
                 if error:
                     reset_mission("Mission data unavailable")
                 else:
@@ -408,11 +474,11 @@ def main(argv=None):
             run_read(load, show_list)
 
         def run_action(task, message, done):
-            action_notice.set_text(message)
+            show_notice(action_notice, message)
 
             def finish(value, error):
                 if not closed:
-                    action_notice.set_text(error)
+                    show_notice(action_notice, error)
                     done(value)
                 return False
 
@@ -427,6 +493,7 @@ def main(argv=None):
 
         def new_mission(_button):
             dialog = Gtk.Dialog(title="New local mission", transient_for=window, modal=True)
+            style_window(dialog, Gtk)
             dialog.add_buttons("Close", Gtk.ResponseType.CANCEL, "Create", Gtk.ResponseType.OK)
             content = dialog.get_content_area()
             content.set_spacing(8)
@@ -494,6 +561,7 @@ def main(argv=None):
                 return
             dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
                                        buttons=Gtk.ButtonsType.NONE, text=f"Cancel mission #{mission_id}?")
+            style_window(dialog, Gtk)
             dialog.format_secondary_text("The supervisor will stop further work and keep recorded results.")
             dialog.add_buttons("Keep mission", Gtk.ResponseType.NO, "Cancel mission", Gtk.ResponseType.YES)
             response = dialog.run()
