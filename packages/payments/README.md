@@ -204,7 +204,56 @@ Unlinked settlements with an approved admission at or beyond its deadline appear
 
 Each row contains only the order ID, transaction ID, admission state and `amount_atomic`. Amounts come from the stored native HBAR payment quote and use decimal tinybar strings. An unavailable amount or invalid identifier is null. `missing_tables` identifies legacy or partially initialized databases so operators can interpret empty categories. The command exits with status 1 for an unreadable or nonexistent path or an incompatible schema. It performs no payment, refund or dispatch action.
 
+## Estimate contribution before buying an input
+
+Run with Node 24 and the locked payments dependencies from the repository root. The command reads one local JSON file up to 16 KiB and prints one estimate to stdout. [Sample input](fixtures/contribution-estimate.json)
+
+```sh
+node packages/payments/market-contribution-estimate.ts packages/payments/fixtures/contribution-estimate.json
+node --test packages/payments/market-contribution-estimate.test.ts
+```
+
+Use the proposed native HBAR price as `proposed_amount_atomic` and the buyer's ceiling as `max_amount_atomic`. Both must be positive canonical tinybar strings within the signed 64-bit range. Enter `inference`, `compute`, `fees` and `supplier` under `costs`. A decimal string contributes that exact nonnegative number of tinybars. Use `"0"` for a known zero. An omitted or null cost remains unknown.
+
+A cost in another unit can carry its asset label, its canonical `amount_atomic` and the operator-supplied rate in tinybar per source atom. For example, `{"asset":"USD-cent","amount_atomic":"3","tinybar_per_atomic":{"numerator":"5","denominator":"2"}}` contributes 8 tinybar after rounding up. Rate terms are positive canonical decimal strings. A missing or null rate on a foreign amount is `missing_rate`. Missing costs and rates leave total and contribution null and the margin band `unknown`. Aggregates and signed contributions remain exact decimal strings even beyond the signed 64-bit range.
+
+`minimum_margin_bps` is an integer from 0 to 10,000 and measures contribution as a share of the sale price. Require at least `ceil(price * minimum_margin_bps / 10,000)` tinybar of contribution. The sample price of 6,600 minus 5,500 in costs yields 1,100 and meets the 1,500-bps minimum of 990. The margin band is `meets_minimum`, `below_minimum` or `unknown`. `decision` carries that band when inside budget and `over_budget` when price exceeds the ceiling, even if some costs are unknown. Exit 0 means the estimate was produced. Exit 2 means invalid input or an unreadable file.
+
+For operator or agent use, take `quote.amount_atomic` from the saved [admission snapshot](../../contracts/order-v1.md#initial-admission-policy) and retain the buyer's original `max_amount_atomic`. Add current local expense assumptions before committing to a supplier. Treat the admission's `estimated_cost_atomic` as one provisional cost input if its scope matches. Allocate each expense once, including any facilitator fee borne by the merchant. Keep the existing Guard decision, deadline and capacity checks in force. Save the input assumptions with the estimate if later review is needed. The estimate reads neither the order database nor any rate service, and realized revenue continues to use completed deliveries and recorded expense evidence.
+
+## Preview contribution for a saved Guard quote
+
+Export one explicit order from the trusted local intake database and pass its JSON to the preview with a [cost-only file](fixtures/contribution-quote-costs.json). The exporter opens the database read-only and uses one parameterized lookup. The JSON uses the existing `order_id`, `request` and `snapshot` envelope with only the validated pricing, service and Guard fields needed by the preview. It preserves the buyer ceiling and the first Guard step. Customer content and private delivery data stay in the local database. A missing order or conflicting facts produce exit 2 with no export.
+
+```sh
+node packages/payments/quote-economics-export.ts DATABASE ORDER_ID > ADMISSION.json &&
+  node packages/payments/contribution-quote-preview.ts ADMISSION.json COSTS.json
+```
+
+The preview validates the bound order IDs, service, Guard approval, native HBAR terms, buyer ceiling and original deadline. At least the saved `estimated_seconds` must remain before the deadline. The export can preserve a consistent Guard denial for review. A rejected or expired quote, insufficient time, contradictory facts or extra fields in the cost file produce exit 2 with no preview decision. The cost file accepts `minimum_margin_bps` and `costs`. Missing cost evidence produces `decision: "unknown"`. An adequate margin produces `decision: "meets_minimum"` for the bound `order_id`. Checkout remains subject to its existing capacity and settlement requirements.
+
+`pricing_guidance` reports a separate read-only recommendation. At positive cost and a margin below 100%, it rounds `total_cost * 10000 / (10000 - minimum_margin_bps)` up to a whole tinybar. At zero cost the floor is one tinybar, including at a 100% margin. The action is `accept` if the saved price is sufficient, `reprice` if the minimum is higher and still within the buyer ceiling, or `reject` if the minimum exceeds the ceiling or native HBAR range. A 100% margin with positive costs is unattainable. `minimum_price_atomic` is null for an unrepresentable or unattainable minimum. Incomplete costs produce `unknown` with a null minimum. The existing quote and preview `decision` fields retain their original meanings.
+
+To reproduce the 6,600-tinybar example from the repository root, create a disposable admission and export its pricing facts from one read-only SQLite query. Run the preview while at least five seconds remain in the original 60-second order window.
+
+```sh
+preview_dir=$(mktemp -d)
+cargo run --offline --locked --quiet -p nogra-intake -- "$preview_dir/orders.sqlite3" contracts/examples/order.json >/dev/null
+node packages/payments/quote-economics-export.ts "$preview_dir/orders.sqlite3" sample-001 > "$preview_dir/admission.json" &&
+  node packages/payments/contribution-quote-preview.ts "$preview_dir/admission.json" packages/payments/fixtures/contribution-quote-costs.json
+```
+
+Expect `order_id: "sample-001"`, `proposed_amount_atomic: "6600"`, `max_amount_atomic: "10000"`, `estimated_total_cost_atomic: "5500"`, `estimated_contribution_atomic: "1100"` and `decision: "meets_minimum"`. Pricing guidance reports `accept` with a minimum of `6471` tinybar.
+
+Run the integration tests with Node 24 and the locked Rust dependencies cached. The tests create their own intake databases.
+
+```sh
+python3 -B -m unittest discover -s packages/payments -p test_quote_economics_export.py -v
+```
+
 ## Report independent sales and realized profit
+
+Use the [supplier input preview](supplier-input.md) for a Rhizo catalog observation, indicative costing and an offline receipt rehearsal linked to a saved Guard quote.
 
 Run from the repository root with Python 3.9+:
 

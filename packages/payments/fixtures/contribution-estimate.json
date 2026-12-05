@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "network": "hedera:mainnet",
+  "asset": "0.0.0",
+  "proposed_amount_atomic": "6600",
+  "max_amount_atomic": "6600",
+  "minimum_margin_bps": 1500,
+  "costs": {
+    "inference": "3800",
+    "compute": "900",
+    "fees": "300",
+    "supplier": "500"
+  }
+}

@@ -17,6 +17,10 @@ import unicodedata
 from capacity import host_memory
 
 
+MODEL_OUTPUT_TOKENS = 256
+MODEL_RESPONSE_BYTES = 65536
+MODEL_IO_TIMEOUT_S = 30
+
 PROMPT = """Select only the local readings the user requests. Return one JSON object with a tasks array.
 Disk space, storage and filesystem capacity all mean "disk". RAM means "memory".
 Choose two readings only for an explicit request for both. Examples:
@@ -59,20 +63,20 @@ def unique_object(pairs):
 
 
 def model_json(instructions, request, schema, name, model, port):
-    payload = {"model": model, "temperature": 0, "max_tokens": 256, "stream": False,
+    payload = {"model": model, "temperature": 0, "max_tokens": MODEL_OUTPUT_TOKENS, "stream": False,
                "chat_template_kwargs": {"enable_thinking": False},
                "response_format": {"type": "json_schema", "json_schema": {"name": name, "schema": schema}},
                "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request}]}
     try:
-        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=MODEL_IO_TIMEOUT_S)) as connection:
             connection.request("POST", "/v1/chat/completions", json.dumps(payload).encode(),
                          {"Content-Type": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
                 raise PlanError(f"Local planner returned HTTP {response.status}. Check model alias "
                                     f"{json.dumps(model, ensure_ascii=False)} on 127.0.0.1:{port}, then retry.")
-            raw = response.read(65537)
-        if len(raw) > 65536:
+            raw = response.read(MODEL_RESPONSE_BYTES + 1)
+        if len(raw) > MODEL_RESPONSE_BYTES:
             raise PlanError("Planner response exceeded the size limit.")
         choice, = json.loads(raw, object_pairs_hook=unique_object)["choices"]
         if choice["finish_reason"] != "stop":
@@ -146,18 +150,20 @@ def measure(tool):
         return None
 
 
-def open_history(*, read_only=False):
+def open_history(*, read_only=False, existing=False):
     base = Path(os.environ.get("XDG_STATE_HOME", ""))
     if not base.is_absolute():
         base = Path.home() / ".local/state"
     directory = base / "nograos/agent-terminal"
-    if not read_only:
+    if not read_only and not existing:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     entry = directory.lstat()
     if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid() or entry.st_mode & 0o077:
         raise ValueError("Agent history directory must be private to your account.")
     path = directory / "missions.sqlite3"
-    access = os.O_RDONLY if read_only else os.O_CREAT | os.O_RDWR
+    access = os.O_RDONLY if read_only else os.O_RDWR
+    if not read_only and not existing:
+        access |= os.O_CREAT
     fd = os.open(path, access | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         entry = os.fstat(fd)
@@ -167,6 +173,10 @@ def open_history(*, read_only=False):
         os.close(fd)
     if read_only:
         return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    if existing:
+        db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=5)
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
     db = sqlite3.connect(path, timeout=5)
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(SCHEMA)
