@@ -18,3 +18,4 @@ xserver-xorg
 live-config-systemd
 firmware-iwlwifi
 nodejs
+gnome-shell-extension-dashtodock

@@ -4,7 +4,7 @@
   <wallpaper deleted="false">
     <name>NograOS</name>
     <filename>/usr/share/backgrounds/nogra/nogra-light.svg</filename>
-    <filename-dark>/usr/share/backgrounds/nogra/nogra-dark.svg</filename-dark>
+    <filename-dark>/usr/share/backgrounds/nogra/nogra-orbit.jpg</filename-dark>
     <options>zoom</options>
     <shade_type>solid</shade_type>
     <pcolor>#e6ecfa</pcolor>

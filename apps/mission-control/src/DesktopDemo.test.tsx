@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import DesktopDemo from "./DesktopDemo";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
+import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 
 afterEach(() => vi.useRealTimers());
 
@@ -12,6 +13,7 @@ describe("browser desktop", () => {
     const title = header.getByText("NograOS");
     expect(title.querySelector("img")).toHaveAttribute("src", "/brand/nogra-mark.svg");
     expect(title.querySelector("img")).toHaveAttribute("alt", "");
+    expect(screen.getByRole("main").style.backgroundImage).toContain(desktopWallpaper);
   });
 
   it("shows each sample checkpoint, the answer with literal evidence, and the missing result", () => {
