@@ -7,6 +7,8 @@ import { chooseTreasuryAction } from './treasury-mandate.ts';
 import { bonzo, observeTreasury } from './treasury-observer.ts';
 import type { TreasuryObservation } from './treasury-observer.ts';
 import { positiveTinybar } from './tinybar.ts';
+import { scanMarketEvents } from './treasury-events.ts';
+import type { MarketEvents } from './treasury-events.ts';
 import { v2Mid, VENUES } from './treasury-venues.ts';
 import type { Venue } from './treasury-venues.ts';
 
@@ -45,13 +47,33 @@ const V1_QUOTE_REASONS = new Set(['quote_input_mismatch', 'quote_reserve_mismatc
 
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
-type Decide = { venues?: readonly Venue[] };
+// Market events older than this no longer describe the market the swap would meet.
+export const MAX_EVENTS_AGE_MS = 10 * 60_000;
+
+// The events agent may only tighten the operator's limits, never loosen them.
+export function tightenPolicy(policy: Policy, events?: MarketEvents | null): Policy {
+  if (!events) return policy;
+  const overlay = events.posture.overlay;
+  const min = (current: number, limit?: number) => limit === undefined ? current : Math.min(current, limit);
+  return { ...policy,
+    max_slippage_bps: min(policy.max_slippage_bps, overlay.max_slippage_bps),
+    max_price_impact_bps: min(policy.max_price_impact_bps, overlay.max_price_impact_bps),
+    max_quote_age_seconds: min(policy.max_quote_age_seconds, overlay.max_quote_age_seconds),
+    intent_ttl_seconds: min(policy.intent_ttl_seconds, overlay.intent_ttl_seconds) };
+}
+
+// `ownerApproved` marks a re-check of a spend the owner already approved: a halt still stops it,
+// but a cautious posture no longer defers it.
+type Decide = { venues?: readonly Venue[]; events?: MarketEvents | null; ownerApproved?: boolean };
 
 export function decideTreasury(
-  policy: Policy, account: string, amounts: readonly string[], observation: TreasuryObservation,
-  source: Source, nowMs: number, { venues = ['saucerswap-v1', 'saucerswap-v2'] }: Decide = {},
+  operatorPolicy: Policy, account: string, amounts: readonly string[], observation: TreasuryObservation,
+  source: Source, nowMs: number, { venues = ['saucerswap-v1', 'saucerswap-v2'], events = null, ownerApproved = false }: Decide = {},
 ) {
   if (!isCanonicalAccountId(account) || !account.startsWith('0.0.')) throw new RangeError('Expected a 0.0.N account.');
+  const policy = tightenPolicy(operatorPolicy, events);
+  const posture = events?.posture ?? null;
+  const eventsAge = events ? nowMs - Date.parse(events.scanned_at) : 0;
   const state = typeof observation.account === 'string' ? null : observation.account;
   const blockers = accountBlockers(policy, observation);
   const need = observation.need ?? null;
@@ -132,6 +154,12 @@ export function decideTreasury(
       }
       if (divergence !== null && divergence > MAX_VENUE_DIVERGENCE_BPS) venueReasons.push('venue_price_divergence');
       if (deficit !== null && deficit <= 0n) venueReasons.push('usdc_target_met');
+      if (events && !(eventsAge >= 0 && eventsAge <= MAX_EVENTS_AGE_MS)) venueReasons.push('market_events_stale');
+      if (posture?.level === 'halt') venueReasons.push('market_event_halt');
+      // Without a USDC shortfall a swap is discretionary, and a cautious market is no time for it.
+      else if (posture?.defer_discretionary && !ownerApproved && (deficit === null || deficit <= 0n)) {
+        venueReasons.push('deferred_by_market_events');
+      }
       const reasons = [...new Set([...sizeReasons, ...venueReasons, ...blockers])];
       return {
         option: `${venue.replace('-', '_')}_hbar_to_usdc`,
@@ -184,6 +212,8 @@ export function decideTreasury(
   if (chosen) {
     why.push(deficit !== null && covers(chosen) ? 'covers_usdc_shortfall' : 'smallest_eligible_amount');
     if (deficit !== null && !covers(chosen)) why.push('partial_cover');
+    if (posture?.execute_before && deficit !== null && deficit > 0n) why.push('execute_before_event');
+    if (posture?.level === 'cautious') why.push('tightened_by_market_events');
     why.push(runnerUp ? 'best_execution_across_venues' : 'only_eligible_venue', 'owner_approval_required');
   }
   const report = {
@@ -204,12 +234,15 @@ export function decideTreasury(
         BigInt(runnerUp.estimate!.net_at_limits_usdc_atomic)).toString(),
     } : null,
     options: [
-      { option: 'hold', status: 'available', reasons: deficit !== null && deficit <= 0n ? ['usdc_target_met'] : ['no_spend'],
+      { option: 'hold', status: 'available', reasons: posture?.level === 'halt' ? ['market_event_halt']
+        : deficit !== null && deficit <= 0n ? ['usdc_target_met'] : ['no_spend'],
         limits: 'keeps HBAR; no USDC working capital' },
       ...options,
       bonzoOption(observation),
     ],
-    operator_policy: policy,
+    operator_policy: operatorPolicy,
+    effective_policy: events ? policy : null,
+    market_events: events,
     intent,
     intent_sha256: intent ? sha256(intent) : null,
   };
@@ -235,6 +268,21 @@ export function explain(evidence: ReturnType<typeof decideTreasury>) {
     `Account ${report.account.account}: ${'hbar_tinybar' in report.account ? hbar(report.account.hbar_tinybar) + ' HBAR, ' +
       usdc(report.account.usdc_atomic) + ' USDC' : 'unavailable'}`,
   ];
+  if (report.market_events) {
+    const { posture, signals, price } = report.market_events;
+    lines.push(`Market: ${posture.level.toUpperCase()}` + (posture.reasons.length ? ` (${posture.reasons.join(', ')})` : '') +
+      (price?.move_24h_bps != null ? ` · HBAR 1h ${(price.move_1h_bps! / 100).toFixed(2)}% · 24h ${(price.move_24h_bps / 100).toFixed(2)}%` : ''));
+    for (const signal of signals.filter(signal => signal.severity !== 'ignored' && signal.severity !== 'info').slice(0, 5)) {
+      lines.push(`  ${signal.severity === 'critical' ? '!!' : ' !'} ${signal.title} [${signal.rule}]`);
+    }
+    if (posture.execute_before) lines.push(`  next known event: ${posture.execute_before.signal} at ${posture.execute_before.starts_at}`);
+    if (posture.avoid_nodes.length) lines.push(`  submission avoids nodes ${posture.avoid_nodes.join(', ')}`);
+    const tightened = report.effective_policy ? (['max_slippage_bps', 'max_price_impact_bps', 'intent_ttl_seconds'] as const)
+      .filter(field => report.effective_policy![field] < report.operator_policy[field])
+      .map(field => `${field} ${report.operator_policy[field]}→${report.effective_policy![field]}`) : [];
+    if (tightened.length) lines.push(`  limits tightened: ${tightened.join(', ')}`);
+    if (posture.level === 'halt') lines.push('  every swap is held until the posture clears');
+  }
   if (report.objective) {
     lines.push(`Target ${usdc(report.objective.target_usdc_atomic)} USDC · shortfall ${usdc(report.objective.deficit_usdc_atomic)}` +
       (report.objective.amount_in_tinybar ? ` · needs about ${hbar(report.objective.amount_in_tinybar)} HBAR` : ''));
@@ -273,11 +321,12 @@ export function explain(evidence: ReturnType<typeof decideTreasury>) {
 }
 
 function parseArgs(args: string[]) {
-  const options: { target?: string; every?: number; out?: string } = {};
+  const options: { target?: string; every?: number; out?: string; events?: boolean; calendar?: string } = {};
   const rest: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
-    if (flag === '--target-usdc' || flag === '--every' || flag === '--out') {
+    if (flag === '--events') options.events = true;
+    else if (flag === '--target-usdc' || flag === '--every' || flag === '--out' || flag === '--calendar') {
       const value = args[++index];
       if (value === undefined) throw new RangeError();
       if (flag === '--target-usdc') {
@@ -286,22 +335,28 @@ function parseArgs(args: string[]) {
       } else if (flag === '--every') {
         if (!/^[1-9]\d{0,4}$/.test(value) || Number(value) < 15) throw new RangeError();
         options.every = Number(value);
+      } else if (flag === '--calendar') {
+        options.events = true;
+        options.calendar = value;
       } else options.out = value;
     } else rest.push(flag);
   }
   return { options, rest };
 }
 
-async function decideLive(policy: Policy, account: string, amounts: string[], target?: string) {
+async function decideLive(policy: Policy, account: string, amounts: string[], target?: string,
+  scan?: { calendar?: string }) {
+  const events = scan ? await scanMarketEvents(Date.now(), { calendar: scan.calendar }) : null;
+  const limits = tightenPolicy(policy, events);
   const observation = await observeTreasury(account, amounts, undefined, fetch, 8_000,
-    { targetUsdcAtomic: target, slippageBps: policy.max_slippage_bps, maxNetworkFeeTinybar: policy.max_network_fee_tinybar });
-  return decideTreasury(policy, account, amounts, observation, 'mainnet_read_only', Date.now());
+    { targetUsdcAtomic: target, slippageBps: limits.max_slippage_bps, maxNetworkFeeTinybar: policy.max_network_fee_tinybar });
+  return decideTreasury(policy, account, amounts, observation, 'mainnet_read_only', Date.now(), { events });
 }
 
 const usage = `Usage:
-  node treasury-agent.ts decide POLICY.json ACCOUNT_ID [--target-usdc ATOMIC] [AMOUNT_TINYBAR ...]
+  node treasury-agent.ts decide POLICY.json ACCOUNT_ID [--target-usdc ATOMIC] [--events] [--calendar EVENTS.json] [AMOUNT_TINYBAR ...]
   node treasury-agent.ts explain EVIDENCE.json
-  node treasury-agent.ts watch POLICY.json ACCOUNT_ID --every SECONDS --out EVIDENCE.json [--target-usdc ATOMIC] [AMOUNT ...]`;
+  node treasury-agent.ts watch POLICY.json ACCOUNT_ID --every SECONDS --out EVIDENCE.json [--target-usdc ATOMIC] [--events] [AMOUNT ...]`;
 
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
@@ -320,15 +375,18 @@ if (import.meta.main) {
       if (amounts.length > (options.target ? 3 : 4) || !amounts.every(positiveTinybar) ||
           new Set(amounts).size !== amounts.length) throw new RangeError();
       if (command === 'decide') {
-        const evidence = await decideLive(policy, account, amounts, options.target);
+        const evidence = await decideLive(policy, account, amounts, options.target,
+          options.events ? { calendar: options.calendar } : undefined);
         console.log(JSON.stringify(evidence, null, 2));
         process.exitCode = evidence.report.intent ? 0 : 1;
       } else {
         // Observe on an interval and stop at the first proposal; the owner still has to approve it.
         for (;;) {
-          const evidence = await decideLive(policy, account, amounts, options.target);
+          const evidence = await decideLive(policy, account, amounts, options.target,
+          options.events ? { calendar: options.calendar } : undefined);
           const { report } = evidence;
-          console.log(`${report.evaluated_at} block ${report.block?.number ?? '—'} ${report.decision}: ` +
+          console.log(`${report.evaluated_at} block ${report.block?.number ?? '—'}` +
+            (report.market_events ? ` market ${report.market_events.posture.level}` : '') + ` ${report.decision}: ` +
             (report.intent ? report.selected : report.reasons.join(', ')));
           if (report.intent) {
             writeFileSync(options.out!, JSON.stringify(evidence, null, 2) + '\n');

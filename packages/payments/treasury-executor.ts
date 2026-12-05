@@ -13,6 +13,8 @@ import { mainnetMirror } from './mirror.ts';
 import type { MirrorNodeReader } from './mirror.ts';
 import { decideTreasury, sha256, verifyEvidence } from './treasury-agent.ts';
 import { readPolicy, route } from './treasury-decision.ts';
+import { scanMarketEvents } from './treasury-events.ts';
+import type { MarketEvents } from './treasury-events.ts';
 import { observeTreasury } from './treasury-observer.ts';
 import { v2AmountOut, v2SwapCalldata, VENUES } from './treasury-venues.ts';
 import type { Venue } from './treasury-venues.ts';
@@ -20,7 +22,13 @@ import type { TreasuryObservation } from './treasury-observer.ts';
 
 export const MAX_APPROVAL_SECONDS = 900;
 const SWAP_SELECTOR = '7ff36ab5';
-const NODES = ['0.0.3', '0.0.4', '0.0.5'];
+const NODES = ['0.0.3', '0.0.4', '0.0.5', '0.0.6', '0.0.7', '0.0.8'];
+
+// Three submission nodes, skipping any the status page reports degraded or in maintenance.
+export function submissionNodes(avoid: readonly string[] = []) {
+  const nodes = NODES.filter(node => !avoid.includes(node)).slice(0, 3);
+  return nodes.length ? nodes : fail('no_healthy_nodes');
+}
 
 type Evidence = { report: ReturnType<typeof decideTreasury>['report']; evidence_sha256: string };
 type Intent = NonNullable<Evidence['report']['intent']>;
@@ -96,11 +104,12 @@ export function signApproval(approvalSha256: string, key: PrivateKey) {
 }
 
 // Re-decide with the approved policy and size; the fresh quote may only tighten the approved minimum.
-export function freshIntent(approval: Approval, evidence: Evidence, observation: TreasuryObservation, nowMs: number) {
+export function freshIntent(approval: Approval, evidence: Evidence, observation: TreasuryObservation, nowMs: number,
+  events: MarketEvents | null = null) {
   if (nowMs >= approval.expires_at_unix_s * 1000) fail('approval_expired');
   const policy = readPolicy(JSON.stringify(evidence.report.operator_policy));
   const { report } = decideTreasury(policy, approval.payer_account, [approval.amount_in_tinybar], observation,
-    'mainnet_read_only', nowMs, { venues: [approval.venue as Venue] });
+    'mainnet_read_only', nowMs, { venues: [approval.venue as Venue], events, ownerApproved: true });
   const intent = report.intent;
   if (!intent) throw Object.assign(new ExecutorError('fresh_decision_hold'), { reasons: report.reasons });
   if (intent.recipient_evm !== approval.recipient_evm || intent.router !== approval.router) fail('route_changed');
@@ -123,7 +132,7 @@ export function venueCalldata(intent: Intent) {
   return intent.venue === 'saucerswap-v2' ? v2SwapCalldata(intent) : swapCalldata(intent);
 }
 
-export function buildSwap(intent: Intent, approvalSha256: string, validStartMs: number) {
+export function buildSwap(intent: Intent, approvalSha256: string, validStartMs: number, avoidNodes: readonly string[] = []) {
   const venue = VENUES[intent.venue as Venue] ?? fail('unknown_venue');
   if (venue.router !== intent.router) fail('route_changed');
   const calldata = venueCalldata(intent);
@@ -138,7 +147,7 @@ export function buildSwap(intent: Intent, approvalSha256: string, validStartMs: 
     .setMaxTransactionFee(Hbar.fromTinybars(intent.maximum_network_fee_tinybar))
     .setTransactionId(transactionId)
     .setTransactionMemo(memo)
-    .setNodeAccountIds(NODES.map(id => AccountId.fromString(id)))
+    .setNodeAccountIds(submissionNodes(avoidNodes).map(id => AccountId.fromString(id)))
     .freeze();
   return { tx, prepared: {
     transaction_id: transactionId.toString(), memo, venue: intent.venue as Venue, calldata, contract: venue.router,
@@ -337,11 +346,13 @@ if (import.meta.main) {
         prepared = log.prepared(approval_sha256) ?? fail('not_prepared');
         tx = Transaction.fromBytes(Buffer.from(readFileSync(bytesPath, 'utf8').trim(), 'base64'));
       } else {
+        // The market is re-read just before signing: a halt stops the swap, a cautious posture tightens it.
+        const events = await scanMarketEvents(Date.now());
         const observation = await observeTreasury(approval.payer_account, [approval.amount_in_tinybar], undefined, fetch,
           8_000, { maxNetworkFeeTinybar: approval.maximum_network_fee_tinybar });
         const now = Date.now();
-        const { intent } = freshIntent(approval, evidence, observation, now);
-        ({ tx, prepared } = buildSwap(intent, approval_sha256, now - 5_000));
+        const { intent } = freshIntent(approval, evidence, observation, now, events);
+        ({ tx, prepared } = buildSwap(intent, approval_sha256, now - 5_000, events.posture.avoid_nodes));
         const simulation = await simulateSwap(prepared, approval.recipient_evm);
         log.append({ stage: 'prepared', approval_sha256, prepared, simulation, at: new Date(now).toISOString() });
         if (!simulation.ok) throw Object.assign(new ExecutorError('simulation_failed'), { reasons: [simulation.reason] });
