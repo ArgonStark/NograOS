@@ -12,7 +12,7 @@ export const ASSET = HBAR_ASSET_ID;
 
 type BaseSigner = ConstructorParameters<typeof ExactHederaScheme>[0];
 type Submit = BaseSigner['signAndSubmitTransaction'];
-type GuardedSubmit = (bytes: string, payer: string, network: string, stillAuthorized: () => boolean) => ReturnType<Submit>;
+type GuardedSubmit = (bytes: string, payer: string, network: string, beginSubmission: () => void) => ReturnType<Submit>;
 
 export function officialHederaSdk(feePayer: string, signer: Pick<BaseSigner, 'verifyPayerSignature' | 'preflightTransfer'>,
                                   submit?: GuardedSubmit) {
@@ -27,15 +27,21 @@ export function officialHederaSdk(feePayer: string, signer: Pick<BaseSigner, 've
     getSupported: () => verifyOnly.getSupported(),
     canSettle: submit !== undefined,
     verify: (payment: PaymentPayload, requirements: PaymentRequirements) => verifyOnly.verify(payment, requirements),
-    async settle(payment: PaymentPayload, requirements: PaymentRequirements, stillAuthorized: () => boolean) {
-      let submitted = false;
+    async settle(payment: PaymentPayload, requirements: PaymentRequirements, stillAuthorized: () => boolean,
+                 markSubmission: () => void) {
+      let callbackEntered = false;
+      let submissionStarted = false;
       if (!submit) throw new Error('Settlement signer disabled');
       return scheme(async (bytes, sponsor, network) => {
-        if (submitted || network !== NETWORK || sponsor !== feePayer || bytes !== payment.payload.transaction || !stillAuthorized()) {
+        if (callbackEntered || network !== NETWORK || sponsor !== feePayer || bytes !== payment.payload.transaction || !stillAuthorized()) {
           throw new Error('Settlement authority unavailable');
         }
-        submitted = true;
-        return submit(bytes, sponsor, network, stillAuthorized);
+        callbackEntered = true;
+        return submit(bytes, sponsor, network, () => {
+          if (submissionStarted || !stillAuthorized()) throw new Error('Settlement authority expired');
+          markSubmission();
+          submissionStarted = true;
+        });
       }).settle(payment, requirements);
     },
   };
@@ -60,12 +66,14 @@ export function configuredSigner(feePayer: string, readSponsor: () => Promise<Ke
     if (network !== NETWORK) throw new Error('Invalid sponsor network');
     return createHederaClient(NETWORK);
   }, key);
-  return officialHederaSdk(feePayer, verification, async (bytes, sponsor, network, stillAuthorized) => {
+  return officialHederaSdk(feePayer, verification, async (bytes, sponsor, network, beginSubmission) => {
     const sponsorBytes = accountKeyBytes(await readSponsor());
     if (!sponsorBytes || sponsorBytes.length !== sponsorPublicKey.length || !timingSafeEqual(sponsorBytes, sponsorPublicKey)) {
       throw new Error('Sponsor key does not match the pinned account');
     }
-    if (!stillAuthorized()) throw new Error('Settlement authority expired');
+    // The pinned SDK owns signing, broadcast and waiting for consensus. Once
+    // its helper is entered, transport failure cannot prove non-submission.
+    beginSubmission();
     return submit(bytes, sponsor, network);
   });
 }

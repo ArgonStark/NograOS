@@ -14,8 +14,9 @@ const initialFailure = { isValid: false, invalidReason: 'order_not_authorized' }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 type Operation = 'verify' | 'settle';
-export type OrderAuthority = (orderId: string, operation: Operation, proofSha256: string) => {
-  resource: string; requirements: Requirements; claimedTransactionId?: string; approvedPayer?: string; canSubmit?: boolean;
+export type OrderAuthority = (orderId: string, operation: Operation | 'replay', proofSha256: string) => {
+  resource: string; requirements: Requirements; claimedTransactionId?: string; approvedPayer?: string;
+  canSubmit?: boolean; checkoutSettled?: boolean;
 } | null;
 
 type Options = {
@@ -24,7 +25,23 @@ type Options = {
   authorize: OrderAuthority; settlementLedger?: DatabaseSync;
 };
 
-type Claim = { wire_sha: string; transaction_id: string; payer: string; confirmed: number };
+type Claim = { wire_sha: string; transaction_id: string; payer: string; confirmed: number; broadcast_started: number };
+
+function initializeLedger(db: DatabaseSync) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS private_hedera_attempts (
+      order_id TEXT PRIMARY KEY NOT NULL, wire_sha TEXT NOT NULL, transaction_id TEXT UNIQUE NOT NULL,
+      payer TEXT NOT NULL, confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)),
+      broadcast_started INTEGER NOT NULL DEFAULT 1 CHECK(broadcast_started IN (0,1))
+    )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('private_hedera_attempts') WHERE name='broadcast_started'").get()) {
+      // Older pending rows carry no evidence of whether submission started.
+      db.exec('ALTER TABLE private_hedera_attempts ADD COLUMN broadcast_started INTEGER NOT NULL DEFAULT 1 CHECK(broadcast_started IN (0,1))');
+    }
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
+}
 
 function reply(res: ServerResponse, status: number, payload: object) {
   const body = JSON.stringify(payload);
@@ -54,14 +71,11 @@ export function createPrivateHederaServer(options: Options) {
   const { feePayer, recipient, sdk, settlementLedger, authorize, resolveKey } = options;
   if (!isCanonicalAccountId(feePayer) || !isCanonicalAccountId(recipient) || feePayer === recipient ||
       sdk.feePayer !== feePayer || sdk.canSettle !== !!settlementLedger) throw new Error('Invalid private facilitator configuration');
-  settlementLedger?.exec(`CREATE TABLE IF NOT EXISTS private_hedera_attempts (
-    order_id TEXT PRIMARY KEY NOT NULL, wire_sha TEXT NOT NULL, transaction_id TEXT UNIQUE NOT NULL,
-    payer TEXT NOT NULL, confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1))
-  )`);
+  if (settlementLedger) initializeLedger(settlementLedger);
 
-  const lookup = (orderId: string) => settlementLedger?.prepare(`SELECT wire_sha,transaction_id,payer,confirmed
+  const lookup = (orderId: string) => settlementLedger?.prepare(`SELECT wire_sha,transaction_id,payer,confirmed,broadcast_started
     FROM private_hedera_attempts WHERE order_id=?`).get(orderId) as Claim | undefined;
-  const outcome = (claim: Claim) => claim.confirmed === 1 ? {
+  const outcome = (claim: Claim, checkoutSettled = false) => claim.confirmed === 1 || checkoutSettled ? {
     success: true, network: NETWORK, transaction: claim.transaction_id, payer: claim.payer,
   } : { success: false, network: NETWORK, transaction: claim.transaction_id, errorReason: 'settlement_pending' };
 
@@ -93,7 +107,10 @@ export function createPrivateHederaServer(options: Options) {
       if (wire?.x402Version !== 2 || Object.keys(wire).length !== 3) return reply(res, 400, { error: 'invalid_envelope' });
       const orderId = wire.paymentRequirements?.extra?.orderId;
       if (typeof orderId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(orderId)) return reply(res, 403, initialFailure);
-      const authority = authorize(orderId, operation, hash(proof));
+      const wireSha = hash(proof);
+      const existing = operation === 'settle' ? lookup(orderId) : undefined;
+      if (existing && existing.wire_sha !== wireSha) return reply(res, 409, { error: 'settlement_conflict' });
+      const authority = authorize(orderId, existing ? 'replay' : operation, wireSha);
       const requirements = authority?.requirements;
       if (!authority || !requirements || requirements.extra.orderId !== orderId ||
           requirements.network !== NETWORK || requirements.asset !== ASSET || requirements.payTo !== recipient ||
@@ -104,11 +121,9 @@ export function createPrivateHederaServer(options: Options) {
       if (!payment || !isDeepStrictEqual(wire.paymentPayload, payment)) return reply(res, 403, initialFailure);
       const payload = payment as unknown as PaymentPayload;
       const terms: PaymentRequirements = requirements;
-      const wireSha = hash(proof);
       if (operation === 'settle') {
-        const existing = lookup(orderId);
-        if (existing) return existing.wire_sha === wireSha && existing.transaction_id === authority.claimedTransactionId
-          ? reply(res, 200, outcome(existing)) : reply(res, 409, { error: 'settlement_conflict' });
+        if (existing) return existing.transaction_id === authority.claimedTransactionId
+          ? reply(res, 200, outcome(existing, authority.checkoutSettled)) : reply(res, 409, { error: 'settlement_conflict' });
         if (!authority.canSubmit) return reply(res, 409, { error: 'settlement_conflict' });
       }
       let payer: unknown;
@@ -127,16 +142,30 @@ export function createPrivateHederaServer(options: Options) {
       if (!settlementLedger || verified.transactionId !== authority.claimedTransactionId || payer !== authority.approvedPayer || !stillAuthorized()) {
         return reply(res, 403, initialFailure);
       }
-      const claimed = settlementLedger.prepare('INSERT OR IGNORE INTO private_hedera_attempts VALUES (?,?,?,?,0)')
+      const claimed = settlementLedger.prepare(`INSERT OR IGNORE INTO private_hedera_attempts
+        (order_id,wire_sha,transaction_id,payer,confirmed,broadcast_started) VALUES (?,?,?,?,0,0)`)
         .run(orderId, wireSha, verified.transactionId, payer);
       if (claimed.changes !== 1) {
         const prior = lookup(orderId);
         return prior?.wire_sha === wireSha && prior.transaction_id === verified.transactionId
           ? reply(res, 200, outcome(prior)) : reply(res, 409, { error: 'settlement_conflict' });
       }
-      const result = await sdk.settle(payload, terms, stillAuthorized);
-      if (result.success === true && result.network === NETWORK && result.transaction === verified.transactionId && result.payer === payer) {
-        settlementLedger.prepare('UPDATE private_hedera_attempts SET confirmed=1 WHERE order_id=?').run(orderId);
+      let result: Awaited<ReturnType<typeof sdk.settle>> | undefined;
+      try {
+        result = await sdk.settle(payload, terms, stillAuthorized, () => {
+          const marked = settlementLedger.prepare(`UPDATE private_hedera_attempts SET broadcast_started=1
+            WHERE order_id=? AND wire_sha=? AND transaction_id=? AND confirmed=0 AND broadcast_started=0`)
+            .run(orderId, wireSha, verified.transactionId);
+          if (marked.changes !== 1) throw new Error('Settlement claim expired');
+        });
+      } catch { /* The durable marker distinguishes uncertain submission from a local failure. */ }
+      const released = settlementLedger.prepare(`DELETE FROM private_hedera_attempts
+        WHERE order_id=? AND wire_sha=? AND transaction_id=? AND confirmed=0 AND broadcast_started=0`)
+        .run(orderId, wireSha, verified.transactionId);
+      if (released.changes === 1) return reply(res, 503, { error: 'settlement_not_submitted' });
+      if (result?.success === true && result.network === NETWORK && result.transaction === verified.transactionId && result.payer === payer) {
+        settlementLedger.prepare(`UPDATE private_hedera_attempts SET confirmed=1
+          WHERE order_id=? AND wire_sha=? AND transaction_id=? AND broadcast_started=1`).run(orderId, wireSha, verified.transactionId);
       }
       return reply(res, 200, outcome(lookup(orderId)!));
     } catch { reply(res, 503, { error: 'facilitator_unavailable' }); }
