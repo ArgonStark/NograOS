@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -B
 """GNOME catalog and private sessions for the NograOS unsigned market buyer."""
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -8,8 +9,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import economic_mission
+from market_hosted import read_hosted_offers
 from market_sellers import NETWORKS, read_public_directory
 
 LIB = Path(__file__).resolve().parent
@@ -132,6 +135,22 @@ def create_window():
     tabs.append_page(installed, Gtk.Label(label='Local services'))
     tabs.append_page(directory, Gtk.Label(label='Network sellers'))
 
+    hosted = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12), 'nogra-tab-content')
+    hosted_page = tabs.append_page(hosted, Gtk.Label(label='Hosted inference'))
+    hosted_header = Gtk.Box(spacing=8)
+    hosted.pack_start(hosted_header, False, False, 0)
+    label(hosted_header, 'NograOS hosted inference', 'nogra-section-title')
+    hosted_refresh = Gtk.Button(label='Refresh offers')
+    hosted_header.pack_end(hosted_refresh, False, False, 0)
+    label(hosted, 'Hedera Mainnet · Hosted prompts may be processed by external inference services.', 'nogra-muted')
+    hosted_status = label(hosted, '', 'nogra-muted')
+    hosted_status.get_accessible().set_name('Hosted inference status')
+    hosted_cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    hosted.pack_start(hosted_cards, False, False, 0)
+    guide = Gtk.LinkButton.new_with_label(ORIGIN + '/?view=market&catalog=buyers', 'Open web buyer guide')
+    guide.set_halign(Gtk.Align.START)
+    hosted.pack_start(guide, False, False, 0)
+
     catalog = panel()
     head = Gtk.Box(spacing=8)
     catalog.pack_start(head, False, False, 0)
@@ -201,6 +220,10 @@ def create_window():
     label(inference, 'Economic mission', 'nogra-section-title')
     label(inference, 'Runs on this device when the measured model has room. You can authorize an unsigned quote if local capacity is unavailable.',
           'nogra-muted')
+    browse_hosted = Gtk.Button(label='Browse hosted inference')
+    browse_hosted.set_halign(Gtk.Align.START)
+    browse_hosted.connect('clicked', lambda _button: tabs.set_current_page(hosted_page))
+    inference.pack_start(browse_hosted, False, False, 0)
     prompt = editor(inference, 'Mission prompt', 92)
     input_budget = label(inference, '0 / 8192 UTF-8 bytes', 'nogra-muted')
     prompt.get_buffer().connect('changed', lambda buffer: input_budget.set_text(
@@ -226,6 +249,92 @@ def create_window():
     status.set_selectable(True)
     busy = False
     closed = False
+
+    hosted_busy = False
+    hosted_timer = None
+    hosted_expiry_timer = None
+    hosted_offers = None
+
+    def render_offers():
+        nonlocal hosted_expiry_timer
+        if hosted_expiry_timer is not None:
+            GLib.source_remove(hosted_expiry_timer)
+            hosted_expiry_timer = None
+        for card in hosted_cards.get_children():
+            card.destroy()
+        now = time.time()
+        current = [offer for offer in hosted_offers or () if now < offer.expires <= now + 900]
+        for offer in current:
+            card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), 'nogra-panel')
+            label(card, offer.model, 'nogra-section-title')
+            label(card, f'{offer.hbar} HBAR per order · {offer.tinybar:,} tinybar')
+            label(card, f'Recipient {offer.recipient}').set_selectable(True)
+            fees = f'x402 · Network fee payer {offer.fee_payer}' if offer.fee_payer else 'Native HBAR transfer · Buyer pays network fee'
+            label(card, fees, 'nogra-muted')
+            deadline = time.strftime('%H:%M:%S UTC', time.gmtime(offer.expires))
+            label(card, f'Up to {offer.max_bytes:,} prompt bytes · {offer.max_tokens} output tokens · Price valid until {deadline}', 'nogra-muted')
+            hosted_cards.pack_start(card, False, False, 0)
+        hosted_cards.show_all()
+        if current:
+            hosted_status.set_text('Available for a Mainnet quote')
+            nearest = min(offer.expires for offer in current)
+            hosted_expiry_timer = GLib.timeout_add(max(1, int((nearest - now) * 1000) + 1), expire_offers)
+        elif hosted_offers is None:
+            hosted_status.set_text('Could not verify hosted offers. Refresh to try again.')
+        else:
+            hosted_status.set_text('No hosted inference offers currently available.')
+
+    def expire_offers():
+        nonlocal hosted_expiry_timer
+        hosted_expiry_timer = None
+        render_offers()
+        return GLib.SOURCE_REMOVE
+
+    def load_offers():
+        nonlocal hosted_busy
+        if hosted_busy:
+            return GLib.SOURCE_CONTINUE
+        hosted_busy = True
+        hosted_refresh.set_sensitive(False)
+        if hosted_offers is None:
+            hosted_status.set_text('Checking hosted offers…')
+
+        def finish(offers):
+            nonlocal hosted_busy, hosted_offers
+            hosted_busy = False
+            if not closed:
+                hosted_offers = offers
+                hosted_refresh.set_sensitive(True)
+                if hosted.get_mapped():
+                    render_offers()
+            return GLib.SOURCE_REMOVE
+
+        def worker():
+            try:
+                offers = read_hosted_offers()
+            except (OSError, ValueError, RecursionError, HTTPException):
+                offers = None
+            GLib.idle_add(finish, offers)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return GLib.SOURCE_CONTINUE
+
+    def start_hosted(_widget):
+        nonlocal hosted_timer
+        render_offers()
+        load_offers()
+        hosted_timer = GLib.timeout_add_seconds(SELLER_REFRESH_SECONDS, load_offers)
+
+    def stop_hosted(_widget):
+        nonlocal hosted_timer, hosted_expiry_timer
+        for source in (hosted_timer, hosted_expiry_timer):
+            if source is not None:
+                GLib.source_remove(source)
+        hosted_timer = hosted_expiry_timer = None
+
+    hosted.connect('map', start_hosted)
+    hosted.connect('unmap', stop_hosted)
+    hosted_refresh.connect('clicked', lambda _button: load_offers())
 
     directory_header = Gtk.Box(spacing=8)
     directory.pack_start(directory_header, False, False, 0)
