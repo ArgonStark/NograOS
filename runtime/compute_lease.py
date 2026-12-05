@@ -184,6 +184,12 @@ def find_lease(db, lease_id):
     return row
 
 
+def native_attempt(db, lease_id):
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='compute_native_attempts' AND type='table'").fetchone():
+        return None
+    return db.execute("SELECT * FROM compute_native_attempts WHERE lease_id=?", (lease_id,)).fetchone()
+
+
 def lease_view(row, *, start_authorized=False):
     request, offer = json.loads(row["request_json"]), json.loads(row["offer_json"])
     pricing = offer["pricing"]
@@ -254,11 +260,26 @@ def reserve(db, offer, request, clock):
         return lease_view(find_lease(db, lease_id))
 
 
+def record_start(db, lease_id, now):
+    db.execute("""UPDATE compute_leases SET state='running',reason='started',started_at_ms=?,run_deadline_ms=?
+                  WHERE lease_id=?""", (now, now + WALL_LIMIT_MS, lease_id))
+
+
+def record_completion(db, row, now, completion):
+    max_observed_wall_ns = (now - row["started_at_ms"] + 1) * 1_000_000
+    if completion["report"]["wall_ns"] > max_observed_wall_ns:
+        raise Rejected("completion_time_mismatch")
+    db.execute("""UPDATE compute_leases SET state='completed',reason='probe_result_verified',
+                  ended_at_ms=?,completion_json=? WHERE lease_id=?""", (now, canonical(completion), row["lease_id"]))
+
+
 def advance(db, action, lease_id, clock, completion=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         now = clock()
         row = find_lease(db, lease_id)
+        if action in ("finish", "disconnect") and native_attempt(db, lease_id) is not None:
+            raise Rejected("native_lease_owned")
         latest = row["ended_at_ms"] or row["started_at_ms"] or row["reserved_at_ms"]
         if now < latest:
             raise Rejected("clock_regression")
@@ -267,8 +288,7 @@ def advance(db, action, lease_id, clock, completion=None):
         state = row["state"]
         start_authorized = action == "start" and state == "reserved"
         if start_authorized:
-            db.execute("""UPDATE compute_leases SET state='running',reason='started',started_at_ms=?,run_deadline_ms=?
-                          WHERE lease_id=?""", (now, now + WALL_LIMIT_MS, lease_id))
+            record_start(db, lease_id, now)
         elif action == "disconnect" and state == "running":
             db.execute("""UPDATE compute_leases SET state='worker_lost',reason='worker_disconnected',ended_at_ms=?
                           WHERE lease_id=?""", (now, lease_id))
@@ -284,11 +304,7 @@ def advance(db, action, lease_id, clock, completion=None):
             if state == "reserved":
                 raise Rejected("lease_not_running")
             if state == "running":
-                max_observed_wall_ns = (now - row["started_at_ms"] + 1) * 1_000_000
-                if completion["report"]["wall_ns"] > max_observed_wall_ns:
-                    raise Rejected("completion_time_mismatch")
-                db.execute("""UPDATE compute_leases SET state='completed',reason='probe_result_verified',
-                              ended_at_ms=?,completion_json=? WHERE lease_id=?""", (now, result, lease_id))
+                record_completion(db, row, now, completion)
         return lease_view(find_lease(db, lease_id), start_authorized=start_authorized)
 
 
