@@ -1,5 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -46,6 +49,27 @@ class PaidTest(unittest.TestCase):
             with self.assertRaises(p.PaidError):
                 self.go({**RECEIPT, **bad})
         self.assertEqual(self.calls, [])
+
+    def test_concurrent_orders_share_one_operator_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/market.sqlite"
+            p.open_ledger(path).close()
+            ready = threading.Barrier(2)
+
+            def claim(number):
+                db = p.open_ledger(path)
+                try:
+                    ready.wait(timeout=3)
+                    p.reserve(db, "order" + str(number), "transaction" + str(number),
+                              "openrouter-haiku45", lambda: 1700000000, 20_000)
+                    return "reserved"
+                except p.PaidError as error:
+                    return str(error)
+                finally:
+                    db.close()
+
+            with ThreadPoolExecutor(2) as pool:
+                self.assertCountEqual(pool.map(claim, (1, 2)), ["reserved", "supplier budget exhausted"])
 
     def test_timeout_uncertain_no_retry(self):
         with self.assertRaises(p.PaidError):

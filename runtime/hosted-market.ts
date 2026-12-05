@@ -14,11 +14,12 @@ import { fields, readJsonFields, readJsonObject } from '../packages/payments/jso
 import { createMarketServer, openMarketDatabase } from './market-http.ts';
 import { invokedDirectly } from './node-entrypoint.ts';
 
+import { hostedApplicationId, hostedRevenueReport } from './hosted-revenue.ts';
+
 const network = 'hedera:mainnet';
 const asset = '0.0.0';
 const model = 'openrouter-haiku45';
 const resource = '/api/mainnet/inference';
-import { hostedApplicationId, hostedRevenueReport } from './hosted-revenue.ts';
 const reserveMicroUsd = 20_000n;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -87,7 +88,8 @@ function validateConfig(env: NodeJS.ProcessEnv): Config {
     !isCanonicalAccountId(feePayer) || recipient === feePayer || !positiveTinybar(amount) ||
     !positiveTinybar(minimum) ||
     BigInt(amount) < BigInt(minimum) || !positiveTinybar(budget) || BigInt(budget) < reserveMicroUsd ||
-    !Number.isSafeInteger(priceValidUntil) || !env.NOGRA_OPENROUTER_KEY
+    !Number.isSafeInteger(priceValidUntil) || priceValidUntil > Math.floor(Date.now() / 1000) + 900 ||
+    !env.NOGRA_OPENROUTER_KEY
   ) throw new Error('Invalid hosted market configuration');
   return { origin: origin.origin, recipient, feePayer, amount, budget: BigInt(budget), priceValidUntil };
 }
@@ -157,7 +159,7 @@ export function hostedMarketHandler(
   const hasRoom = () => {
     const paid = hasAttempts() ? ' OR EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id=o.order_id)' : '';
     const n = db.prepare('SELECT COUNT(*) AS n FROM hosted_orders o WHERE checkout_until>?' + paid).get(now())!;
-    return (BigInt(n.n) + 1n) * reserveMicroUsd <= config.budget;
+    return (BigInt(String(n.n)) + 1n) * reserveMicroUsd <= config.budget;
   };
   async function deliverVerified(row: Row): Promise<Response> {
     const id = row.order_id;
