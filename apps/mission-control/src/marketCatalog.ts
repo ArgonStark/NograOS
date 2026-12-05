@@ -1,3 +1,5 @@
+import pilotPolicy from "../../../contracts/text-inference-pilot.json";
+
 export const CATALOG = "/contracts/services.json";
 
 const inferenceQuoteProfile = {
@@ -35,6 +37,7 @@ export interface Service {
   public_invoke_enabled: boolean;
   public_quote?: PublicQuote;
   public_quote_v2?: unknown;
+  inference_quote_limits?: unknown;
   sample_input: string;
   input: Record<string, unknown>;
   output: Record<string, unknown>;
@@ -83,11 +86,21 @@ export function readServices(value: unknown): Service[] {
 export function publicInferenceQuote(service: Service) {
   const quote = service.public_quote_v2;
   if (service.id !== "text-inference" || service.status !== "local" || service.purchase_enabled
-    || service.public_invoke_enabled || !object(quote)) return;
+    || service.public_invoke_enabled || !object(quote)
+    || (service.inference_quote_limits !== undefined && !inferencePilotLimits(service))) return;
 
   const expected = Object.entries(inferenceQuoteProfile);
   if (Object.keys(quote).length === expected.length && expected.every(([key, value]) => quote[key] === value)) {
     return inferenceQuoteProfile;
+  }
+}
+
+export function inferencePilotLimits(service: Service) {
+  const limits = service.inference_quote_limits;
+  if (service.id !== "text-inference" || !object(limits) || service.input.model !== pilotPolicy.model) return;
+  const expected = Object.entries(pilotPolicy);
+  if (Object.keys(limits).length === expected.length && expected.every(([key, value]) => limits[key] === value)) {
+    return pilotPolicy;
   }
 }
 
