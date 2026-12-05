@@ -77,6 +77,41 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(state["status"], "failed")
             run.assert_not_called()
 
+    def test_resume_waits_for_resources_once_and_preserves_a_completed_child(self):
+        mission = self.send("create", goal="Inspect disk and summarize the note.", document="A factual note.",
+                            allow_tools=["disk", "summary"])["mission_id"]
+        with patch.object(supervisor.mission_governor, "wait_reason",
+                          side_effect=[None, "insufficient_cgroup_memory", None]), \
+                patch.object(supervisor.mission_governor, "POLL_SECONDS", 0), \
+                patch.object(supervisor, "structured_reply", side_effect=[
+                    {"tasks": ["disk", "summary"]}, {"summary": "A short note.", "evidence": "A factual note."},
+                ]):
+            done = self.send("resume", mission_id=mission)
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual([child["status"] for child in done["agents"]], ["completed", "completed"])
+        events = self.send("timeline", mission_id=mission)["events"]
+        self.assertEqual([event["type"] for event in events], [
+            "created", "started", "planned", "child_started", "child_completed",
+            "resource_deferred", "resources_available", "child_started", "child_completed", "completed",
+        ])
+        self.assertEqual(events[5]["reason"], "insufficient_cgroup_memory")
+
+    def test_deferred_mission_can_be_revoked_without_running_the_planner(self):
+        with patch.object(supervisor.mission_governor, "wait_reason", return_value="model_slot_busy"), \
+                patch.object(supervisor.mission_governor, "WAIT_SECONDS", 0), \
+                patch.object(supervisor, "structured_reply", side_effect=AssertionError):
+            mission = self.send("create", goal="Measure available disk space.", allow_tools=["disk"])["mission_id"]
+            deferred = self.send("resume", mission_id=mission)
+            self.assertEqual(deferred["status"], "deferred")
+            self.assertEqual(deferred["agents"], [])
+            self.assertIn("Resume before the mission deadline", deferred["error"])
+            revoked = self.send("cancel", mission_id=mission)
+            self.assertEqual(revoked["status"], "cancelled")
+            self.assertEqual(self.send("resume", mission_id=mission)["status"], "cancelled")
+            events = self.send("timeline", mission_id=mission)["events"]
+            self.assertEqual([(event["type"], event["reason"]) for event in events[-2:]],
+                             [("resource_deferred", "model_slot_busy"), ("cancelled", "owner_revoked")])
+
     def test_create_rejects_malformed_or_unavailable_grants_without_creating_a_mission(self):
         for grants in (None, "disk", {}, 1, ["disk", "disk"], [["disk"]], [True], ["unknown"],
                        ["summary"], ["workspace.test"], ["service.discover"], ["research.wikipedia"]):

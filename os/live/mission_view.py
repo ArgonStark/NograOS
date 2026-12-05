@@ -10,6 +10,9 @@ from mission_view_client import MissionController, SupervisorUnavailable, Timeli
 from native_style import brand_mark, status, style_window, styled
 
 
+ACTIVE_MISSIONS = {"new", "running", "failed", "deferred"}
+
+
 def utc(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -23,7 +26,7 @@ def mission_summary(mission, observed_at):
         if error == "Mission deadline expired.":
             label = "Deadline expired"
         notes.append("Child capabilities are historical grants.")
-    elif status in {"new", "running", "failed"} and observed_at >= mission["deadline"]:
+    elif status in ACTIVE_MISSIONS and observed_at >= mission["deadline"]:
         label = "Deadline passed"
         notes.append(f"Last recorded state: {status}. The supervisor records expiry on resume.")
     if error:
@@ -288,7 +291,7 @@ def main(argv=None):
         reading = False
 
         def update_actions():
-            active = current is not None and current["status"] in {"new", "running", "failed"}
+            active = current is not None and current["status"] in ACTIVE_MISSIONS
             resume.set_sensitive(active and current_id not in running and current_id not in cancelling)
             cancel.set_sensitive(active and current_id not in cancelling)
             more.set_sensitive(more_events and not reading)
@@ -331,7 +334,7 @@ def main(argv=None):
             window.set_title(f"NograOS Missions · #{mission['mission_id']} · {state}")
             clear_detail(mission["goal"])
             mission_ref.set_text(f"Mission #{mission['mission_id']}")
-            tone = {"Completed": "positive", "Running": "activity", "Failed": "warning",
+            tone = {"Completed": "positive", "Running": "activity", "Failed": "warning", "Deferred": "warning",
                     "Deadline expired": "warning", "Deadline passed": "warning"}.get(state, "neutral")
             status(mission_status, state, tone)
             mission_status.show()
@@ -582,7 +585,7 @@ def main(argv=None):
         def poll():
             if closed:
                 return False
-            if not reading and current is not None and (current["status"] in {"new", "running"} or current_id in running):
+            if not reading and current is not None and (current["status"] in {"new", "running", "deferred"} or current_id in running):
                 read_selected()
             return True
 

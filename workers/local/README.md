@@ -120,6 +120,8 @@ and summaries can be retried after interruption. Revoking a mission blocks furth
 discards late results. Use `/mission GOAL` in the interactive Agent Terminal for resource-only
 missions. Model alias and port default to nogra-local and 8080 in the systemd user environment.
 
+On Linux, Run / resume checks memory headroom and the owner model lock before planning and before each model-backed child. A measured shortage or busy slot defers the mission. The same run checks for recovery for up to 30 seconds from the start of the attempt and continues automatically when resources return. Timeline records the deferral reason and the recovery. Completed children keep their results. Cancellation or the original deadline still stops work. If the attempt's wait expires first, the owner can resume the saved mission before its deadline.
+
 Use the same owner socket to list available local tools and inspect a project directory.
 
 ```sh
