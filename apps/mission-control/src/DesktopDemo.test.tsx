@@ -53,6 +53,7 @@ describe("browser desktop", () => {
     expect(screen.getByText(/No device access or payments/)).toBeVisible();
     expect(screen.getByRole("link", { name: "Exit demo" })).toHaveAttribute("href", "./");
     expect(screen.getByRole("link", { name: "Open Mission Control" })).toHaveAttribute("href", "?view=mission");
+    expect(screen.getByRole("link", { name: "Run Disk + Note on GNOME" })).toHaveAttribute("href", "./#first-mission");
     fireEvent.click(screen.getByRole("button", { name: "Open Wallet" }));
     expect(screen.getByText(/No account is connected/)).toBeVisible();
     expect(screen.getByRole("link", { name: "Open read-only wallet" })).toHaveAttribute("href", "?view=wallet");

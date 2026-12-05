@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MissionControlRouter } from "./MissionControlRouter";
 import ProductHome from "./ProductHome";
@@ -44,6 +44,22 @@ it("offers the checked ISO and checksum independently of the boot screenshot", a
   fireEvent.click(screen.getByRole("button", { name: "Copy checksum" }));
   expect(await screen.findByText("SHA-256 copied.")).toBeVisible();
   expect(writeText).toHaveBeenCalledWith(testIso.sha256);
+});
+
+it("focuses the native walkthrough when arriving from the browser demo", async () => {
+  window.history.replaceState({}, "", "/#first-mission");
+  render(<MissionControlRouter />);
+  const guide = within(await screen.findByRole("region", { name: "Run Disk + Note" }));
+  expect(screen.getByRole("region", { name: "Run Disk + Note" })).toHaveFocus();
+  expect(guide.getByText("On NograOS GNOME")).toBeVisible();
+  expect(guide.getAllByRole("listitem")).toHaveLength(3);
+  expect(guide.getByRole("link", { name: "Check the ISO download" })).toHaveAttribute("href", "#download");
+  expect(guide.getByRole("link", { name: "Set up the local model" })).toHaveAttribute(
+    "href", expect.stringContaining("/workers/local/README.md#remember-a-local-model-for-the-installed-desktop"),
+  );
+  expect(guide.getByRole("link", { name: "Open the GNOME mission guide" })).toHaveAttribute(
+    "href", expect.stringContaining("/os/live/README.md#private-gnome-missions"),
+  );
 });
 
 it.each([
