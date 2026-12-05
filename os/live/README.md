@@ -73,6 +73,8 @@ nogra-shell get "$mission"
 
 The graph lists the stored child IDs, roles, allowed tools and states. Select a child to inspect its recorded result and any source excerpt. The Timeline tab reads recorded events over the same Unix socket. Use **Load more events** when a page reaches the reply limit. Older saved missions may have an empty history. When the runtime lacks the timeline method, the window still displays the stored graph and result. Market, Wallet and Identity links open their public pages with a fixed URL.
 
+Open **Model & Memory** in Missions. **Check model** uses the owner socket's `model.status` read on demand to report the measured context and prompt budget or the reason the model is unavailable. Search uses the default owner view of `memory.search` only when submitted. It includes both private and explicitly task-scoped records. Results show the source, mission ID, saved scope when reported, and checkpoint tools and states. A successful empty search and an unavailable search have separate messages. Compare the output with `nogra-shell model-status` and `nogra-shell memory-search 'maintenance'`.
+
 For a staging check, build `apps/mission-control/dist` and run `sh os/live/install-mission-control.sh "$PWD" "$STAGING_ROOT" "$PWD/apps/mission-control/dist"` from the repository root. Start the staged launchers from a Debian GNOME session with the existing `nogra-supervisor.socket` user unit and the model configured in the same user environment. The desktop programs are installed under `/usr/local`. The web dist stages public assets separately.
 
 After installing the staged files, run the private integration check as a disposable Debian QA user with a user systemd instance, GTK3, `xvfb-run`, `xauth` and `xdotool` available.

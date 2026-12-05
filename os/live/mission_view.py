@@ -70,6 +70,7 @@ def main(argv=None):
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gio, GLib, Gtk, Pango
+    from model_memory_view import model_memory_window
 
     reader = MissionController()
     app = Gtk.Application(application_id="org.nograos.MissionViewer", flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -115,6 +116,23 @@ def main(argv=None):
         header.pack_start(label("NograOS · Private supervisor"), True, True, 0)
         for route, name in (("market", "Market"), ("wallet", "Wallet"), ("identity", "Identity")):
             header.pack_start(Gtk.LinkButton.new_with_label(f"https://nograos.com/?view={route}", name), False, False, 0)
+        owner_info = Gtk.Button.new_with_label("Model & Memory")
+        header.pack_start(owner_info, False, False, 0)
+        owner_window = None
+
+        def close_owner_info(_window):
+            nonlocal owner_window
+            owner_window = None
+
+        def open_owner_info(_button):
+            nonlocal owner_window
+            if owner_window is None:
+                owner_window = model_memory_window(window, Gtk, GLib)
+                owner_window.connect("destroy", close_owner_info)
+                owner_window.show_all()
+            owner_window.present()
+
+        owner_info.connect("clicked", open_owner_info)
         new = Gtk.Button.new_with_label("New mission")
         new.get_style_context().add_class("suggested-action")
         header.pack_start(new, False, False, 0)
