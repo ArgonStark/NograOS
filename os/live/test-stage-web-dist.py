@@ -20,11 +20,14 @@ def build(work, extra=None):
     write(src / "contracts/order-v1.md", "contract")
     public = src / "apps/mission-control/public"
     write(public / "fonts/OFL.txt", "ofl")
+    write(public / "fonts/Inter-OFL.txt", "Inter OFL")
     write(public / "fonts/Vazirmatn-VF.woff2", "font")
+    write(public / "fonts/InterVariable.woff2", "Inter")
     write(public / "favicon.svg", "<svg/>")
     write(public / "favicon-32.png", "png")
     write(public / "brand/nogra-mark.svg", "<svg>mark</svg>")
-    for rel in ("fonts/OFL.txt", "fonts/Vazirmatn-VF.woff2", "favicon.svg", "favicon-32.png", "brand/nogra-mark.svg"):
+    for rel in ("fonts/OFL.txt", "fonts/Inter-OFL.txt", "fonts/Vazirmatn-VF.woff2", "fonts/InterVariable.woff2",
+                "favicon.svg", "favicon-32.png", "brand/nogra-mark.svg"):
         write(dist / rel, (public / rel).read_text())
     write(dist / "contracts/order-v1.md", "contract")
     write(dist / "index.html", "<html/>")
@@ -41,6 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
     built = {p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}
     assert staged == built, (staged ^ built)
     assert "brand/nogra-mark.svg" in staged and "favicon.svg" in staged and "favicon-32.png" in staged
+    assert {"fonts/Inter-OFL.txt", "fonts/InterVariable.woff2"} <= staged
 
 with tempfile.TemporaryDirectory() as tmp:
     src, dist, target = build(Path(tmp) / "stray", extra="brand/other.svg")
