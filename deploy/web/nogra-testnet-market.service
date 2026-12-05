@@ -5,7 +5,8 @@ After=network-online.target
 
 [Service]
 Type=exec
-DynamicUser=yes
+User=nogra-testnet
+Group=nogra-testnet
 StateDirectory=nogra-testnet-market
 StateDirectoryMode=0700
 WorkingDirectory=/opt/nogra-market/current

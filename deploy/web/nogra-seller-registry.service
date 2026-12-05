@@ -4,7 +4,8 @@ After=network.target
 
 [Service]
 Type=exec
-DynamicUser=yes
+User=nogra-sellers
+Group=nogra-sellers
 StateDirectory=nogra-seller-registry
 StateDirectoryMode=0700
 WorkingDirectory=/opt/nogra-market/current
