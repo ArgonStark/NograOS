@@ -1,0 +1,1 @@
+{"name":"@nograos/provider-discovery","private":true,"type":"module","scripts":{"test":"node --test --test-isolation=none *.test.ts"},"dependencies":{"viem":"2.58.10"}}
