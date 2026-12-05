@@ -75,11 +75,61 @@ const TOKEN = 'testOperatorCredentialForBuyerGateway';
 const BUYER = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 
+test('exposes an opt-in inference observation with no buyer binding or upstream buyer data', async t => {
+  const calls = [];
+  let expires = Math.floor(Date.now() / 1000) + 10;
+  const inferenceIntakePort = await listen(t, createServer((req, res) => {
+    calls.push({ path: req.url, headers: req.headers });
+    res.setHeader('Set-Cookie', 'private=fixture');
+    res.end(JSON.stringify({ state: 'recent', valid_until_unix_s: expires, order_id: 'private' }));
+  }));
+  const ledger = buyerLedger(':memory:', 1);
+  t.after(() => ledger.close());
+  const gatewaySettings = { host: HOST, token: TOKEN, ledger, inferenceIntakePort };
+  const off = await listen(t, buyerGateway(gatewaySettings));
+  const dedicated = 'd'.repeat(64);
+  const on = await listen(t, buyerGateway({ ...gatewaySettings, inferenceAvailability: true,
+    inferenceIntakeToken: dedicated }));
+  assert.throws(() => buyerGateway({ ...gatewaySettings, inferenceIntakePort: undefined, inferenceAvailability: true }),
+    /requires a dedicated inference intake/);
+  const path = '/api/inference/availability';
+  const send = (port, url = path, method = 'GET', headers = {}, body) => new Promise((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port, path: url, method, headers: { host: HOST, ...headers } }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  assert.equal((await send(off)).status, 404);
+  assert.equal((await send(on, '/api/internal/inference/availability')).status, 404);
+  assert.equal((await send(on, path + '?prompt=fixture')).status, 404);
+  assert.equal((await send(on, path, 'POST')).status, 405);
+  assert.equal((await send(on, path, 'GET', { 'content-length': '1' }, 'X')).status, 413);
+  assert.equal(calls.length, 0);
+
+  const recent = await send(on, path, 'GET', { cookie: 'private=buyer' });
+  assert.equal(recent.status, 200);
+  assert.equal(recent.headers['cache-control'], 'no-store');
+  assert.equal(recent.headers['set-cookie'], undefined);
+  assert.deepEqual(JSON.parse(recent.body), { version: 1, service_id: 'text-inference', model: 'nogra-local',
+    mode: 'quote-only', purchase_enabled: false, worker: { state: 'recent', valid_until_unix_s: expires } });
+  assert.equal(calls[0].path, '/api/internal/inference/availability');
+  assert.equal(calls[0].headers.authorization, `Bearer ${dedicated}`);
+  assert.equal(calls[0].headers.cookie, undefined);
+  for (const invalid of [-1, 100000]) {
+    expires = Math.floor(Date.now() / 1000) + invalid;
+    const denied = await send(on);
+    assert.deepEqual(JSON.parse(denied.body).worker, { state: 'unavailable' });
+  }
+});
+
 function quoteOrder(id, inference = false) {
   return inference ? { order_id: id, service_id: 'text-inference', version: 2 } : { order_id: id, version: 1 };
 }
 
-async function fixtureIntake(t, name, { initial = [], hold, beforeQuote } = {}) {
+async function fixtureIntake(t, name, { initial = [], hold, beforeQuote, operator = TOKEN } = {}) {
   const bindings = new Map(initial.map(order => [order.order_id, { order, reader: BUYER }]));
   const calls = [];
   const port = await listen(t, createServer(async (req, res) => {
@@ -90,7 +140,7 @@ async function fixtureIntake(t, name, { initial = [], hold, beforeQuote } = {}) 
       const order = JSON.parse(Buffer.concat(chunks));
       const id = order.order_id;
       const reader = req.headers['nogra-result-token'];
-      if (req.headers.authorization !== `Bearer ${TOKEN}`) return res.writeHead(401).end();
+      if (req.headers.authorization !== `Bearer ${operator}`) return res.writeHead(401).end();
       if (hold) await hold(order);
       const rejected = beforeQuote?.(order);
       if (rejected) return res.writeHead(rejected).end();
@@ -113,6 +163,26 @@ async function fixtureIntake(t, name, { initial = [], hold, beforeQuote } = {}) 
   }));
   return { port, calls };
 }
+
+test('picks the dedicated operator credential for new and replayed inference quotes only', async t => {
+  const dedicated = 'd'.repeat(64);
+  const primary = await fixtureIntake(t, 'primary');
+  const inference = await fixtureIntake(t, 'inference', { operator: dedicated });
+  const ledger = buyerLedger(':memory:', 4);
+  t.after(() => ledger.close());
+  const settings = { inferenceIntakePort: inference.port, inferenceIntakeToken: dedicated };
+  assert.throws(() => buyerGateway({ host: HOST, token: TOKEN, ledger, inferenceIntakeToken: dedicated }), /separate token and port/);
+  assert.throws(() => buyerGateway({ host: HOST, token: TOKEN, ledger, ...settings, inferenceIntakeToken: TOKEN }), /separate token and port/);
+  const call = buyer(t, ledger, primary.port, 18768, settings);
+  const original = quoteOrder('inference-dedicated', true);
+  assert.equal((await call('quote', { order: quoteOrder('primary-dedicated') })).data.intake, 'primary');
+  assert.equal((await call('quote', { order: original, key: dedicated })).status, 401);
+  assert.equal((await call('quote', { order: original })).data.intake, 'inference');
+  const restarted = buyer(t, ledger, primary.port, 18768, settings);
+  assert.equal((await restarted('quote', { order: original })).data.intake, 'inference');
+  assert.equal((await restarted('result', { id: original.order_id, key: OTHER })).status, 404);
+  assert.equal((await restarted('result', { id: original.order_id })).data.intake, 'inference');
+});
 
 function buyer(t, ledger, intakePort, checkoutPort, options = {}) {
   const server = buyerGateway({ host: HOST, token: TOKEN, ledger, intakePort, checkoutPort,

@@ -184,11 +184,13 @@ class PrivateOrderHandler(BaseHTTPRequestHandler):
 
 
 def handler_for(database, binary, token, *, request_context_check=False, buyer_results=False,
-                min_order_tinybar=None, text_inference=False):
+                min_order_tinybar=None, text_inference=False, inference_pilot=False):
     if not re.fullmatch(r"[A-Za-z0-9]{32,}", token):
         raise ValueError("Set NOGRA_INTAKE_TOKEN to a dedicated random alphanumeric token of at least 32 characters.")
     if text_inference and not buyer_results:
         raise ValueError("text-inference quotes require private buyer results")
+    if inference_pilot and (not text_inference or min_order_tinybar is not None):
+        raise ValueError("the dedicated pilot requires --text-inference and the published price")
     command = [binary]
     if min_order_tinybar is not None:
         if (not isinstance(min_order_tinybar, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", min_order_tinybar)
@@ -200,6 +202,23 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
     class Handler(PrivateOrderHandler):
         result_routes = ("result", "result-binding") if buyer_results else ()
 
+        def intake_authorized(self):
+            auth = self.headers.get_all("Authorization", [])
+            return len(auth) == 1 and hmac.compare_digest(auth[0].encode("latin-1"), authorization)
+
+        def do_GET(self):
+            if not text_inference or self.path != "/api/internal/inference/availability":
+                return super().do_GET()
+            if not self.intake_authorized():
+                return self.reply(401, b'{"error":"unauthorized"}')
+            uri = Path(database).resolve().as_uri() + "?mode=ro"
+            try:
+                with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+                    status = inference_quotes.worker_observation(db)
+            except (OSError, sqlite3.Error):
+                status = inference_quotes.UNAVAILABLE
+            return self.reply(200, json.dumps(status).encode("utf-8"))
+
         def lookup_result(self, order_id, digest, *, binding_only):
             return read_buyer_result(database, order_id, digest, binding_only=binding_only,
                                      text_inference=text_inference)
@@ -207,8 +226,7 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
         def do_POST(self):
             if self.path != "/api/quotes":
                 return self.reply(404, b'{"error":"not_found"}')
-            auth = self.headers.get_all("Authorization", [])
-            if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), authorization):
+            if not self.intake_authorized():
                 return self.reply(401, b'{"error":"unauthorized"}')
             readers = self.headers.get_all("Nogra-Result-Token", [])
             reader = None
@@ -231,9 +249,12 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                     return self.reply(400, b'{"error":"invalid_order"}')
                 if inference_order and reader is None:
                     return self.reply(400, b'{"error":"result_token_required"}')
+            if inference_pilot and not inference_order:
+                return self.reply(400, b'{"error":"outside_inference_pilot"}')
             try:
                 bound_flag = "--stdin-text-inference-with-result" if inference_order else "--stdin-with-result"
-                args = [*command, bound_flag, database, reader] if reader else [*command, "--stdin", database]
+                admission = [*command, "--inference-pilot"] if inference_pilot else command
+                args = [*admission, bound_flag, database, reader] if reader else [*admission, "--stdin", database]
                 proc = subprocess.run(args, input=raw, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, env={}, timeout=10)
             except (OSError, subprocess.TimeoutExpired):
@@ -242,6 +263,8 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
                 return self.reply(400, b'{"error":"invalid_order"}')
             if proc.returncode == 3:
                 return self.reply(409, b'{"error":"order_id_conflict"}')
+            if proc.returncode == 4:
+                return self.reply(400, b'{"error":"outside_inference_pilot"}')
             if proc.returncode != 0:
                 return self.reply(503, b'{"error":"intake_unavailable"}')
             if request_context_check and not inference_order:
@@ -282,12 +305,14 @@ if __name__ == "__main__":
     parser.add_argument("--buyer-results", action="store_true",
                         help="bind a buyer-supplied result token to a new order and enable private result reads")
     parser.add_argument("--text-inference", action="store_true", help="also accept v2 text-inference quotes")
+    parser.add_argument("--inference-pilot", action="store_true", help="use the published dedicated inference pilot terms")
     args = parser.parse_args()
     try:
         binary = args.intake_bin.resolve(strict=True)
         handler = handler_for(args.database.resolve(), binary, os.environ.get("NOGRA_INTAKE_TOKEN", ""),
                               request_context_check=args.request_context_check, buyer_results=args.buyer_results,
-                              min_order_tinybar=args.min_order_tinybar, text_inference=args.text_inference)
+                              min_order_tinybar=args.min_order_tinybar, text_inference=args.text_inference,
+                              inference_pilot=args.inference_pilot)
         with HTTPServer(("127.0.0.1", args.port), handler) as server:
             server.serve_forever()
     except (OSError, ValueError) as error:

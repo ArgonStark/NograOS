@@ -51,6 +51,36 @@ enum AdmissionRequest {
     TextInference(TextInferenceOrder),
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InferencePilot {
+    #[serde(rename = "policy")]
+    _policy: String,
+    model: String,
+    max_prompt_bytes: usize,
+    max_output_tokens: u16,
+    min_delivery_window_secs: u32,
+    max_delivery_window_secs: u32,
+    estimated_seconds: u64,
+    estimated_cost_atomic: String,
+    quote_amount_atomic: String,
+}
+
+impl InferencePilot {
+    fn allows(&self, order: &AdmissionRequest) -> bool {
+        matches!(order, AdmissionRequest::TextInference(order)
+            if order.model == self.model && order.prompt.len() <= self.max_prompt_bytes
+                && order.max_output_tokens <= self.max_output_tokens
+                && (self.min_delivery_window_secs..=self.max_delivery_window_secs).contains(&order.delivery_window_secs))
+    }
+}
+
+enum AdmissionOutcome {
+    Accepted(Value),
+    Conflict,
+    OutsidePilot,
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -165,14 +195,32 @@ impl AdmissionRequest {
         }
     }
 
-    fn snapshot(&self, ceiling: u64, now: u64, min_order_tinybar: u64) -> Value {
-        let (window, seconds) = match self {
+    fn snapshot(
+        &self,
+        ceiling: u64,
+        now: u64,
+        min_order_tinybar: u64,
+        pilot: Option<&InferencePilot>,
+    ) -> Result<Value> {
+        let (window, local_seconds) = match self {
             Self::Extraction(order) => (order.delivery_window_secs, order.estimated_seconds()),
             Self::TextInference(order) => (order.delivery_window_secs, order.estimated_seconds()),
         };
         let order_id = self.order_id();
-        let cost = seconds * 1000 + 500;
-        let quote = (cost + cost.div_ceil(5)).max(min_order_tinybar);
+        let (seconds, cost, quote) = if let Some(policy) = pilot {
+            (
+                policy.estimated_seconds,
+                positive_tinybar(&policy.estimated_cost_atomic).ok_or("invalid pilot cost")?,
+                positive_tinybar(&policy.quote_amount_atomic).ok_or("invalid pilot price")?,
+            )
+        } else {
+            let cost = local_seconds * 1000 + 500;
+            (
+                local_seconds,
+                cost,
+                (cost + cost.div_ceil(5)).max(min_order_tinybar),
+            )
+        };
         let (status, decision, reason) = if quote > ceiling {
             ("rejected", "denied", "over_budget")
         } else if seconds > u64::from(window) {
@@ -195,7 +243,7 @@ impl AdmissionRequest {
             snapshot["model"] = json!(order.model);
             snapshot["max_output_tokens"] = json!(order.max_output_tokens);
         }
-        snapshot
+        Ok(snapshot)
     }
 }
 
@@ -206,7 +254,8 @@ fn admit(
     now: u64,
     reader_digest: Option<&str>,
     min_order_tinybar: u64,
-) -> Result<Option<Value>> {
+    pilot: Option<&InferencePilot>,
+) -> Result<AdmissionOutcome> {
     let request = serde_json::to_string(order)?;
     let order_id = order.order_id();
     db.busy_timeout(Duration::from_secs(5))?;
@@ -238,7 +287,7 @@ fn admit(
         .optional()?;
     if let Some((original, snapshot)) = existing {
         if original != request {
-            return Ok(None);
+            return Ok(AdmissionOutcome::Conflict);
         }
         let readers_exist: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='result_readers' AND type='table')",
@@ -255,9 +304,12 @@ fn admit(
             None
         };
         if stored.as_deref() != reader_digest {
-            return Ok(None);
+            return Ok(AdmissionOutcome::Conflict);
         }
-        return Ok(Some(serde_json::from_str(&snapshot)?));
+        return Ok(AdmissionOutcome::Accepted(serde_json::from_str(&snapshot)?));
+    }
+    if pilot.is_some_and(|policy| !policy.allows(order)) {
+        return Ok(AdmissionOutcome::OutsidePilot);
     }
     if reader_digest.is_some() {
         // A restored queue may still contain delivery history for a missing admission.
@@ -274,11 +326,11 @@ fn admit(
                 |row| row.get(0),
             )?;
             if used {
-                return Ok(None);
+                return Ok(AdmissionOutcome::Conflict);
             }
         }
     }
-    let snapshot = order.snapshot(ceiling, now, min_order_tinybar);
+    let snapshot = order.snapshot(ceiling, now, min_order_tinybar, pilot)?;
     tx.execute(
         "INSERT INTO admissions (order_id, request_json, snapshot_json) VALUES (?1, ?2, ?3)",
         params![order_id, request, serde_json::to_string(&snapshot)?],
@@ -290,11 +342,11 @@ fn admit(
             params![order_id, digest],
         )?;
         if inserted == 0 {
-            return Ok(None); // Roll back the admission too if this key already belongs to an order.
+            return Ok(AdmissionOutcome::Conflict); // Roll back the admission if this key already belongs to an order.
         }
     }
     tx.commit()?;
-    Ok(Some(snapshot))
+    Ok(AdmissionOutcome::Accepted(snapshot))
 }
 
 fn read_order(input: impl Read, text_inference: bool) -> Result<(AdmissionRequest, u64)> {
@@ -343,12 +395,29 @@ fn run() -> Result<i32> {
         }
         args => (0, args),
     };
+    let (pilot, args) = if let [flag, rest @ ..] = args {
+        if flag == "--inference-pilot" {
+            let policy = serde_json::from_str::<InferencePilot>(include_str!(
+                "../../../contracts/text-inference-pilot.json"
+            ))?;
+            (Some(policy), rest)
+        } else {
+            (None, args)
+        }
+    } else {
+        (None, args)
+    };
     let text_inference = args.first().is_some_and(|arg| {
         arg == "--stdin-text-inference" || arg == "--stdin-text-inference-with-result"
     });
     let bound = args.first().is_some_and(|arg| {
         arg == "--stdin-with-result" || arg == "--stdin-text-inference-with-result"
     });
+    if pilot.is_some() && (!text_inference || !bound || min_order_tinybar > 0) {
+        return Err(
+            "--inference-pilot requires bound v2 admission with the published price".into(),
+        );
+    }
     let reader_digest = if bound && args.len() == 3 {
         let digest = args[2].to_str().ok_or("invalid result reader digest")?;
         if digest.len() != 64
@@ -386,13 +455,17 @@ fn run() -> Result<i32> {
         now,
         reader_digest,
         min_order_tinybar,
+        pilot.as_ref(),
     )? {
-        Some(snapshot) => {
+        AdmissionOutcome::Accepted(snapshot) => {
             println!("{}", serde_json::to_string_pretty(&snapshot)?);
             Ok(0)
         }
-        None if stdin => Ok(3),
-        None => Err("order_id conflict: existing request has different content".into()),
+        AdmissionOutcome::OutsidePilot => Ok(4),
+        AdmissionOutcome::Conflict if stdin => Ok(3),
+        AdmissionOutcome::Conflict => {
+            Err("order_id conflict: existing request has different content".into())
+        }
     }
 }
 

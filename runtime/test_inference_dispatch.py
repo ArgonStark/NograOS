@@ -198,6 +198,54 @@ class InferenceDispatchTests(InferenceDispatchFixture):
                                         **{"Nogra-Result-Token": BUYER})
         self.assertEqual((code, self.snapshot["status"]), (200, "quoted"))
 
+    def test_worker_observation_is_private_read_only_and_expires(self):
+        path = "/api/internal/inference/availability"
+        self.assertEqual(self.http(self.quote, "GET", path, BUYER)[0], 401)
+        self.assertEqual(self.http(self.quote, "GET", path, INTAKE), (200, {"state": "unavailable"}))
+        self.assertEqual(self.post("capacity", {"profile_sha256": self.profile}), (200, {"available": True}))
+        cutoff, = self.db.execute("SELECT fresh_until_s FROM worker_offer_heartbeat").fetchone()
+        counts = self.db.execute("""
+            SELECT (SELECT count(*) FROM admissions), (SELECT count(*) FROM result_readers),
+                (SELECT count(*) FROM inference_quote_checks), (SELECT count(*) FROM deliveries)
+        """).fetchone()
+        self.assertEqual(self.http(self.quote, "GET", path, INTAKE),
+                         (200, {"state": "recent", "valid_until_unix_s": cutoff}))
+        with self.db:
+            self.db.execute("UPDATE worker_offer_heartbeat SET fresh_until_s=unixepoch()-1")
+        self.assertEqual(self.http(self.quote, "GET", path, INTAKE), (200, {"state": "unavailable"}))
+        self.assertEqual(self.db.execute("""
+            SELECT (SELECT count(*) FROM admissions), (SELECT count(*) FROM result_readers),
+                (SELECT count(*) FROM inference_quote_checks), (SELECT count(*) FROM deliveries)
+        """).fetchone(), counts)
+
+    def test_pilot_intake_caps_price_and_deadline_preserve_exact_replay(self):
+        pinned = self.start_server(quote_http.handler_for(self.path, self.intake, INTAKE,
+            buyer_results=True, text_inference=True, inference_pilot=True))
+        policy = json.loads((ROOT / "contracts/text-inference-pilot.json").read_text())
+        order = {**self.order, "order_id": "pilot-fresh", "delivery_window_secs": policy["min_delivery_window_secs"],
+                 "max_amount_atomic": policy["quote_amount_atomic"], "max_output_tokens": policy["max_output_tokens"],
+                 "prompt": "é" * (policy["max_prompt_bytes"] // 2)}
+        reader = "fd" * 32
+        def send(body):
+            return self.http(pinned, "POST", "/api/quotes", INTAKE, body, **{"Nogra-Result-Token": reader})
+        for field, outside in (("model", "other-model"), ("max_output_tokens", policy["max_output_tokens"] + 1),
+                               ("delivery_window_secs", policy["min_delivery_window_secs"] - 1),
+                               ("prompt", "é" * (1 + policy["max_prompt_bytes"] // 2))):
+            with self.subTest(field=field):
+                self.assertEqual(send({**order, field: outside}), (400, {"error": "outside_inference_pilot"}))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM admissions WHERE order_id=?", (order["order_id"],)).fetchone())
+        status, first = send(order)
+        self.assertEqual((status, first["quote"]["amount_atomic"], first["quote"]["estimated_seconds"]),
+                         (200, policy["quote_amount_atomic"], policy["estimated_seconds"]))
+        self.assertEqual(send(order)[1]["quote"], first["quote"])
+        self.assertEqual(send({**order, "max_output_tokens": 1})[0], 409)
+        low = {**order, "order_id": "pilot-low", "max_output_tokens": 1, "max_amount_atomic": "1"}
+        status, denied = self.http(pinned, "POST", "/api/quotes", INTAKE, low, **{"Nogra-Result-Token": "0d" * 32})
+        self.assertEqual((status, denied["status"], denied["quote"]["amount_atomic"]),
+                         (200, "rejected", policy["quote_amount_atomic"]))
+        # Existing sessions keep their own terms even when the profile switches.
+        self.assertEqual(self.http(pinned, "POST", "/api/quotes", INTAKE, self.order, **{"Nogra-Result-Token": BUYER})[0], 200)
+
     def test_gateway_quotes_real_capacity_preserves_v1_and_blocks_inference_checkout(self):
         self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN,
             capacity_window=120, capacity_profile=self.profile, text_inference=True))

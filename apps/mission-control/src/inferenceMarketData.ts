@@ -1,7 +1,7 @@
 import resultSchema from "../../../contracts/text-inference-result-v2.schema.json";
 import benchmark from "../../../workers/local/benchmarks/text-inference-acer.json";
 import rhizoSnapshot from "./inference-rhizo-snapshot.json";
-import { cliExample, contractPath, publicInferenceQuote, type Service } from "./marketCatalog";
+import { cliExample, contractPath, inferencePilotLimits, publicInferenceQuote, type Service } from "./marketCatalog";
 
 export const MAX_COMPLETION_TOKENS = resultSchema.properties.usage.properties.completion_tokens.maximum;
 export const LOCAL_BENCHMARK = {
@@ -31,6 +31,7 @@ export interface LocalListing {
   promptBytes: number | null;
   alias: string | null;
   quote: ReturnType<typeof publicInferenceQuote>;
+  quoteLimits: ReturnType<typeof inferencePilotLimits>;
   sample: string | undefined;
   command: string | undefined;
 }
@@ -50,6 +51,8 @@ const aliasPattern = /^[A-Za-z0-9_-]{1,64}$/;
 export function describeLocal(service: Service): LocalListing {
   const { limits } = service.input;
   const spec = record(limits);
+  const quote = publicInferenceQuote(service);
+  const quoteLimits = quote ? inferencePilotLimits(service) : undefined;
   const model = typeof service.output.model_id === "string" && service.output.model_id.length <= 160
     ? service.output.model_id : service.id;
   return {
@@ -60,7 +63,8 @@ export function describeLocal(service: Service): LocalListing {
     contextTokens: positiveInteger(spec?.context_tokens) ? spec.context_tokens : null,
     promptBytes: positiveInteger(spec?.max_prompt_bytes) ? spec.max_prompt_bytes : null,
     completionTokens: MAX_COMPLETION_TOKENS,
-    quote: publicInferenceQuote(service),
+    quote,
+    quoteLimits,
     sample: contractPath(service.sample_input),
     command: cliExample(service),
   };

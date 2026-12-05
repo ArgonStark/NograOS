@@ -67,13 +67,20 @@ def stage_catalog(reference, web_file, a2a_file):
     return expected
 
 
-def check_stage(name, reference, web, package, expected, *, stale_reference=None):
+def check_stage(name, reference, web, package, expected, *, stale_reference=None, pilot=False):
     local_http = build_opener(ProxyHandler({}))
     with local_http.open(f"{web}/contracts/services.json", timeout=5) as response:
         if response.read(len(expected) + 1) != expected:
             raise RuntimeError("Served web catalog bytes differ from the staged file")
     with a2a_origin(package) as directory:
         subprocess.run(["node", SMOKE, directory, reference], cwd=ROOT, timeout=15, check=True)
+        if pilot:
+            preflight = subprocess.check_output(["node", DIRECTORY / "inference-preflight.mjs", web, directory, reference],
+                                                cwd=ROOT, timeout=15)
+            policy = json.loads((ROOT / "contracts/text-inference-pilot.json").read_bytes())
+            verified = json.loads(preflight)
+            if verified["status"] != "profile_ready" or verified["limits"] != policy:
+                raise RuntimeError("Staged A2A/Web preflight disagrees with the dedicated pilot policy")
         if stale_reference is not None:
             stale = subprocess.run(["node", SMOKE, directory, stale_reference], cwd=ROOT, timeout=15,
                                    capture_output=True, text=True)
@@ -87,6 +94,7 @@ def check_stage(name, reference, web, package, expected, *, stale_reference=None
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--web-dist", type=Path, help="copy an existing Mission Control build for the web rehearsal")
+    parser.add_argument("--dedicated-inference-pilot", action="store_true", help="stage the dedicated pilot quote limits")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="nogra-market-catalog-") as temporary:
         root = Path(temporary)
@@ -109,6 +117,12 @@ def main():
                 raise RuntimeError("The web build must contain the current default catalog")
         else:
             web_file.parent.mkdir(parents=True)
+            if args.dedicated_inference_pilot:
+                examples = web_file.parent / "examples"
+                examples.mkdir()
+                shutil.copyfile(ROOT / "contracts/examples/text-inference-quote.json", examples / "text-inference-quote.json")
+                schema = "text-inference-result-v2.schema.json"
+                shutil.copyfile(ROOT / "contracts" / schema, web_file.parent / schema)
         a2a_file.parent.mkdir(parents=True)
         baseline = stage_catalog(default, web_file, a2a_file)
         with web_origin(web) as origin:
@@ -121,10 +135,12 @@ def main():
             for suite in ("test_buyer_gateway.py", "test_inference_dispatch.py"):
                 subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "runtime", "-p", suite, "-v"],
                                cwd=ROOT, timeout=75, check=True)
-            opt_in.write_bytes(subprocess.check_output([*render, "--text-inference-quotes"], cwd=ROOT, timeout=10))
+            flag = "--dedicated-inference-pilot" if args.dedicated_inference_pilot else "--text-inference-quotes"
+            opt_in.write_bytes(subprocess.check_output([*render, flag], cwd=ROOT, timeout=10))
             try:
                 enabled = stage_catalog(opt_in, web_file, a2a_file)
-                check_stage("opt-in", opt_in, origin, package, enabled, stale_reference=default)
+                check_stage("opt-in", opt_in, origin, package, enabled, stale_reference=default,
+                            pilot=args.dedicated_inference_pilot)
             finally:
                 restored = stage_catalog(default, web_file, a2a_file)
                 check_stage("rollback", default, origin, package, restored)

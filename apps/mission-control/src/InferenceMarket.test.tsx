@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import catalog from "../../../contracts/services.json";
+import pilotPolicy from "../../../contracts/text-inference-pilot.json";
 import { inferenceQuoteCatalog } from "../fixtures/inference-quote-catalog.mjs";
 import { InferenceMarket } from "./InferenceMarket";
 
@@ -106,4 +107,33 @@ it("suppresses a malformed opt-in profile even when the catalog is available", a
   expect(await screen.findByText(/catalog has no public quote form/)).toBeVisible();
   expect(screen.queryByRole("heading", { name: "Request a v2 quote" })).toBeNull();
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("keeps quote form limits and public worker observations aligned with the dedicated pilot", async () => {
+  const dedicated = { ...inferenceQuoteCatalog, services: inferenceQuoteCatalog.services.map((service: { id: string }) =>
+    service.id === "text-inference" ? { ...service, inference_quote_limits: pilotPolicy } : service) };
+  let expires = Math.floor(Date.now() / 1000) + 10;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/contracts/services.json") return reply(dedicated);
+    expect(url).toBe("/api/inference/availability");
+    expect(init?.headers).toBeUndefined();
+    return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
+      purchase_enabled: false, worker: { state: "recent", valid_until_unix_s: expires } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+
+  const quote = within(await screen.findByRole("region", { name: "NograOS quote session" }));
+  expect(quote.getByLabelText("Maximum output tokens")).toHaveAttribute("max", "32");
+  expect(quote.getByLabelText("Price ceiling (tinybar)")).toHaveValue("15000");
+  fireEvent.change(quote.getByLabelText("Prompt"), { target: { value: "آ".repeat(65) } });
+  fireEvent.click(quote.getByRole("button", { name: "Get price and capacity" }));
+  expect(await quote.findByText(/UTF-8 byte limit/)).toBeVisible();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(quote.getByRole("button", { name: "Check worker" }));
+  expect(await quote.findByText(/Worker observed until/)).toBeVisible();
+  expires = Math.floor(Date.now() / 1000) - 1;
+  fireEvent.click(quote.getByRole("button", { name: "Check worker" }));
+  expect(await quote.findByText("No fresh worker observation.")).toBeVisible();
 });

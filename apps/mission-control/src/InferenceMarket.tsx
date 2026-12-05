@@ -12,7 +12,7 @@ const formatLimit = (value: number | null) => value === null ? "—" : number.fo
 const typeLabel = (kind: string) => types[kind as keyof typeof types] ?? kind;
 
 function priceLabel(item: MarketListing) {
-  if (item.provider === "NograOS") return item.quote ? "Dynamic quote · HBAR" : "Local execution";
+  if (item.provider === "NograOS") return item.quoteLimits ? `${number.format(BigInt(item.quoteLimits.quote_amount_atomic))} tinybar` : item.quote ? "Dynamic quote · HBAR" : "Local execution";
   return item.price?.usd ? `$${item.price.usd} / ${item.price.unit}` : "Rate unlisted";
 }
 
@@ -39,7 +39,7 @@ function ListingDetail({ item }: { item: MarketListing }) {
     {item.provider === "NograOS" ? <>
       {item.id === LOCAL_BENCHMARK.modelId && <section className="inference-benchmark" aria-label="Measured local run">
         <h3>Measured local run</h3>
-        <div><strong>{LOCAL_BENCHMARK.elapsedMs} ms</strong><span>End-to-end latency</span></div>
+        <div><strong>{LOCAL_BENCHMARK.elapsedMs} ms</strong><span>Local inference time</span></div>
         <div><strong>{LOCAL_BENCHMARK.promptTokens} in · {LOCAL_BENCHMARK.completionTokens} out</strong>
           <span>{LOCAL_BENCHMARK.totalTokens} total tokens</span></div>
         <p>Single execution on the pinned local profile · {LOCAL_BENCHMARK.date}. Current worker availability

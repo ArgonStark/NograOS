@@ -40,3 +40,13 @@ test('explicit opt-in adds only the v2 quote descriptor to the compatible catalo
   const repeated = await run(process.execPath, [cli, '--text-inference-quotes'], options);
   assert.equal(repeated.stdout, stdout);
 });
+
+test('the dedicated pilot publishes exactly the policy consumed by Rust', async () => {
+  const { stdout } = await run(process.execPath, [cli, '--dedicated-inference-pilot'], options);
+  const inference = readServices(JSON.parse(stdout)).find(service => service.id === 'text-inference');
+  const source = JSON.parse(await readFile(new URL('../../contracts/text-inference-pilot.json', import.meta.url), 'utf8'));
+  assert.equal(inference.public_quote_v2.mode, 'quote-only');
+  assert.deepEqual(inference.inference_quote_limits, source);
+  assert.equal(inference.purchase_enabled, false);
+  assert.equal(inference.public_invoke_enabled, false);
+});

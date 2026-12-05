@@ -25,16 +25,19 @@ const tinybar = (value: unknown): value is string =>
 const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 
 function createSession(model: LocalListing, prompt: string, budget: string, cap: number): Session {
-  if (!model.alias || !model.promptBytes || !prompt.trim() || encoder.encode(prompt).length > model.promptBytes) {
+  const maxBytes = model.quoteLimits?.max_prompt_bytes ?? model.promptBytes;
+  const maxOutput = model.quoteLimits?.max_output_tokens ?? MAX_COMPLETION_TOKENS;
+  if (!model.alias || !maxBytes || !prompt.trim() || encoder.encode(prompt).length > maxBytes) {
     throw new Error("Enter a nonblank prompt within the model’s UTF-8 byte limit.");
   }
-  if (!tinybar(budget) || !positiveInteger(cap) || cap > MAX_COMPLETION_TOKENS) {
-    throw new Error("Enter a positive tinybar ceiling and an output limit between 1 and 256.");
+  if (!tinybar(budget) || !positiveInteger(cap) || cap > maxOutput) {
+    throw new Error(`Enter a positive tinybar ceiling and an output limit between 1 and ${maxOutput}.`);
   }
   return {
     bearer: hex(crypto.getRandomValues(new Uint8Array(32))),
     order: { ...sample, order_id: hex(crypto.getRandomValues(new Uint8Array(16))),
-      model: model.alias, prompt, max_amount_atomic: budget, max_output_tokens: cap },
+      model: model.alias, prompt, max_amount_atomic: budget, max_output_tokens: cap,
+      delivery_window_secs: model.quoteLimits?.min_delivery_window_secs ?? sample.delivery_window_secs },
   };
 }
 
@@ -104,9 +107,53 @@ function stamp(seconds: number) {
   return new Date(seconds * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 }
 
+function WorkerObservation({ alias }: { alias: string }) {
+  const [expires, setExpires] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    if (!expires) return;
+    const timer = setTimeout(() => setExpires(0), Math.max(0, expires * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expires]);
+
+  async function check() {
+    if (controller.current) return;
+    const active = new AbortController();
+    controller.current = active;
+    const timeout = setTimeout(() => active.abort(), 3000);
+    setBusy(true);
+    try {
+      const response = await fetch("/api/inference/availability", { mode: "same-origin", cache: "no-store",
+        redirect: "error", credentials: "omit", signal: active.signal });
+      const value = record(await boundedJson(response, 512));
+      const worker = record(value?.worker);
+      const until = worker?.valid_until_unix_s;
+      const now = nowSeconds();
+      setExpires(value?.version === 1 && value.service_id === "text-inference" && value.model === alias &&
+        value.mode === "quote-only" && value.purchase_enabled === false && worker?.state === "recent" &&
+        positiveInteger(until) && now < until && until <= now + 15 ? until : 0);
+    } catch { setExpires(0); }
+    finally {
+      clearTimeout(timeout);
+      controller.current = null;
+      setBusy(false);
+    }
+  }
+
+  return <div className="inference-actions">
+    <button type="button" onClick={() => void check()} disabled={busy}>Check worker</button>
+    <p role="status">{busy ? "Checking worker…" : expires === null ? "" : expires
+      ? `Worker observed until ${stamp(expires)}. The prompt quote checks fit and capacity.`
+      : "No fresh worker observation."}</p>
+  </div>;
+}
+
 export function InferenceQuote({ model }: { model: LocalListing }) {
   const [prompt, setPrompt] = useState("");
-  const [budget, setBudget] = useState(sample.max_amount_atomic);
+  const [budget, setBudget] = useState(model.quoteLimits?.quote_amount_atomic ?? sample.max_amount_atomic);
   const [cap, setCap] = useState(String(sample.max_output_tokens));
   const [session, setSession] = useState<Session | null>(null);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -114,6 +161,8 @@ export function InferenceQuote({ model }: { model: LocalListing }) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [time, setTime] = useState(nowSeconds);
+  const promptBytes = model.quoteLimits?.max_prompt_bytes ?? model.promptBytes;
+  const maxOutput = model.quoteLimits?.max_output_tokens ?? MAX_COMPLETION_TOKENS;
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
@@ -182,7 +231,7 @@ export function InferenceQuote({ model }: { model: LocalListing }) {
     });
   }
 
-  if (!model.quote || !model.alias || !model.promptBytes || !model.contextTokens) {
+  if (!model.quote || !model.alias || !promptBytes || !model.contextTokens) {
     return <p className="inference-help">The current catalog has no public quote form for this model. Use the local command
       with a configured model, or read the <a href="/contracts/order-v1.md#text-inference-quotes">v2 quote guide</a>.</p>;
   }
@@ -194,9 +243,13 @@ export function InferenceQuote({ model }: { model: LocalListing }) {
     <h3>Request a v2 quote</h3>
     <p>Send a prompt to NograOS intake for a price and capacity check. Use sample text for the pilot.
       The quote keeps its original price and deadline as you retry.</p>
+    {model.quoteLimits && <>
+      <p className="inference-help">Public quote limit of {promptBytes} UTF-8 bytes and {maxOutput} output tokens. Processing is estimated at {model.quoteLimits.estimated_seconds} seconds.</p>
+      <WorkerObservation alias={model.alias} />
+    </>}
     <form onSubmit={inquire}>
       <label>Prompt
-        <textarea value={prompt} onChange={event => setPrompt(event.target.value)} maxLength={model.promptBytes}
+        <textarea value={prompt} onChange={event => setPrompt(event.target.value)} maxLength={promptBytes}
           required readOnly={session !== null} rows={3} />
       </label>
       <div className="inference-quote-limits">
@@ -206,7 +259,7 @@ export function InferenceQuote({ model }: { model: LocalListing }) {
         </label>
         <label>Maximum output tokens
           <input type="number" value={cap} onChange={event => setCap(event.target.value)} min={1}
-            max={MAX_COMPLETION_TOKENS} required readOnly={session !== null} />
+            max={maxOutput} required readOnly={session !== null} />
         </label>
       </div>
       <div className="inference-actions">

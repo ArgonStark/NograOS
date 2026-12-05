@@ -6,7 +6,7 @@ const catalogUrl = new URL('services.json', contracts);
 const publicFilesUrl = new URL('../../runtime/public-contract-files.json', import.meta.url);
 const profileUrl = new URL('./fixtures/text-inference-quote-profile.json', import.meta.url);
 
-function renderCatalog(textInferenceQuotes) {
+function renderCatalog(textInferenceQuotes, dedicatedInferencePilot) {
   const source = readFileSync(catalogUrl, 'utf8');
   const catalog = JSON.parse(source);
   if (catalog.version !== 1 || !Array.isArray(catalog.services)) {
@@ -15,10 +15,11 @@ function renderCatalog(textInferenceQuotes) {
   const inferenceRows = catalog.services.filter(service => service.id === 'text-inference');
   const [inference] = inferenceRows;
   if (inferenceRows.length !== 1 || inference.status !== 'local' || inference.purchase_enabled !== false ||
-      inference.public_invoke_enabled !== false || 'public_quote' in inference || 'public_quote_v2' in inference) {
+      inference.public_invoke_enabled !== false || 'public_quote' in inference || 'public_quote_v2' in inference ||
+      'inference_quote_limits' in inference) {
     throw new Error('Expected the checked-in local text-inference entry.');
   }
-  if (!textInferenceQuotes) return source;
+  if (!textInferenceQuotes && !dedicatedInferencePilot) return source;
 
   const extraction = catalog.services.find(service => service.id === 'evidence-extraction');
   const { mode, method, url, authorization, bearer_encoding } = extraction?.public_quote ?? {};
@@ -40,23 +41,36 @@ function renderCatalog(textInferenceQuotes) {
 
   inference.public_quote_v2 = { mode, order_version, method, url, authorization, bearer_encoding,
     sample_order, instructions };
+  if (dedicatedInferencePilot) {
+    const policy = JSON.parse(readFileSync(new URL('text-inference-pilot.json', contracts), 'utf8'));
+    if (sample.model !== policy.model || Buffer.byteLength(sample.prompt) > policy.max_prompt_bytes ||
+        sample.max_output_tokens > policy.max_output_tokens ||
+        sample.delivery_window_secs < policy.min_delivery_window_secs ||
+        sample.delivery_window_secs > policy.max_delivery_window_secs ||
+        BigInt(sample.max_amount_atomic) < BigInt(policy.quote_amount_atomic)) {
+      throw new Error('The dedicated inference pilot sample exceeds the published quote limits.');
+    }
+    inference.inference_quote_limits = policy;
+  }
   return JSON.stringify(catalog, null, 2) + '\n';
 }
 
 try {
   const { values } = parseArgs({ options: {
     'text-inference-quotes': { type: 'boolean', default: false },
+    'dedicated-inference-pilot': { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
-    console.log(`Usage: node deploy/web/render-service-catalog.mjs [--text-inference-quotes]
+    console.log(`Usage: node deploy/web/render-service-catalog.mjs [--text-inference-quotes | --dedicated-inference-pilot]
 
 The default writes the checked-in catalog to stdout. Use the opt-in flag after
 verifying the staged v2 quote-only rollout. Render once and copy the same bytes
 to the staged web dist/contracts/services.json after build and the staged A2A
 release's contracts/services.json before startup.`);
   } else {
-    process.stdout.write(renderCatalog(values['text-inference-quotes']));
+    if (values['text-inference-quotes'] && values['dedicated-inference-pilot']) throw new Error('Choose one inference quote profile.');
+    process.stdout.write(renderCatalog(values['text-inference-quotes'], values['dedicated-inference-pilot']));
   }
 } catch (error) {
   console.error(error.message);

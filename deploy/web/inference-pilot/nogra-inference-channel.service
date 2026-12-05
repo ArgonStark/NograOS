@@ -1,0 +1,25 @@
+[Unit]
+Description=NograOS private quote-only inference worker channel
+
+[Service]
+User=nogra-inference
+Group=nogra-inference
+StateDirectory=nogra-inference
+StateDirectoryMode=0700
+EnvironmentFile=/etc/nogra-inference/channel.env
+ExecStartPre=/usr/bin/touch /var/lib/nogra-inference/orders.sqlite3
+ExecStart=/usr/bin/python3 -B /opt/nogra-inference/current/runtime/worker_channel.py --port 18876 serve /var/lib/nogra-inference/orders.sqlite3 --text-inference --capacity-window-seconds 120 --capacity-profile-sha256 a85e3e4a07693ab38599c993b9d25f796c6e56edd09b2cdca84a533bedd6b8f5
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

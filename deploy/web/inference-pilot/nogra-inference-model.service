@@ -1,0 +1,16 @@
+[Unit]
+Description=NograOS isolated Qwen3.5 2B quote model
+
+[Service]
+EnvironmentFile=%h/.config/nogra-inference/model.env
+ExecStartPre=/usr/bin/sha256sum --check --status ${NOGRA_INFERENCE_GGUF_CHECKSUM}
+ExecStart=/usr/bin/env ${NOGRA_INFERENCE_LLAMA_SERVER} -m ${NOGRA_INFERENCE_GGUF} --alias nogra-local --host 127.0.0.1 --port 18082 -c 4096 -np 1 -t 1 -tb 1 -ngl 0 --reasoning-format none --reasoning off
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+Nice=12
+CPUQuota=100%
+MemoryHigh=2500M
+MemoryMax=3G
+TasksMax=64
+UMask=0077

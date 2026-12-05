@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
-import { fetchDirectoryCatalog, inferenceQuote } from './catalog-client.mjs';
+import { fetchDirectoryCatalog, inferencePilotLimits, inferenceQuote } from './catalog-client.mjs';
 
 const ROOT = new URL('../../contracts/', import.meta.url);
 const RESULT = 'text-inference-result-v2.schema.json';
@@ -71,6 +71,13 @@ async function preflight(webOrigin, a2aOrigin, reference) {
     throw new PreflightError('inference_profile_unavailable');
   }
   const form = JSON.parse(sample);
+  const limits = service.inference_quote_limits;
+  if (limits !== undefined && (!isDeepStrictEqual(limits, inferencePilotLimits) || form.model !== limits.model ||
+      Buffer.byteLength(form.prompt) > limits.max_prompt_bytes || form.max_output_tokens > limits.max_output_tokens ||
+      form.delivery_window_secs < limits.min_delivery_window_secs || form.delivery_window_secs > limits.max_delivery_window_secs ||
+      BigInt(form.max_amount_atomic) < BigInt(limits.quote_amount_atomic))) {
+    throw new PreflightError('inference_profile_invalid');
+  }
   if (!isDeepStrictEqual(service.public_quote_v2, inferenceQuote) || service.purchase_enabled !== false ||
       service.public_invoke_enabled !== false || 'public_quote' in service || form.version !== 2 ||
       form.service_id !== service.id || service.input?.model !== form.model ||
@@ -88,7 +95,8 @@ async function preflight(webOrigin, a2aOrigin, reference) {
   return {
     scope: SCOPE, status: 'profile_ready', catalog_sha256: createHash('sha256').update(catalog).digest('hex'),
     service_id: service.id, mode: inferenceQuote.mode, purchase_enabled: false, public_invoke_enabled: false,
-    model: form.model, sample_max_output_tokens: form.max_output_tokens, max_output_tokens: 256,
+    model: form.model, sample_max_output_tokens: form.max_output_tokens, max_output_tokens: limits?.max_output_tokens ?? 256,
+    ...(limits && { limits }),
     quote_path: new URL(inferenceQuote.url).pathname, authorization: inferenceQuote.authorization,
     sample_order_path: '/contracts/' + inferenceQuote.sample_order, result_schema_path: '/contracts/' + RESULT,
     result_path_template: '/api/orders/{order_id}/result',
