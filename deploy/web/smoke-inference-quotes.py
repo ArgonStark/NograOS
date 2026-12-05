@@ -162,6 +162,7 @@ class InferenceQuoteRolloutSmoke(QuoteSmokeFixture):
 
             with self.watch(worker_port) as worker:
                 self.wait_for(lambda: self.live_offer(order["order_id"]), 12, "no measured offer", worker)
+                offer_checked_at = int(time.time())
                 status, ready = self.public_request(port, "/api/quotes", order=order)
                 self.assertEqual((status, ready["quote"], ready["order_id"]), (200, initial["quote"], order["order_id"]))
                 self.assertEqual(ready["inference_capacity"]["state"], "available")
@@ -191,6 +192,7 @@ class InferenceQuoteRolloutSmoke(QuoteSmokeFixture):
         self.assertIsNone(self.db.execute("SELECT 1 FROM deliveries WHERE order_id=?", (order["order_id"],)).fetchone())
         print(json.dumps({
             "amount_atomic": ready["quote"]["amount_atomic"], "deadline_unix_s": ready["quote"]["deadline_unix_s"],
+            "scope": "loopback_inference_capacity", "observed_at_unix_s": offer_checked_at, "status": ready["status"],
             "inference_capacity": ready["inference_capacity"], "after_heartbeat_stopped": expired["inference_capacity"],
             "v2_checkout_http_status": 503, "v1_quote_and_result_preserved": True, "rollback": "verified",
         }), flush=True)
