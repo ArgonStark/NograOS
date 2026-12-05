@@ -42,7 +42,7 @@ it("opens the market from the main page and leaves demo loads offline", async ()
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
   open("");
-  expect(await screen.findByRole("link", { name: "Market" })).toHaveAttribute("href", "?view=market");
+  expect(await screen.findByRole("link", { name: "Marketplace" })).toHaveAttribute("href", "?view=market");
   expect(fetcher).not.toHaveBeenCalled();
 });
 

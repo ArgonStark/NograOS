@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Brand } from "./components/Brand";
 import { CATALOG, cliExample, contractPath, publicInferenceQuote, readServices, type Service } from "./marketCatalog";
 import "./market.css";
 
@@ -151,13 +150,13 @@ export function Market() {
 
   return <div className="market-page">
     <main className="market-content">
-      <header className="market-intro">
+      <div className="market-intro">
         <div>
-          <Brand title="Market" />
+          <h1>Marketplace</h1>
           <p>Browse NograOS services, check where they run, and find their contracts.</p>
         </div>
         <nav className="market-links" aria-label="Market resources"><a href="?view=mission">Mission Control</a><a href="?view=identity">Agent identity</a><a href="?view=wallet">Wallet</a><a href={CATALOG}>Catalog JSON</a></nav>
-      </header>
+      </div>
       {failed ? <section className="card error" role="alert">
         <h2>Could not load the service catalog</h2>
         <button type="button" className="btn" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>

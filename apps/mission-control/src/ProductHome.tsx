@@ -21,7 +21,7 @@ export default function ProductHome({ download = publishedIso }: { download?: Pa
 
   useEffect(() => {
     const section = window.location.hash.slice(1);
-    if (section === "download" || section === "live-demo" || section === "first-mission") {
+    if (section === "download" || section === "live-demo" || section === "first-mission" || section === "system") {
       const target = document.getElementById(section);
       if (section === "first-mission") target?.focus({ preventScroll: true });
       target?.scrollIntoView?.();
