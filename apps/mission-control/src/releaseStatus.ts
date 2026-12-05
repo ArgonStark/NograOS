@@ -25,10 +25,10 @@ export type IsoDownload = {
 };
 
 export const publishedIso: IsoDownload = {
-  version: "RC7 · amd64",
-  url: "https://nograos.com/downloads/NograOS-RC7-22be99d-amd64.iso",
+  version: "RC8 · amd64",
+  url: "https://nograos.com/downloads/NograOS-RC8-efccf2e-amd64.iso",
   bytes: 2310733824,
-  sha256: "54c0c254ae9f28af17d250d17781ea9b2bee72943f83080e4afe97f2ff3470d8",
+  sha256: "4782bed4a8643a3cc77f83b7f861ae7997a7efcdfad8c56156d168951ac2d3ae",
 };
 
 export function usableIso(download: Partial<IsoDownload> | null): IsoDownload | null {
