@@ -1,0 +1,22 @@
+[Unit]
+Description=NograOS fixed public workflow physical worker
+Requires=nogra-public-demo-tunnel.service nogra-public-demo-model.service
+After=nogra-public-demo-tunnel.service nogra-public-demo-model.service
+
+[Service]
+EnvironmentFile=%h/.config/nogra-public-demo/model.env
+EnvironmentFile=%h/.config/nogra-public-demo/worker.env
+Environment=NOGRA_AGENT_MODEL=nogra-local NOGRA_AGENT_MODEL_PORT=18084
+Environment=PYTHONPATH=%h/.local/share/nogra-public-demo/current/workers/local
+WorkingDirectory=%h/.local/share/nogra-public-demo/current/workers/local
+ExecStart=/usr/bin/python3 -B ../../runtime/public_physical_demo.py --revision ${NOGRA_PUBLIC_DEMO_REVISION} --port 18890 worker
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+Nice=15
+RestrictAddressFamilies=AF_UNIX AF_INET
+TasksMax=32
+UMask=0077
+
+[Install]
+WantedBy=default.target

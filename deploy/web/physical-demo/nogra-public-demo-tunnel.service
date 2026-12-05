@@ -1,0 +1,10 @@
+[Unit]
+Description=NograOS public demo worker loopback tunnel
+
+[Service]
+EnvironmentFile=%h/.config/nogra-public-demo/tunnel.env
+ExecStart=/usr/bin/ssh -F %h/.config/nogra-public-demo/ssh.conf -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o RequestTTY=no -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:18890:127.0.0.1:18890 ${NOGRA_PUBLIC_DEMO_SSH_HOST}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077

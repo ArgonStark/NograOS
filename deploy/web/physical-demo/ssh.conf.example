@@ -1,0 +1,10 @@
+Host nogra-demo-queue
+    HostName REPLACE_WITH_APPROVED_QUEUE_HOST
+    User nogra-demo-tunnel
+    IdentityFile ~/.config/nogra-public-demo/tunnel_ed25519
+    UserKnownHostsFile ~/.config/nogra-public-demo/known_hosts
+    IdentitiesOnly yes
+    ControlMaster no
+    ControlPath none
+    BatchMode yes
+    StrictHostKeyChecking yes

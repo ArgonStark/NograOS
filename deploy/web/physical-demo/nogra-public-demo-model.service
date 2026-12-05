@@ -1,0 +1,16 @@
+[Unit]
+Description=NograOS fixed public demo local model
+
+[Service]
+EnvironmentFile=%h/.config/nogra-public-demo/model.env
+ExecStartPre=/usr/bin/sha256sum --check --status ${NOGRA_PUBLIC_DEMO_GGUF_CHECKSUM}
+ExecStart=/usr/bin/env ${NOGRA_PUBLIC_DEMO_LLAMA_SERVER} -m ${NOGRA_AGENT_GGUF} --alias nogra-local --host 127.0.0.1 --port 18084 -c 4096 -np 1 -t 1 -tb 1 -ngl 0 --reasoning-format none --reasoning off
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+Nice=15
+CPUQuota=100%
+MemoryHigh=2500M
+MemoryMax=3G
+TasksMax=64
+UMask=0077

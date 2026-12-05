@@ -1,0 +1,5 @@
+# Optional. Import inside the site block before the generic /api handler only after the staging checks pass.
+@physical_demo path /api/demo/status /api/demo/workflows /api/demo/workflows/*
+handle @physical_demo {
+	reverse_proxy 127.0.0.1:18890
+}
