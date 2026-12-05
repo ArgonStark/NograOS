@@ -147,7 +147,7 @@ class PublicContractTests(unittest.TestCase):
                         cwd=ROOT, input=response.read(), capture_output=True, check=True, timeout=5,
                     )
                 self.assertEqual(json.loads(result.stdout)[0]["amount"], "9007199254740993")
-                for private_path in ("/api/csv-offer", "/api/csv-orders"):
+                for private_path in ("/api/csv-offer", "/api/csv-orders", "/api/json-offer", "/api/json-orders"):
                     with self.assertRaises(HTTPError) as failure:
                         urlopen(origin + private_path, timeout=5)
                     self.assertEqual(failure.exception.code, 404)
@@ -167,7 +167,9 @@ class PublicContractTests(unittest.TestCase):
                                  INFERENCE_QUOTE, INFERENCE_RESULT} | EXAMPLES)
         for path in ("/contracts/service-profile/README.md", "/contracts/service-profile/test_profile.py",
                      CSV_SUMMARY_MANIFEST, "/contracts/csv-private-delivery.md", "/contracts/csv-demo-order.schema.json",
-                     "/contracts/csv-demo-result.schema.json", "/deploy/web/Caddyfile", "/runtime/serve.py",
+                     "/contracts/csv-demo-result.schema.json", "/contracts/json-normalize.service.json",
+                     "/contracts/examples/json-normalize.json", "/contracts/json-private-delivery.md",
+                     "/api/json-offer", "/api/json-orders", "/api/orders/json-demo-001/result", "/deploy/web/Caddyfile", "/runtime/serve.py",
                      "/api/orders/sample-001/result", "/api/csv-offer", "/api/csv-orders", "/.env"):
             with self.subTest(path=path):
                 with self.assertRaises(HTTPError) as failure:
