@@ -85,6 +85,7 @@ TOOLS = {t["id"]: t for t in (
                rows=wikipedia_search.LIMIT, response_bytes=wikipedia_search.MAX_RESPONSE_BYTES),
 )}
 ROLES = {tool: entry["role"] for tool, entry in TOOLS.items() if entry["scope"] == "mission"}
+SENTINEL_LOCAL_TOOLS = {"disk", "memory", "summary"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS supervisor_goals (
@@ -112,11 +113,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS supervisor_search USING fts5(goal);
 CREATE TABLE IF NOT EXISTS memory_task_scopes (
  mission INTEGER PRIMARY KEY REFERENCES supervisor_goals(id)
 );
+CREATE TABLE IF NOT EXISTS mission_sentinels (
+ mission INTEGER PRIMARY KEY REFERENCES supervisor_goals(id), state TEXT NOT NULL, reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mission_sentinels_single_arm ON mission_sentinels(state) WHERE state='armed';
 """
 
 
 class InvalidCapability(ValueError):
     """The plan or checkpoint requested a capability outside the mission grant."""
+
+
+class MissionAlreadyExecuting(ValueError):
+    """The owner's other socket request holds the mission execution lock."""
 
 
 def record_event(db, mission, kind, ordinal=None, reason=None):
@@ -252,11 +261,16 @@ def read_graph(db, mission):
 
 def revoke(db, mission, *, expired=False):
     reason = "Mission deadline expired." if expired else "Owner revoked this mission."
+    event_reason = "deadline_expired" if expired else "owner_revoked"
     with db:
         changed = db.execute("UPDATE supervisor_goals SET status='cancelled', error=?, document=NULL WHERE id=? "
                              "AND status NOT IN ('completed','cancelled','unsupported')", (reason, mission))
         if changed.rowcount:
-            record_event(db, mission, "cancelled", reason="deadline_expired" if expired else "owner_revoked")
+            record_event(db, mission, "cancelled", reason=event_reason)
+            stopped = db.execute("UPDATE mission_sentinels SET state='stopped',reason=? "
+                                 "WHERE mission=? AND state IN ('armed','fired')", (event_reason, mission))
+            if stopped.rowcount:
+                record_event(db, mission, "sentinel_stopped", reason=event_reason)
         db.execute("UPDATE supervisor_agents SET state='cancelled' WHERE mission=? AND state IN ('pending','running')",
                    (mission,))
     return snapshot(db, mission)
@@ -271,7 +285,7 @@ def execution_lock(db, mission):
         try:
             fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, mission)
         except BlockingIOError:
-            raise ValueError("Mission already executing.") from None
+            raise MissionAlreadyExecuting("Mission already executing.") from None
         yield
     finally:
         os.close(fd)
@@ -377,7 +391,7 @@ def wait_for_resources(db, mission, wait_deadline):
         time.sleep(min(remaining, mission_governor.POLL_SECONDS))
 
 
-def resume(db, mission):
+def resume(db, mission, *, from_sentinel=False):
     def record(stage, report):
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -398,6 +412,19 @@ def resume(db, mission):
             if not active(db, mission):
                 return snapshot(db, mission)
             state = snapshot(db, mission)
+            if from_sentinel:
+                if state["status"] not in {"new", "deferred"}:
+                    return state
+                fired = db.execute("UPDATE mission_sentinels SET state='fired',reason='model_idle' "
+                                   "WHERE mission=? AND state='armed'", (mission,))
+                if not fired.rowcount:
+                    return state
+                record_event(db, mission, "sentinel_triggered", reason="model_idle")
+            else:
+                stopped = db.execute("UPDATE mission_sentinels SET state='stopped',reason='manual_resume' "
+                                     "WHERE mission=? AND state='armed'", (mission,))
+                if stopped.rowcount:
+                    record_event(db, mission, "sentinel_stopped", reason="manual_resume")
             document, = db.execute("SELECT document FROM supervisor_goals WHERE id=?", (mission,)).fetchone()
             if state["status"] != "deferred":
                 db.execute("UPDATE supervisor_goals SET status='running',error='' WHERE id=?", (mission,))
@@ -470,6 +497,70 @@ def resume(db, mission):
         return snapshot(db, mission)
 
 
+def sentinel_status(db, mission):
+    if not db.execute("SELECT 1 FROM supervisor_goals WHERE id=?", (mission,)).fetchone():
+        raise ValueError("Unknown mission.")
+    row = db.execute("SELECT state,reason FROM mission_sentinels WHERE mission=?", (mission,)).fetchone()
+    state, reason = row or ("unarmed", None)
+    return {"mission_id": mission, "state": state, "source": "local_model_slot", "reason": reason}
+
+
+def arm_sentinel(db, mission):
+    if not mission_governor.linux_available():
+        raise ValueError("Sentinel requires the Linux resource governor.")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        state = snapshot(db, mission)
+        if (state["status"] not in {"new", "deferred"} or time.time() >= state["deadline"]
+                or not state["capabilities"]
+                or not SENTINEL_LOCAL_TOOLS.issuperset(state["capabilities"])
+                or db.execute("SELECT 1 FROM workspace_fixes WHERE mission=?", (mission,)).fetchone()):
+            raise ValueError("Create an active local agent mission before arming Sentinel.")
+        existing = sentinel_status(db, mission)
+        if existing["state"] == "armed":
+            return existing
+        if existing["state"] != "unarmed":
+            raise ValueError("This mission has already used its Sentinel trigger.")
+        if db.execute("SELECT 1 FROM mission_sentinels WHERE state='armed'").fetchone():
+            raise ValueError("Another mission is already armed.")
+        db.execute("INSERT INTO mission_sentinels VALUES (?,'armed',NULL)", (mission,))
+        record_event(db, mission, "sentinel_armed")
+        return sentinel_status(db, mission)
+
+
+def sentinel_tick():
+    if not mission_governor.linux_available():
+        return {"mission_id": None, "state": "unarmed"}
+    # Polling an owner session with no missions should never create its history.
+    try:
+        history = terminal.open_history(read_only=True)
+    except FileNotFoundError:
+        return {"mission_id": None, "state": "unarmed"}
+    with closing(history):
+        exists = history.execute("SELECT 1 FROM sqlite_schema WHERE name='mission_sentinels' AND type='table'").fetchone()
+        candidate = history.execute("SELECT mission FROM mission_sentinels WHERE state='armed'").fetchone() if exists else None
+    if candidate is None:
+        return {"mission_id": None, "state": "unarmed"}
+    mission, = candidate
+    reason = mission_governor.wait_reason()
+    with closing(terminal.open_history(existing=True)) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not active(db, mission):
+                return sentinel_status(db, mission)
+            if reason:
+                waiting = db.execute("UPDATE mission_sentinels SET reason=? WHERE mission=? AND state='armed' "
+                                     "AND reason IS NOT ?", (reason, mission, reason))
+                if waiting.rowcount:
+                    record_event(db, mission, "sentinel_waiting", reason=reason)
+                return sentinel_status(db, mission)
+        try:
+            resume(db, mission, from_sentinel=True)
+        except MissionAlreadyExecuting:
+            pass
+        return sentinel_status(db, mission)
+
+
 def dispatch(request):
     if not isinstance(request, dict) or request.get("version") != 1 or type(request["version"]) is not int:
         raise ValueError("Expected version 1.")
@@ -480,6 +571,7 @@ def dispatch(request):
     fields = {"create": {"goal","document","lifetime","allow_tools","memory_scope"}, "list": set(), "recall":{"query"},
               "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
               "mission.budget": {"mission_id"},
+              "sentinel.arm": {"mission_id"}, "sentinel.status": {"mission_id"}, "sentinel.tick": set(),
               "tools.list": set(), "model.status": {"output_tokens", "context", "prompt_tokens"},
               "memory.search": {"query","scope","mission_id"},
               "memory.forget": {"source","mission_id"}}
@@ -492,6 +584,8 @@ def dispatch(request):
         raise ValueError("Unknown method or argument.")
     if method == "mission.budget":
         return budgets(request.get("mission_id"))
+    if method == "sentinel.tick":
+        return sentinel_tick()
     if method == "model.status":
         return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS),
                                           request.get("context"), request.get("prompt_tokens", 0))
@@ -535,5 +629,7 @@ def dispatch(request):
             mission = request.get("mission_id")
             if type(mission) is not int or not 1 <= mission < 2**63-1:
                 raise ValueError("Invalid mission ID.")
-            return {"get":snapshot, "resume":resume, "cancel":revoke}[method](db, mission)
+            handler = {"get": snapshot, "resume": resume, "cancel": revoke,
+                       "sentinel.arm": arm_sentinel, "sentinel.status": sentinel_status}[method]
+            return handler(db, mission)
         return [snapshot(db, row[0]) for row in ids.fetchall()]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the owner's one-shot NograOS mission trigger
+Requires=nogra-supervisor.socket
+After=nogra-supervisor.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nogra-shell sentinel-tick
+TimeoutStartSec=390
+StandardOutput=null

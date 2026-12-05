@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the armed NograOS mission while the owner session is running
+
+[Timer]
+OnStartupSec=15s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

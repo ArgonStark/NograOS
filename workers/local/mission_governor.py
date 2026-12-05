@@ -13,8 +13,12 @@ WAIT_SECONDS = 30
 POLL_SECONDS = 0.5
 
 
+def linux_available():
+    return platform.system() == "Linux"
+
+
 def wait_reason(proc=Path("/proc"), mount=Path(capacity.CGROUP_MOUNT)):
-    if platform.system() != "Linux":
+    if not linux_available():
         return None
     try:
         port = int(os.environ.get("NOGRA_AGENT_MODEL_PORT", "8080"))
