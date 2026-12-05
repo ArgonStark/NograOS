@@ -61,6 +61,37 @@ try {
 } finally { db.close(); }
 '''
 
+VERIFY_EVIDENCE_BINDING_FIXTURE = '''
+import { readFileSync } from 'node:fs';
+import { providerReadiness } from './packages/payments/provider-readiness.ts';
+import { checkoutConfig } from './runtime/checkout-http.ts';
+import { inspectExtractionReadiness, openReadinessDatabase } from './runtime/extraction-readiness.ts';
+import { fixtureReadinessDependencies } from './runtime/extraction-readiness-fixture.ts';
+import { recordExtractionVerifyEvidence } from './runtime/extraction-verify-preflight.ts';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const checkout = checkoutConfig(process.env);
+const db = openReadinessDatabase(input.database);
+try {
+  if (input.envelope) {
+    // The test envelope has no transaction or signature bytes. Verification is injected.
+    const status = await recordExtractionVerifyEvidence(db, input.orderId, checkout, 'blocky402',
+      input.envelope, input.output, async () => ({isValid: true, payer: '0.0.91'}), 'hosted_verify_only');
+    console.log(JSON.stringify({status}));
+  } else {
+    let calls = 0;
+    const { read } = fixtureReadinessDependencies(input.observations, 'blocky402');
+    const report = await inspectExtractionReadiness(db, input.orderId, checkout, 'blocky402',
+      input.gateFile, { read, forCheckout: true, transportConfigured: true, providerCheck: async options => {
+        calls++;
+        return providerReadiness({...options, read: async () => Response.json({
+          kinds: [{ scheme: 'exact', x402Version: 2, network: 'hedera:mainnet', extra: { feePayer: checkout.feePayer } }],
+          signers: { 'hedera:*': [checkout.feePayer] },
+        })});
+      } });
+    console.log(JSON.stringify({report, calls}));
+  }
+} finally { db.close(); }
+'''
 
 class ExtractionReadinessTests(CapacityFixture):
     listening = checkout_fixture.CheckoutHttpTests.listening
@@ -268,6 +299,69 @@ class ExtractionReadinessTests(CapacityFixture):
         self.assertEqual(self.db.execute('SELECT count(*) FROM fixture_calls').fetchone(), (0,))
         print(json.dumps({'scope': 'fixture', 'unsigned_challenge': 402, 'verify_only_calls': 1,
                           'matched_challenge': 402, 'wrong_order_and_expiry': 503, 'settlements': 0}), flush=True)
+
+    def test_live_report_requires_current_hosted_challenge_evidence(self):
+        self.cli = ['node', 'runtime/checkout-http.ts', str(self.file), '0', '--challenge-only']
+        with self.listening(hosted=True) as preview:
+            status, headers, _ = self.send(preview, self.payment_path)
+        self.assertEqual(status, 402)
+        challenge = base64.b64decode(headers['payment-required'])
+        stored, = self.db.execute('SELECT quote FROM payment_orders WHERE order_id=?', (self.order_id,)).fetchone()
+        self.assertEqual(challenge, stored.encode())
+        terms = json.loads(challenge)
+        resource = terms['resource']['url']
+        envelope = base64.b64encode(json.dumps({'x402Version': 2, 'resource': terms['resource'],
+                                                 'accepted': terms['accepts'][0], 'payload': {}}).encode()).decode()
+        args = ['node', '--input-type=module', '-e', VERIFY_EVIDENCE_BINDING_FIXTURE]
+        inputs = {'database': str(self.file), 'orderId': self.order_id, 'output': str(self.evidence),
+                  'observations': str(self.observations_file), 'gateFile': str(self.gate_file)}
+
+        def run(**fields):
+            before = self.file.read_bytes()
+            observed = subprocess.check_output(args, cwd=ROOT, env=self.env, timeout=10,
+                                               input=json.dumps({**inputs, **fields}).encode())
+            self.assertEqual(self.file.read_bytes(), before)
+            self.assertNotIn(envelope.encode(), observed)
+            return json.loads(observed)
+
+        self.evidence.unlink()
+        self.assertEqual(run(envelope=envelope)['status'], 'evidence_saved')
+        evidence = json.loads(self.evidence.read_bytes())
+        self.assertEqual(self.evidence.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(evidence['scope'], 'hosted_verify_only')
+        self.assertEqual(evidence['challengeSha256'], hashlib.sha256(challenge).hexdigest())
+        self.assertEqual(evidence['resourceUrl'], resource)
+        self.assertEqual(evidence['proofSha256'], hashlib.sha256(envelope.encode()).hexdigest())
+        self.assertNotIn(envelope.encode(), self.evidence.read_bytes())
+
+        accepted = run()
+        self.assertEqual(accepted['calls'], 1)
+        self.assertEqual((accepted['report']['scope'], accepted['report']['gates']['provider']),
+                         ('live_read_only', 'ready'))
+        for private in (resource, evidence['challengeSha256'], evidence['proofSha256']):
+            self.assertNotIn(private, json.dumps(accepted['report']))
+        for key, value in [('scope', None), ('scope', 'fixture'), ('challengeSha256', '0' * 64),
+                           ('resourceUrl', checkout_fixture.ORIGIN + '/invalid'), ('proofSha256', None),
+                           ('proofSha256', 'a' * 64 + '\n')]:
+            with self.subTest(key=key, value=value):
+                changed = dict(evidence)
+                if value is None:
+                    changed.pop(key)
+                else:
+                    changed[key] = value
+                self.evidence.write_text(json.dumps(changed), encoding='utf-8')
+                refused = run()
+                self.assertEqual(refused['calls'], 0)
+                self.assertEqual(refused['report']['gates']['provider'], 'verify_evidence_mismatch')
+
+        self.evidence.write_text(json.dumps(evidence), encoding='utf-8')
+        with self.db:
+            self.db.execute('UPDATE payment_orders SET quote=? WHERE order_id=?',
+                            (stored + '\n', self.order_id))
+        staled = run()
+        self.assertEqual(staled['calls'], 0)
+        self.assertEqual(staled['report']['gates']['provider'], 'verify_evidence_mismatch')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM payment_attempts').fetchone(), (0,))
 
     def test_read_only_probe_names_each_gate_and_never_opens_or_creates_an_order(self):
         ready = self.inspect(0)

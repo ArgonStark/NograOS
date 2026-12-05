@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { readBuyerChallenge } from '../packages/payments/buyer-challenge.ts';
 import { previewCheckoutCapacity } from '../packages/payments/checkout-capacity.ts';
 import { InputError } from '../packages/payments/contribution-estimate.ts';
 import { exportQuoteAdmission, isQuoteOrderId } from '../packages/payments/quote-admission.ts';
@@ -55,6 +56,27 @@ export function extractionProviderTerms(admission: ReturnType<typeof exportQuote
     resultPath: `/api/orders/${orderId}/result` };
 }
 
+export function readExtractionChallenge(db: DatabaseSync, orderId: string): string | null {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='payment_orders' AND type='table'").get()) return null;
+  const row = db.prepare(`SELECT quote FROM payment_orders WHERE order_id=? AND typeof(quote)='text'
+    AND length(CAST(quote AS BLOB))<=49152`).get(orderId);
+  return typeof row?.quote === 'string' ? row.quote : null;
+}
+
+export function extractionPaymentResource(origin: string, orderId: string) {
+  return `${origin}/api/orders/${orderId}/payment`;
+}
+
+export function extractionChallengeRequirements(quote: string, resourceUrl: string, terms: ProviderTerms) {
+  try {
+    const response = new Response(null, { status: 402,
+      headers: { 'payment-required': Buffer.from(quote).toString('base64') } });
+    const requirements = readBuyerChallenge(response, { resourceUrl, orderId: terms.orderId, maxTinybar: terms.ceiling });
+    return requirements.amount === terms.amount && requirements.payTo === terms.recipient &&
+      requirements.extra.feePayer === terms.feePayer ? requirements : null;
+  } catch { return null; }
+}
+
 async function bounded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -86,7 +108,7 @@ async function readPublic(url: string, read: typeof fetch, timeoutMs: number) {
   } catch { return null; }
 }
 
-async function checkProvider(provider: Provider, checkout: Checkout, terms: ProviderTerms,
+async function checkProvider(provider: Provider, checkout: Checkout, terms: ProviderTerms, challenge: string | null,
                              evidenceFile: string | undefined, deps: Dependencies) {
   let verify = deps.providerCheck;
   if (!verify) {
@@ -103,9 +125,14 @@ async function checkProvider(provider: Provider, checkout: Checkout, terms: Prov
   try { evidence = JSON.parse(readEstimateFile(evidenceFile)); }
   catch { return 'verify_evidence_unreadable'; }
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) return 'verify_evidence_mismatch';
-  const scope = (evidence as { scope?: unknown }).scope;
-  if (deps.fixture ? scope !== 'fixture' : scope !== undefined && scope !== 'hosted_verify_only') {
-    return 'verify_evidence_mismatch';
+  const record = evidence as { scope?: unknown; challengeSha256?: unknown; resourceUrl?: unknown; proofSha256?: unknown };
+  if (record.scope !== (deps.fixture ? 'fixture' : 'hosted_verify_only')) return 'verify_evidence_mismatch';
+  if (!deps.fixture) {
+    const resourceUrl = extractionPaymentResource(checkout.origin, terms.orderId);
+    if (!challenge || record.challengeSha256 !== createHash('sha256').update(challenge).digest('hex') ||
+        record.resourceUrl !== resourceUrl || typeof record.proofSha256 !== 'string' ||
+        record.proofSha256.length !== 64 || !sha256.test(record.proofSha256) ||
+        !extractionChallengeRequirements(challenge, resourceUrl, terms)) return 'verify_evidence_mismatch';
   }
   try {
     const report = await bounded(deps.timeoutMs ?? 4500, () => verify({ provider,
@@ -155,7 +182,8 @@ function inspectLocalOrder(db: DatabaseSync, orderId: string, checkout: Checkout
     const quote = snapshot.quote;
     const capacityQuote = { orderId, amountAtomic: quote.amount_atomic, asset: quote.asset };
     const terms = extractionProviderTerms(admission, checkout);
-    return { order: 'ready', worker: previewCheckoutCapacity(db, capacityQuote, checkout.expectedProfileSha256), recovery, terms };
+    return { order: 'ready', worker: previewCheckoutCapacity(db, capacityQuote, checkout.expectedProfileSha256), recovery,
+      terms, challenge: readExtractionChallenge(db, orderId) };
   } finally { db.exec('ROLLBACK'); }
 }
 
@@ -188,7 +216,7 @@ export async function inspectExtractionReadiness(db: DatabaseSync, orderId: stri
     const [health, catalog, providerResult] = await Promise.all([
       readPublic(checkout.origin + '/healthz', read, timeoutMs),
       readPublic(checkout.origin + '/contracts/services.json', read, timeoutMs),
-      local?.terms ? checkProvider(provider, checkout, local.terms, config.verifyEvidenceFile, deps) : 'not_checked',
+      local?.terms ? checkProvider(provider, checkout, local.terms, local.challenge ?? null, config.verifyEvidenceFile, deps) : 'not_checked',
     ]);
     gates.catalog = !catalog ? 'catalog_unavailable' :
       createHash('sha256').update(catalog).digest('hex') === config.catalogSha256 ? 'ready' : 'catalog_mismatch';
@@ -200,6 +228,11 @@ export async function inspectExtractionReadiness(db: DatabaseSync, orderId: stri
       } catch { gates.health = 'health_unready'; }
     }
     gates.provider = providerResult;
+    if (!deps.fixture && providerResult === 'ready') {
+      try {
+        if (readExtractionChallenge(db, orderId) !== local?.challenge) gates.provider = 'verify_evidence_mismatch';
+      } catch { gates.provider = 'verify_evidence_mismatch'; }
+    }
     if (deps.forCheckout) {
       try { gates.approval = approval(readGateFile(configFile), orderId); }
       catch { gates.approval = 'config_unavailable'; }
