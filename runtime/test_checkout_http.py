@@ -35,9 +35,17 @@ const db = openCheckoutDatabase(file);
 db.exec('CREATE TABLE IF NOT EXISTS fixture_calls(operation TEXT)');
 const record = db.prepare('INSERT INTO fixture_calls VALUES (?)');
 const buyerKey = process.env.FIXTURE_BUYER_JWK;
+const verifyPort = process.env.FIXTURE_VERIFY_PORT;
 const verifySigned = buyerKey && createSignedBodyVerifier(
   async id => id === '0.0.91' ? createPublicKey({ format: 'jwk', key: JSON.parse(buyerKey) }) : null,
-  async () => ({ isValid: true, payer: '0.0.91' }),
+  async body => {
+    if (!verifyPort) return { isValid: true, payer: '0.0.91' };
+    const response = await fetch('http://127.0.0.1:' + verifyPort + '/verify', {
+      method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(3000),
+      headers: { 'content-type': 'application/json' },
+    });
+    return response.json();
+  },
 );
 const transactions = new WeakMap();
 const facilitator = {
@@ -314,9 +322,9 @@ class CheckoutHttpTests(CapacityFixture):
         for table in ("payment_attempts", "paid_deliveries", "deliveries"):
             self.assertEqual(self.db.execute(f"SELECT order_id FROM {table}").fetchall(), [(order_id,)], table)
 
-    def exercise_worker_claim(self, order, recipient, intake_bin, outputs):
+    def exercise_worker_claim(self, order, recipient, intake_bin, outputs,
+                              *, token="localSignedCheckoutFixture1234567890"):
         order_id = order["order_id"]
-        token = "localSignedCheckoutFixture1234567890"
         with loopback_server(worker_handler(self.file, token)) as port:
             self.assertIsNone(post(port, "claim", token, {}))  # Opt-in is server-side.
         handler = worker_handler(self.file, token, settled_recipient=recipient, intake_bin=intake_bin)
