@@ -52,8 +52,14 @@ def reply(instructions, text, schema, stage, record):
     instructions += '\nOutput JSON schema:\n' + json.dumps(schema, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     payload = terminal.structured_payload(instructions, text, schema, stage, model)
 
+    def weight_stat():
+        try:
+            return weights.stat()
+        except FileNotFoundError:
+            raise context_fit.Unavailable('weights_missing') from None
+
     def verify():
-        current = weights.stat()
+        current = weight_stat()
         if not os.path.samestat(identity, current) or identity.st_ctime_ns != current.st_ctime_ns:
             raise context_fit.Unavailable('weights_changed')
         model_context.check_server_path(port, weights)
@@ -63,7 +69,7 @@ def reply(instructions, text, schema, stage, record):
     phase = 'measurement'
     try:
         with extract.model_slot(port, exclusive=True):
-            identity = weights.stat()
+            identity = weight_stat()
             if not stat.S_ISREG(identity.st_mode):
                 raise context_fit.Unavailable('weights_not_regular')
             _, profile, memory = model_context.measure_profile(weights, port)
@@ -90,7 +96,8 @@ def reply(instructions, text, schema, stage, record):
             completed = usage['completion_tokens']
             if (response['model'] != model or choice['finish_reason'] != 'stop'
                     or choice['message']['role'] != 'assistant' or type(usage['prompt_tokens']) is not int
-                    or usage['prompt_tokens'] != count or type(completed) is not int or not 1 <= completed <= reserve):
+                    or usage['prompt_tokens'] != count or type(completed) is not int or not 1 <= completed <= reserve
+                    or type(usage['total_tokens']) is not int or usage['total_tokens'] != count + completed):
                 raise context_fit.Unavailable('unverified_model_usage')
             result = json.loads(choice['message']['content'], object_pairs_hook=terminal.unique_object)
             verify()
@@ -100,14 +107,17 @@ def reply(instructions, text, schema, stage, record):
     except Stopped:
         raise
     except FileNotFoundError:
-        reason = 'weights_missing'
+        reason = 'profile_files_unavailable'
     except extract.ModelSlotBusy:
         reason = 'slot_reserved'
     except TimeoutError:
         reason = phase + '_timeout'
     except context_fit.Unavailable as exc:
         reason = str(exc)
-    except (OSError, KeyError, ValueError, TypeError, IndexError, RecursionError, http.client.HTTPException):
+    except (ConnectionError, http.client.HTTPException):
+        reason = 'model_endpoint_unavailable'
+    except (OSError, KeyError, ValueError, TypeError, IndexError, RecursionError):
         reason = phase + '_unavailable'
-    save('unavailable', reason)
+    # A transport timeout cannot erase the prompt count observed immediately before dispatch.
+    save('fits' if reason == 'inference_timeout' else 'unavailable', reason)
     raise ValueError('Local structured model unavailable: ' + reason)

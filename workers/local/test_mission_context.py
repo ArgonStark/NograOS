@@ -1,8 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socketserver
 import tempfile
 import threading
 import unittest
@@ -55,7 +57,8 @@ class BudgetTests(unittest.TestCase):
             self.assertEqual(path, '/v1/chat/completions')
             return {'model':'nogra-local','choices':[{'finish_reason':'stop', 'message':{
                     'role':'assistant','content':json.dumps(self.answer)}}],
-                    'usage':{'prompt_tokens': self.prompt_count if self.usage is None else self.usage, 'completion_tokens':5}}
+                    'usage':{'prompt_tokens': self.prompt_count if self.usage is None else self.usage, 'completion_tokens':5,
+                             'total_tokens':self.prompt_count+5}}
         stack.enter_context(patch.object(context_fit, 'request_json', side_effect=endpoint))
 
     def test_exact_boundary_and_schema_are_in_submitted_prompt(self):
@@ -158,18 +161,34 @@ class BudgetTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('NOGRA_MISSION_CONTEXT_SMOKE') == '1', 'opt-in pinned loopback model')
 class RealBudgetTests(unittest.TestCase):
     def test_single_source_busy_recovery_and_long_summary(self):
-        with tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.dict(os.environ, {
+        with patch.object(socketserver, 'UnixStreamServer', socketserver.ThreadingUnixStreamServer), \
+                tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.dict(os.environ, {
                 'XDG_STATE_HOME':tmp,'XDG_RUNTIME_DIR':tmp}), owner_socket(Path(tmp)):
             call = mission_rpc.call
             port = int(os.environ.get('NOGRA_AGENT_MODEL_PORT','8080'))
             note = 'The greenhouse opens at noon.'
             mid = call('create', goal='Summarize the attached note with an exact supporting excerpt.',
                        document=note, allow_tools=['summary'])['mission_id']
-            with extract.model_slot(port):
-                self.assertEqual(call('resume', mission_id=mid)['status'], 'failed')
-                self.assertEqual(call('mission.budget', mission_id=mid)['stages'][0]['reason'], 'slot_reserved')
-            with patch.object(context_fit, 'request_json', wraps=REAL_REQUEST) as observed:
-                state = call('resume', mission_id=mid)
+            other = call('create', goal='Inspect the free space on the root disk.', allow_tools=['disk'])['mission_id']
+            reached, release = threading.Event(), threading.Event()
+
+            def hold_at_dispatch(port, path, *args, **kwargs):
+                if path == '/v1/chat/completions' and not reached.is_set():
+                    reached.set()
+                    if not release.wait(10):
+                        raise TimeoutError
+                return REAL_REQUEST(port, path, *args, **kwargs)
+
+            with patch.object(context_fit, 'request_json', side_effect=hold_at_dispatch) as observed, ThreadPoolExecutor(1) as pool:
+                first = pool.submit(call, 'resume', mission_id=mid)
+                try:
+                    self.assertTrue(reached.wait(15))
+                    self.assertEqual(call('resume', mission_id=other)['status'], 'failed')
+                    self.assertEqual(call('mission.budget', mission_id=other)['stages'][0]['reason'], 'slot_reserved')
+                finally:
+                    release.set()
+                state = first.result(timeout=90)
+            self.assertEqual(call('resume', mission_id=other)['status'], 'completed')
             template = [args.args[2] for args in observed.call_args_list if args.args[1] == '/apply-template'][-1]
             self.assertEqual(state['status'], 'completed', state['error'])
             child, = state['agents']
@@ -201,7 +220,7 @@ class RealBudgetTests(unittest.TestCase):
                 self.fail('Could not construct an exact boundary on this tokenizer.')
 
             edges = []
-            for target in (3840, 3841):
+            for target in (3841, 3840):
                 with extract.model_slot(port, exclusive=True):
                     source = source_of_size(target)
                 edge = call('create', goal='Summarize the attached source.', document=source,
@@ -209,7 +228,11 @@ class RealBudgetTests(unittest.TestCase):
                 edge_state = call('resume', mission_id=edge)
                 budget = call('mission.budget', mission_id=edge)['stages'][-1]
                 self.assertEqual(budget['prompt_tokens'], target)
-                self.assertEqual(budget['reason'], 'usage_verified' if target == 3840 else 'prompt_plus_reserve_exceeds_context')
+                if target == 3840:
+                    self.assertEqual(budget['decision'], 'fits')
+                    self.assertIn(budget['reason'], ('usage_verified', 'inference_timeout'))
+                else:
+                    self.assertEqual((budget['reason'], budget['completion_tokens']), ('prompt_plus_reserve_exceeds_context', None))
                 edges.append((target, budget['reason'], edge_state['status']))
             print(json.dumps({'one_source': [(s['stage'],s['prompt_tokens'],s['completion_tokens']) for s in small['stages']],
                               'over_budget':row, 'after_busy':state['status'], 'edges':edges}))

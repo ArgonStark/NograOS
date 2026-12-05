@@ -361,8 +361,10 @@ The measured profile has 4096 context tokens and these calls reserve 256 for out
 `usage_verified` means the returned prompt count matched the preflight and the completed
 output stayed within the reserve.
 
-An oversize request records `exceeds` and skips generation. A missing/busy profile, timeout
-or mismatched usage records `unavailable` with its reason. The RPC keeps counts, decision,
+An oversize request records `exceeds` and skips generation. A missing/busy profile, measurement
+timeout or mismatched usage records `unavailable` with its reason. An inference I/O timeout
+keeps the measured `fits` decision with reason `inference_timeout` and null completion tokens.
+Fitting the context window alone does not establish completion within the server's I/O timeout. The RPC keeps counts, decision,
 reason and profile identity; it omits prompts, source excerpts and token IDs. Legacy
 unconfigured/custom-alias calls retain their prior behavior and report `unmeasured`.
 The manifest grants, saved attachments and exact-evidence check still govern a summary.
