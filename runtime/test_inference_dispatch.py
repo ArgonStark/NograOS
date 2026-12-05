@@ -20,6 +20,7 @@ import quote_http
 import serve
 import worker_channel
 import context_fit
+import order_status
 from test_buyer_gateway import GATEWAY
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -353,6 +354,15 @@ class InferenceDispatchTests(InferenceDispatchFixture):
         result = {"version": 2, "service_id": "text-inference", "order_id": self.id, "model": "nogra-local",
                   "output_text": TEXT, "usage": USAGE, "output_sha256": hashlib.sha256(TEXT.encode()).hexdigest()}
         self.assertEqual(self.http(self.quote, "GET", self.result_path, BUYER), (200, result))
+        view = order_status.project(self.db, self.id)
+        self.assertEqual((view["stage"], view["settlement"]["transaction_id"]), ("delivered", TX))
+        self.assertEqual((view["admission_binding"], view["buyer_binding"]), ("exact", "exact"))
+        self.assertEqual(view["delivery"]["output_sha256"], result["output_sha256"])
+        self.assertEqual(view["delivery"]["consumption"], USAGE)
+        self.assertEqual(view["recovery"], "none")
+        self.assertFalse(view["economics"]["sale_recognized"])
+        for private in (TEXT, self.order["prompt"], BUYER, self.profile):
+            self.assertNotIn(private, json.dumps(view))
         with self.running_gateway(primary, inference_intake_port=self.quote) as (port, checkout):
             self.assertEqual(self.public_request(port, self.result_path, method="GET"), (200, result))
             self.assertEqual(self.public_request(port, self.result_path, method="GET", buyer="cb" * 32)[0], 404)

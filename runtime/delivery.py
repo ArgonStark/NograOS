@@ -377,7 +377,18 @@ def main():
     run.add_argument("--model", required=True)
     run.add_argument("--port", type=int, default=8080)
     run.add_argument("--worker", default="local")
+    status = sub.add_parser("status", help="private read-only seller projection for one order")
+    status.add_argument("order_id")
     args = parser.parse_args()
+    if args.action == "status":
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.order_id):
+            raise ValueError("invalid order ID")
+        from order_status import project
+        with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.execute("BEGIN")
+            view = project(db, args.order_id)
+        print(json.dumps(view if view else {"order_id": args.order_id, "stage": "unknown"}))
+        return 0 if view else 2
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=rw", uri=True)) as db:
         db.execute("PRAGMA foreign_keys=ON")
         if args.action == "recover-settled":
