@@ -31,6 +31,7 @@ export function MissionView({ snapshot: s, source, onOpenResult, openingResult =
   const delivery = deliveryOf(s);
   const payment = paymentOf(s);
   const plain = reasonText(s.guard.reason);
+  const decision = Object.prototype.hasOwnProperty.call(DECISION_LABEL, s.guard.decision) ? DECISION_LABEL[s.guard.decision] : s.guard.decision;
   const firstStep = s.steps[0]?.at_unix_s ?? null;
 
   return (
@@ -56,17 +57,27 @@ export function MissionView({ snapshot: s, source, onOpenResult, openingResult =
             )}
           </p>
         </div>
+        <dl className="mission-signals">
+          <div><Row k="Recorded steps">{s.steps.length}</Row></div>
+          <div><Row k="Quoted network">{s.quote?.network ?? "No quote"}</Row></div>
+          <div><Row k="Worker assignment">{s.worker ?? "Unassigned"}</Row></div>
+        </dl>
       </header>
       {source.kind === "demo" && (
         <p className="banner" role="note">
           Demo data. These missions are made up and are not live orders. No payment was made.
         </p>
       )}
+      <nav className="mission-sections" aria-label="Mission sections">
+        <a href="#mission-decision">Guard &amp; quote</a>
+        <a href="#mission-delivery">Payment &amp; delivery</a>
+        <a href="#mission-timeline">Timeline</a>
+      </nav>
 
-      <div className="cards">
+      <div className="cards" id="mission-decision">
         <section className="card" aria-labelledby="guard-h">
           <h3 id="guard-h">Why this decision</h3>
-          <p className="big">{Object.prototype.hasOwnProperty.call(DECISION_LABEL, s.guard.decision) ? DECISION_LABEL[s.guard.decision] : s.guard.decision}</p>
+          <p className="big">{decision}</p>
           <p>{plain ?? "No plain-language text is known for this reason code."}</p>
           <p className="muted">
             Reason code: <code>{s.guard.reason}</code>
@@ -96,7 +107,7 @@ export function MissionView({ snapshot: s, source, onOpenResult, openingResult =
       </div>
 
       {s.model_context && <ModelContextView check={s.model_context} source={source} />}
-      <section className="card" aria-labelledby="life-h">
+      <section className="card" id="mission-delivery" aria-labelledby="life-h">
         <h3 id="life-h">Quote, payment and delivery</h3>
         <p className="muted">These are three separate events. One does not imply another.</p>
         <ol className="life">
@@ -174,8 +185,8 @@ export function MissionView({ snapshot: s, source, onOpenResult, openingResult =
         )}
       </section>
 
-      <section className="card" aria-labelledby="steps-h">
-        <h3 id="steps-h">Steps</h3>
+      <section className="card" id="mission-timeline" aria-labelledby="steps-h">
+        <h3 id="steps-h">Timeline</h3>
         {s.steps.length === 0 ? (
           <p className="muted">No steps recorded.</p>
         ) : (

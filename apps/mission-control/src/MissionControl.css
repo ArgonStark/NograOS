@@ -1,0 +1,104 @@
+.mission-console {
+  --paper: #0c1222;
+  --card: #131d30;
+  --line: #2a3952;
+  --field: #5c6e8f;
+  --ink: #edf2ff;
+  --muted: #a9b8d2;
+  --accent: #82aaff;
+  --accent-hover: #a5b4fc;
+  --on-accent: #09142d;
+  --ai: #b6baff;
+  --wait: #f7ce86;
+  --wait-bg: #34281d;
+  --wait-line: #70512b;
+  --bad: #ffafb5;
+  --bad-bg: #3a202e;
+  --bad-line: #784052;
+  --good: #8fe8bf;
+  --good-bg: #133529;
+  --neutral-bg: #23314b;
+  min-height: calc(100vh - 68px);
+  color: var(--ink);
+  color-scheme: dark;
+  background: radial-gradient(ellipse at 82% 0, #1d2b4a 0, transparent 37rem), var(--paper);
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.mission-console .shell { max-width: 1160px; padding-block: 34px 60px; }
+.mission-console .top { align-items: center; margin-bottom: 28px; }
+.mission-console .top h1 { font-weight: 720; letter-spacing: -.045em; }
+.mission-console .top-actions { flex-wrap: wrap; }
+.mission-console .top-actions a { color: var(--accent); }
+.mission-console .mission-source-link { display: none; }
+.mission-console .top-actions .btn { background: var(--neutral-bg); color: var(--ink); border: 1px solid var(--field); }
+.mission-console .top-actions .btn:hover { border-color: var(--accent); }
+.mission-console .layout { grid-template-columns: minmax(0, 266px) minmax(0, 1fr); gap: 20px; }
+.mission-console .side { gap: 20px; }
+.mission-console :is(.runtime-form, .list) {
+  background: #10192a;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  padding: 14px;
+}
+.mission-console .runtime-form label { color: var(--muted); font-size: .86rem; }
+.mission-console .runtime-form .btn { padding-inline: 12px; }
+.mission-console .list-title { font-size: .78rem; font-weight: 720; }
+.mission-console .item { font-size: .89rem; padding: 9px 12px; }
+.mission-console .item[aria-current="true"] { background: #1b2b50; }
+.mission-console .item-blurb { font-size: .8rem; }
+.mission-console .mission-workspace { min-width: 0; }
+.mission-console .mission-head {
+  background: radial-gradient(ellipse at 100% 0, #263a68 0, transparent 80%), #152136;
+  border: 1px solid #344a70;
+  border-radius: 19px;
+  padding: clamp(16px, 3vw, 26px);
+}
+.mission-console .mission-head > div { min-width: 0; }
+.mission-console .order-id { overflow-wrap: anywhere; letter-spacing: -.025em; }
+.mission-console .mission-head .mono { margin-top: 6px; }
+.mission-console .head-side { justify-items: start; }
+.mission-console .mission-signals {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 2px;
+}
+.mission-console .mission-signals > div { padding: 10px 12px; border: 1px solid #3a4c73; border-radius: 11px; background: #101b31; }
+.mission-console .mission-signals dt { color: var(--muted); font-size: .76rem; }
+.mission-console .mission-signals dd { font-weight: 630; font-size: .91rem; overflow-wrap: anywhere; }
+.mission-console .mission-sections { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.mission-console .mission-sections a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding-inline: 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: .85rem;
+}
+.mission-console .mission-sections a:hover { border-color: var(--accent); }
+.mission-console .card { box-shadow: 0 9px 26px #050b1624; }
+.mission-console .card h3 { color: var(--ink); font-size: .93rem; text-transform: none; letter-spacing: 0; }
+.mission-console .card .big { font-size: 1.05rem; }
+.mission-console :is(.cards, .card) { scroll-margin-block-start: 16px; }
+
+@media (max-width: 820px) {
+  .mission-console .layout { grid-template-columns: minmax(0, 1fr); }
+  .mission-console .mission-source-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .mission-console .side { grid-row: 2; }
+  .mission-console .list ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mission-console .item { height: 100%; }
+}
+
+@media (max-width: 460px) {
+  .mission-console .shell { padding-block-start: 22px; }
+  .mission-console .top { margin-bottom: 16px; }
+  .mission-console .mission-signals, .mission-console .list ul { grid-template-columns: minmax(0, 1fr); }
+  .mission-console .mission-signals > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .mission-console .facts { grid-template-columns: minmax(90px, .75fr) minmax(0, 1fr); }
+}
