@@ -2,11 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import order from "../../../contracts/examples/order.json";
 import result from "../../../contracts/examples/result.json";
+import { publishedIso, verifiedBoot } from "./releaseStatus";
 import "./DesktopDemo.css";
 
-type App = "terminal" | "wallet" | "permissions";
+type App = "terminal" | "wallet" | "permissions" | "graph";
 type IconName = App | "grid" | "close" | "out" | "arrow";
-const labels = { terminal: "Agent Terminal", wallet: "Wallet", permissions: "Tool permissions" };
+const labels = { terminal: "Agent Terminal", wallet: "Wallet", permissions: "Tool permissions", graph: "Agent Graph" };
 const apps = Object.keys(labels) as App[];
 const grantableTools = [
   { id: "disk", label: "Disk", detail: "Read available disk space." },
@@ -18,6 +19,7 @@ function Icon({ name }: { name: IconName }) {
     terminal: <><path d="m5 7 5 5-5 5m8 0h6" /></>,
     wallet: <><path d="M4 7V5.5L16 3l2 4M3 7h17v13H3zm17 4h-6v5h6" /><circle cx="16.5" cy="13.5" r=".7" /></>,
     permissions: <><path d="m12 3 7 3v5c0 4-2.5 7.5-7 10-4.5-2.5-7-6-7-10V6z" /><path d="m9 12 2 2 4-4" /></>,
+    graph: <><circle cx="6" cy="6" r="2.2" /><circle cx="18" cy="8" r="2.2" /><circle cx="10" cy="18" r="2.2" /><path d="M8 7l8 1M7 8l2.5 8M16.5 10 11.5 16" /></>,
     grid: <>{[5, 14].flatMap(x => [5, 14].map(y => <rect key={x + "-" + y} x={x} y={y} width="5" height="5" rx="1" />))}</>,
     close: <path d="m6 6 12 12M18 6 6 18" />,
     out: <path d="M9 5H5v14h14v-4M13 5h6v6m0-6-9 9" />,
@@ -83,6 +85,71 @@ function ToolPermissions() {
       <div><dt>Spend</dt><dd>0 tinybar</dd></div>
     </dl>
   </div>;
+}
+
+type Phase = "waiting" | "active" | "done";
+const phaseText: Record<Phase, string> = { waiting: "Waiting", active: "Running", done: "Done" };
+
+function AgentGraph({ step, inspect }: { step: number; inspect: (id: App) => void }) {
+  const total = order.documents.length;
+  const running = step > 0 && step <= total;
+  const done = step > total;
+  const nodes: { key: string; detail: string; phase: Phase; app: App }[] = [
+    { key: "Shell goal", detail: order.question, phase: step ? "done" : "waiting", app: "terminal" },
+    { key: "Agent Graph", detail: `Plan: read ${total} documents, cite literal evidence`, phase: step ? "done" : "waiting", app: "graph" },
+    { key: "Tool", detail: running ? `Document read · ${order.documents[step - 1].id}.txt` : done ? `Document read · ${total}/${total} files` : "Document read · not started",
+      phase: running ? "active" : done ? "done" : "waiting", app: "permissions" },
+    { key: "Guard", detail: "External transfer blocked · Spend 0 tinybar", phase: done ? "done" : running ? "active" : "waiting", app: "permissions" },
+  ];
+  return <div className="nd-content nd-graph">
+    <p className="nd-sample">Sample mission · fixture data · browser sandbox only</p>
+    <h2>Agent Graph</h2>
+    <ol className="nd-nodes" aria-label="Mission graph">
+      {nodes.map(node => <li key={node.key} className={"nd-node nd-" + node.phase}>
+        <button onClick={() => inspect(node.app)} aria-label={"Inspect " + node.key}>
+          <span className="nd-node-head"><strong>{node.key}</strong><em>{phaseText[node.phase]}</em></span>
+          <small>{node.detail}</small>
+        </button>
+      </li>)}
+    </ol>
+    <section className="nd-card" aria-label="Market quote">
+      <h3>Market quote</h3>
+      <p>No quote is requested in this sample. Live quotes and identity checks happen only in their real views.</p>
+      <div className="nd-card-links">
+        <a className="nd-link" href="?view=market">Open Market <Icon name="out" /></a>
+        <a className="nd-link" href="?view=identity">Open Identity <Icon name="out" /></a>
+      </div>
+    </section>
+    <section className="nd-card" aria-label="Receipts">
+      <h3>Receipts</h3>
+      {done ? <ul className="nd-receipts">{result.rows.map(row => <li key={row.id}>
+        <code>{row.id}.txt</code><span>{row.answer ?? "null · no evidence"}</span><small>Local sample receipt · not on-chain</small>
+      </li>)}</ul> : <p>Receipts appear after the sample mission completes.</p>}
+    </section>
+  </div>;
+}
+
+function Sidebar({ step, open }: { step: number; open: (id: App) => void }) {
+  const total = order.documents.length;
+  const state = step === 0 ? "Ready" : step > total ? "Complete" : `Step ${step}/${total}`;
+  return <aside className="nd-side" aria-label="Mission sidebar">
+    <h2>Mission</h2>
+    <p className="nd-side-state">Sample mission <b>{state}</b></p>
+    <div className="nd-side-list">
+      <button onClick={() => open("terminal")}>Shell goal</button>
+      <button onClick={() => open("graph")}>Graph & receipts</button>
+      <button onClick={() => open("permissions")}>Tool & Guard</button>
+      <button onClick={() => open("wallet")}>Read-only wallet</button>
+    </div>
+    <section className="nd-release" aria-label="Live release">
+      <h2>Live release</h2>
+      <p><b>{verifiedBoot.candidate}</b> · {verifiedBoot.platform}</p>
+      <p className="nd-side-note">{verifiedBoot.summary}</p>
+      <a className="nd-link" href={verifiedBoot.report}>Verified boot report <Icon name="out" /></a>
+      <a className="nd-link" href={publishedIso.url}>Download {publishedIso.version} ISO <Icon name="out" /></a>
+      <p className="nd-side-note"><abbr title={publishedIso.sha256}>SHA-256</abbr> {publishedIso.sha256.slice(0, 12)}…</p>
+    </section>
+  </aside>;
 }
 
 type Point = { x: number; y: number };
@@ -155,9 +222,17 @@ export default function DesktopDemo() {
     terminal: <Terminal step={step} run={() => setStep(1)} />,
     wallet: <Wallet />,
     permissions: <ToolPermissions />,
+    graph: <AgentGraph step={step} inspect={open} />,
   };
   return <main className="nd-desktop" aria-label="NograOS browser desktop" onKeyDown={keyDown}>
-    <header className="nd-panel"><div className="nd-brand"><span className="nd-brandmark" aria-hidden="true" />NograOS</div><span className="nd-tag">Browser demo</span><a className="nd-exit" href="./">Exit demo <Icon name="out" /></a></header>
+    <header className="nd-panel">
+      <div className="nd-brand"><span className="nd-brandmark" aria-hidden="true">N</span>NograOS</div>
+      <span className="nd-tag">Browser demo</span>
+      <span className="nd-sys">GNOME {verifiedBoot.candidate} · Browser walkthrough</span>
+      <a className="nd-exit" href="./">Exit demo <Icon name="out" /></a>
+    </header>
+    <div className="nd-body">
+    <Sidebar step={step} open={open} />
     <div className="nd-stage" ref={stage}>
       <div className="nd-wallpaper" aria-hidden="true"><i /><i /><i /></div>
       <div className="nd-wall-brand" aria-hidden="true"><img src="/brand/nogra-mark.svg" alt="" onError={e => { e.currentTarget.hidden = true; }} /><span>NograOS</span></div>
@@ -172,6 +247,7 @@ export default function DesktopDemo() {
         </div>
         {content[id]}
       </section>)}
+    </div>
     </div>
     <footer className="nd-footer">
       <div className="nd-dock-area">
