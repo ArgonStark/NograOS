@@ -17,6 +17,7 @@ it("uses the published ISO, release report, screenshot and SHA-256", async () =>
   expect(install.getByRole("link", { name: "Download ISO" })).toHaveAttribute("href", publishedIso.url);
   expect(install.getByRole("link", { name: /release notes and boot report/ })).toHaveAttribute("href", verifiedBoot.report);
   expect(install.getByRole("img", { name: bootCapture.alt })).toBeVisible();
+  expect(install.getByText(`${publishedIso.version} · ${publishedIso.bytes.toLocaleString("en-US")} bytes`)).toBeVisible();
   expect(install.getByText(publishedIso.sha256)).toBeVisible();
   const filename = new URL(publishedIso.url).pathname.split("/").pop();
   expect(install.getByText("sha256sum '" + filename + "'")).toBeVisible();

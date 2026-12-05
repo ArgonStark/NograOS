@@ -1,20 +1,20 @@
-import capture from "./media/gnome-rc6-branded.webp?inline";
+import capture from "./media/gnome-rc7-branded.webp?inline";
 
 const source = "https://github.com/ArgonStark/NograOS";
 
 export const verifiedBoot = {
-  candidate: "RC6",
-  report: source + "/releases/tag/rc6-84f77ed",
+  candidate: "RC7",
+  report: source + "/blob/main/os/live/releases/rc7-22be99d.md",
   platform: "Debian 13 · GNOME · amd64",
-  summary: "The branded GNOME desktop passed live boot, installation and restart from disk in BIOS and UEFI virtual machines.",
+  summary: "RC7 passed live boot, installation and restart from the installed disk with the ISO removed in BIOS and UEFI virtual machines.",
 };
 
 // Keep the capture's own candidate label when the newest verified report changes.
 export const bootCapture = {
-  candidate: "RC6",
+  candidate: "RC7",
   url: capture,
-  alt: "NograOS RC6 GNOME overview with the NograOS wallpaper and application dock",
-  filename: "nograos-rc6-gnome-session.webp",
+  alt: "NograOS RC7 in a virtual machine with the dark GNOME overview, NograOS wallpaper and application dock",
+  filename: "nograos-rc7-gnome-session.webp",
 };
 
 export type IsoDownload = {
@@ -25,10 +25,10 @@ export type IsoDownload = {
 };
 
 export const publishedIso: IsoDownload = {
-  version: "RC6 · amd64",
-  url: "https://nograos.com/downloads/NograOS-RC6-84f77ed-amd64.iso",
+  version: "RC7 · amd64",
+  url: "https://nograos.com/downloads/NograOS-RC7-22be99d-amd64.iso",
   bytes: 2310733824,
-  sha256: "c86b60a89c9b288abfe350addd6367ec9c438a912653e8739923e28b32bb170e",
+  sha256: "54c0c254ae9f28af17d250d17781ea9b2bee72943f83080e4afe97f2ff3470d8",
 };
 
 export function usableIso(download: Partial<IsoDownload> | null): IsoDownload | null {

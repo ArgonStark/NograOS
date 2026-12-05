@@ -75,7 +75,7 @@ export default function ProductDocs() {
                 {iso ? (
                   <div className="docs-download">
                     <a className="docs-primary" href={iso.url}>Download ISO <span aria-hidden="true">↓</span></a>
-                    <span>{iso.version} · {(iso.bytes / 1e9).toFixed(2)} GB</span>
+                    <span>{iso.version} · {iso.bytes.toLocaleString("en-US")} bytes</span>
                   </div>
                 ) : <p>Public ISO download pending verification.</p>}
                 <a className="docs-text-link" href={verifiedBoot.report}>{verifiedBoot.candidate} release notes and boot report <span aria-hidden="true">↗</span></a>
@@ -102,7 +102,7 @@ export default function ProductDocs() {
                 <pre><code>{`sha256sum '${isoFilename.replaceAll("'", "'\\''")}'`}</code></pre>
               </>
             )}
-            <p>Attach the verified ISO to an amd64 virtual machine or boot it from an installer USB. Choose the live session first to try the desktop and check your hardware.</p>
+            <p>Attach the verified ISO to an amd64 virtual machine or boot it from a USB drive. Choose <strong>Live system</strong> to try the desktop without installing. Choose <strong>Debian Installer</strong> when you are ready to install and review the target disk and partition changes before confirming.</p>
           </section>
 
           <section id="first-mission" tabIndex={-1} aria-labelledby="docs-mission-title">
