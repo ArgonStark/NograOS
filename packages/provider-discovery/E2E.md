@@ -36,7 +36,7 @@ node packages/provider-discovery/explorer-cli.ts nograos.eth --out packages/prov
 node packages/provider-discovery/explorer-cli.ts --replay packages/provider-discovery/samples/nograos-eth-proof.json         # exit 0, "replay": "match"
 ```
 
-The saved sample is block 26563572 (2026-12-05T11:07:47Z), canonical after all reads. The name has a resolver, an address record and an owner. `agent-context`, `agent-endpoint[a2a|mcp|web]` and ENSIP-25 are absent, so the proof is `incomplete` (exit 3). The ENS records have not been published yet; nothing here claims they are. An earlier sample at block 26562126 was replaced by this one.
+The saved samples are block 26563850 (2026-12-05T12:03:23Z), one fixed block for both the proof and the ownership read, canonical after all reads. The name has a resolver, an address record and an owner. `agent-context`, `agent-endpoint[a2a|mcp|web]` and ENSIP-25 are absent, so the proof is `incomplete` (exit 3). The ENS records have not been published yet; nothing here claims they are. An earlier sample at block 26562126 was replaced by this one.
 
 Controls: a moved canonical hash gives `unknown` (exit 4) for the build and for the replay of the same data; an invalid Agent Card (empty JSON, array-wrapped URL, mode without a media type, unsupported version) is `invalid` and keeps the link incomplete; a short or chain-only ERC-7930 registry is `inconsistent` with exit 1 and no lookup.
 

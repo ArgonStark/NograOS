@@ -1,7 +1,7 @@
 {
   "name": "nograos.eth",
   "node": "0x5a53eb9318da3259537a65d6a888ae24742553dcd0c40b1f57f484d47c73b96b",
-  "block": "26563571",
+  "block": "26563850",
   "ensv2": {
     "eth_registry": "0xf60aba43e1f7f3dab1186ff03b561401c9df85e2",
     "owner": {
@@ -41,8 +41,9 @@
     "state": "present",
     "value": "0xdC848f8Ce25BFAdD7105DD902BcB162f656Cf044"
   },
-  "block_hash": "0xc7e161846d9eee33e1c499e9a331cff667cff39578ef578cf3fcdb294e15fdb3",
-  "block_timestamp_utc": "2026-12-05T11:07:35.000Z",
+  "status": "owned",
+  "block_hash": "0x01fa282a06db84034d95d1722af8b2b26629237589d960e27154fdbe438b9677",
+  "block_timestamp_utc": "2026-12-05T12:03:23.000Z",
   "still_canonical": true,
   "budget": {
     "spent_tinybar": "0",

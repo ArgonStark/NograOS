@@ -2,7 +2,7 @@
 
 Read-only. Ethereum mainnet, no wallet, no signature, no write; nothing on the name or its records was changed. Read on 2026-12-05 with the public RPC `https://ethereum-rpc.publicnode.com` (or `ENS_RPC_URL`). The three sections below are kept apart on purpose: what the chain says, what an HTTPS request saw, and what is still missing.
 
-Pinned block for every on-chain line: **26563572**, hash `0x89e11f59b4e57d6b65620605152f14f71bf1f7fb3022b888b34ab1f175192d3d`, 2026-12-05T11:07:47Z, canonical after all reads (`samples/nograos-eth-proof.json`). Ownership was read at its own block, **26563567** (`samples/nograos-eth-ownership.json`).
+Pinned block for every on-chain line: **26563850**, hash `0x01fa282a06db84034d95d1722af8b2b26629237589d960e27154fdbe438b9677`, 2026-12-05T12:03:23Z, canonical after all reads. The proof (`samples/nograos-eth-proof.json`) and the ownership read (`samples/nograos-eth-ownership.json`) are both at this block and this hash.
 
 ## 1. On chain: resolver and ownership
 
@@ -19,7 +19,7 @@ ENSv2 is the live default on Ethereum mainnet ([deployments](https://docs.ens.do
 
 The owner and the address record are the same account. That is a fact about two records; it does not say who controls that account.
 
-Reproduce: `node packages/provider-discovery/ens-ownership.ts nograos.eth` (exit 0 with `still_canonical: true`), and `node packages/provider-discovery/explorer-cli.ts nograos.eth`.
+Reproduce: `node packages/provider-discovery/ens-ownership.ts nograos.eth [--block N]` and `node packages/provider-discovery/explorer-cli.ts nograos.eth [--block N]`. The ownership command fails closed: exit 0 only for a completely read owner on a stable block, 3 when the name is read completely and has no owner, 4 when any essential call is unreadable, the chain is not mainnet or the block hash moved, 2 for usage. A block the RPC no longer serves (for example 26563571 on the default public RPC) gives exit 4, not an owner.
 
 ## 2. Off chain: HTTPS and A2A card (one dated observation)
 
@@ -47,4 +47,15 @@ Overall: `status: incomplete`, exit 3, `missing_fields`: `agent-context`, `agent
 
 ## Replay and its limit
 
-`node packages/provider-discovery/explorer-cli.ts --replay packages/provider-discovery/samples/nograos-eth-proof.json` re-reads block 26563572 and exits 0 with `replay: match` when the block is still canonical and the chain data are the same. The default public RPC is not an archive node: asking it for an older block (tried: `--block 26562992`) ends as `unknown` with exit 4, never as a match. To replay an old block, set `ENS_RPC_URL` to an archive endpoint.
+`node packages/provider-discovery/explorer-cli.ts --replay packages/provider-discovery/samples/nograos-eth-proof.json` re-reads block 26563850 and exits 0 with `replay: match` when the block is still canonical and the chain data are the same. The default public RPC is not an archive node: asking it for an older block (tried: `--block 26562992`) ends as `unknown` with exit 4, never as a match. To replay an old block, set `ENS_RPC_URL` to an archive endpoint.
+
+## Setup and tests
+
+```
+npm ci --prefix packages/provider-discovery
+npm ci --prefix packages/identity
+npm ci --prefix packages/payments
+npm test --prefix packages/provider-discovery
+```
+
+The commands use `import.meta.main` and run TypeScript directly, which needs Node 22.18 or newer, or Node 24.2 or newer. The explorer imports `packages/identity`, so its dependencies must be installed too.

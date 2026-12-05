@@ -8,10 +8,10 @@
       "chain_id": 1
     },
     "block": {
-      "number": "26563572",
-      "hash": "0x89e11f59b4e57d6b65620605152f14f71bf1f7fb3022b888b34ab1f175192d3d",
-      "timestamp_unix_s": 1796468867,
-      "timestamp_utc": "2026-12-05T11:07:47.000Z",
+      "number": "26563850",
+      "hash": "0x01fa282a06db84034d95d1722af8b2b26629237589d960e27154fdbe438b9677",
+      "timestamp_unix_s": 1796472203,
+      "timestamp_utc": "2026-12-05T12:03:23.000Z",
       "still_canonical": true
     },
     "resolver": {
@@ -55,8 +55,8 @@
   "offchain": {
     "agent_card": {
       "url": "https://nograos.com/.well-known/agent-card.json",
-      "fetched_at": "2026-12-05T11:07:57.296Z",
-      "fetched_at_unix_s": 1796468877,
+      "fetched_at": "2026-12-05T12:03:45.135Z",
+      "fetched_at_unix_s": 1796472225,
       "http_status": 200,
       "content_type": "application/json",
       "bytes": 838,
@@ -87,7 +87,7 @@
     "ensip-25"
   ],
   "replay": {
-    "block_number": "26563572",
+    "block_number": "26563850",
     "note": "Re-reading the same block must give the same onchain section; offchain is one dated HTTP observation."
   },
   "budget": {
