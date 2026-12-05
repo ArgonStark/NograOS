@@ -30,6 +30,52 @@ def load_order(db, order_id):
     return order, quote[0], attempt
 
 
+def native_terms(db, order_id):
+    order = db.execute(
+        """SELECT o.model,o.prompt,o.max_output_tokens,o.amount_atomic,o.recipient,
+                  o.price_valid_until,o.buyer_account,o.verified_tx,o.consensus_timestamp,
+                  o.mirror_url,n.proof
+             FROM hosted_orders o JOIN hosted_native_invoices n USING(order_id)
+            WHERE o.order_id=? AND o.verified_tx=n.transaction_id""",
+        (order_id,),
+    ).fetchone()
+    if not order:
+        raise p.PaidError("verified native payment not found")
+    model, prompt, max_tokens, amount, recipient, valid_until, buyer, tx, consensus, mirror, raw = order
+    if not (p.ACCOUNT.fullmatch(buyer) and p.ACCOUNT.fullmatch(recipient) and buyer != recipient
+            and p.TX_ID.fullmatch(tx) and tx.startswith(buyer + "@")
+            and re.fullmatch(r"[1-9]\d{9}\.\d{9}", consensus)
+            and mirror == "https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/"
+            + tx.replace("@", "-").rsplit(".", 1)[0] + "-" + tx.rsplit(".", 1)[1] + "?nonce=0&scheduled=false"):
+        raise p.PaidError("native payment binding rejected")
+    proof = json.loads(raw, object_pairs_hook=ap.unique_fields)
+    if type(proof) is not dict:
+        raise p.PaidError("native payment binding rejected")
+    fee = proof.get("fee_atomic")
+    expected = {"network": NETWORK, "asset": "0.0.0", "memo": order_id, "buyer": buyer, "recipient": recipient,
+                "amount_atomic": amount, "fee_atomic": fee, "transaction_id": tx,
+                "consensus_timestamp": consensus, "mirror_url": mirror}
+    if proof != expected or type(fee) is not str or not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", fee):
+        raise p.PaidError("native payment binding rejected")
+    receipt = {"network": NETWORK, "asset": "0.0.0", "order_id": order_id, "transaction_id": tx,
+               "amount_atomic": amount, "status": "settled", "recipient": recipient}
+    return model, prompt, max_tokens, p.tinybar(amount), recipient, valid_until, receipt
+
+
+def check_native_budget(ledger, env, reserve, now):
+    daily = p.tinybar(env.get("NOGRA_HOSTED_DAILY_MICROUSD"))
+    lifetime = p.tinybar(env.get("NOGRA_HOSTED_BUDGET_MICROUSD"))
+    if not 1 <= daily <= min(500000, lifetime) or lifetime > 5000000:
+        raise p.PaidError("invalid native supplier budget")
+    total, today = ledger.execute(
+        "SELECT COALESCE(SUM(reserved_microusd),0), "
+        "COALESCE(SUM(CASE WHEN updated_at>? THEN reserved_microusd ELSE 0 END),0) FROM spend",
+        (now - 86400,),
+    ).fetchone()
+    if total + reserve > lifetime or today + reserve > daily:
+        raise p.PaidError("native supplier budget exhausted")
+
+
 def frozen_policy(db, order_id, model, amount):
     row = db.execute("SELECT policy_json,policy_sha256,reserve_microusd FROM hosted_quote_policies WHERE order_id=?",
                      (order_id,)).fetchone()
@@ -113,7 +159,13 @@ def deliver(db_path, order_id, env, *, transport=p.https_send, clock=time.time):
         try:
             if ledger.execute("PRAGMA application_id").fetchone()[0] != 0x4e484d31:
                 raise p.PaidError("expected Mainnet hosted market database")
-            model, prompt, max_tokens, amount, recipient, _, receipt = check_terms(*load_order(ledger, order_id))
+            native = (ledger.execute("SELECT 1 FROM sqlite_schema WHERE name='hosted_native_invoices'").fetchone()
+                      and ledger.execute("SELECT 1 FROM hosted_native_invoices WHERE order_id=?", (order_id,)).fetchone())
+            if native:
+                terms = native_terms(ledger, order_id)
+            else:
+                terms = check_terms(*load_order(ledger, order_id))
+            model, prompt, max_tokens, amount, recipient, _, receipt = terms
             p.validate_receipt(receipt, order_id, amount, 1, recipient)
             policy = frozen_policy(ledger, order_id, model, amount)
             tx = receipt["transaction_id"]
@@ -122,6 +174,8 @@ def deliver(db_path, order_id, env, *, transport=p.https_send, clock=time.time):
             if done is not None:
                 ledger.execute("COMMIT")
                 return done
+            if native:
+                check_native_budget(ledger, env, policy.reserve_microusd, int(clock()))
             host, path, headers, body = ap.build_request(policy, prompt, max_tokens, env)
             # Quote admission already holds this exact amount. Persist the unique call before any network I/O.
             ledger.execute("INSERT INTO spend VALUES (?,?,?,?, 'reserved',NULL,NULL,NULL,?)",
