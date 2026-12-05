@@ -1,0 +1,205 @@
+/* Keep these colors scoped to NograOS application windows. */
+@define-color nogra_background #0f172a;
+@define-color nogra_panel #141e31;
+@define-color nogra_sidebar #111b2d;
+@define-color nogra_border #334155;
+@define-color nogra_text #eef3fb;
+@define-color nogra_muted #aebbd0;
+@define-color nogra_focus #8fc1ff;
+
+.nogra-native {
+  color: @nogra_text;
+  background-color: @nogra_background;
+  font-family: Inter, Sans;
+  font-size: 11pt;
+}
+
+.nogra-native .nogra-sidebar {
+  color: @nogra_text;
+  background-color: @nogra_sidebar;
+  border-right: 1px solid @nogra_border;
+  padding: 18px 12px 12px;
+}
+
+.nogra-native .nogra-brand {
+  color: @nogra_text;
+  font-size: 14pt;
+  font-weight: 700;
+}
+
+.nogra-native .nogra-heading {
+  color: @nogra_text;
+  font-size: 22pt;
+  font-weight: 700;
+}
+
+.nogra-native .nogra-goal {
+  color: @nogra_text;
+  font-size: 17pt;
+  font-weight: 700;
+}
+
+.nogra-native .nogra-section-title {
+  color: @nogra_text;
+  font-size: 11pt;
+  font-weight: 700;
+}
+
+.nogra-native .nogra-muted {
+  color: @nogra_muted;
+  font-size: 10pt;
+}
+
+.nogra-native .nogra-panel {
+  color: @nogra_text;
+  background-color: @nogra_panel;
+  border: 1px solid @nogra_border;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.nogra-native button {
+  color: @nogra_text;
+  background-color: #1b2940;
+  background-image: none;
+  border: 1px solid @nogra_border;
+  border-radius: 7px;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 5px 11px;
+  min-height: 23px;
+}
+
+.nogra-native button:hover {
+  background-color: #233856;
+}
+
+.nogra-native button:disabled {
+  color: #9aacc3;
+  background-color: #192437;
+}
+
+.nogra-native button:focus,
+.nogra-native entry:focus,
+.nogra-native treeview:focus,
+.nogra-native textview:focus {
+  outline: 2px solid @nogra_focus;
+  outline-offset: -2px;
+}
+
+.nogra-native button.nogra-primary {
+  color: #fff;
+  background-image: linear-gradient(110deg, #1d5bcf, #5346cb);
+  border-color: #577de7;
+  font-weight: 700;
+}
+
+.nogra-native button.nogra-primary:hover {
+  background-image: linear-gradient(110deg, #2469dd, #6052d7);
+}
+
+.nogra-native button.nogra-primary:disabled {
+  color: #9aacc3;
+  background-color: #192437;
+  background-image: none;
+  border-color: @nogra_border;
+}
+
+.nogra-native button.nogra-nav {
+  padding: 5px 9px;
+  background-color: transparent;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.nogra-native button.nogra-nav:hover {
+  background-color: #1f314b;
+}
+
+.nogra-native button.nogra-nav-active {
+  color: #e6eeff;
+  background-image: linear-gradient(110deg, #203b6a, #302a62);
+  border-color: #6366f1;
+}
+
+.nogra-native button.nogra-nav label,
+.nogra-native button.nogra-nav label:link,
+.nogra-native button.nogra-nav label:visited {
+  color: @nogra_text;
+}
+
+.nogra-native .nogra-status {
+  padding: 3px 9px;
+  border-radius: 12px;
+  background-color: #29364a;
+  color: #e0eaff;
+  font-size: 9pt;
+  font-weight: 700;
+}
+
+.nogra-native .nogra-status.nogra-positive { background-color: #1c3e3a; color: #a7f3d0; }
+.nogra-native .nogra-status.nogra-warning { background-color: #50391f; color: #ffe1aa; }
+.nogra-native .nogra-status.nogra-activity { background-color: #213c69; color: #c3dcff; }
+
+.nogra-native treeview.view,
+.nogra-native textview,
+.nogra-native textview text,
+.nogra-native entry {
+  color: @nogra_text;
+  background-color: #10192b;
+}
+
+.nogra-native treeview.view:selected,
+.nogra-native treeview.view:selected:focus,
+.nogra-native textview text selection {
+  color: #fff;
+  background-color: #244782;
+}
+
+.nogra-native treeview.view { padding: 4px; }
+.nogra-native treeview header button {
+  padding: 3px 6px;
+  color: @nogra_muted;
+  background-color: #17243a;
+  border-radius: 0;
+  border-color: #25364e;
+}
+
+.nogra-native notebook {
+  border: 1px solid @nogra_border;
+  border-radius: 12px;
+  background-color: @nogra_panel;
+  background-image: none;
+}
+
+.nogra-native notebook > stack,
+.nogra-native notebook scrolledwindow,
+.nogra-native .nogra-tab-content {
+  background-color: @nogra_panel;
+  background-image: none;
+}
+
+.nogra-native notebook > header {
+  background-color: #17243a;
+  border-bottom: 1px solid @nogra_border;
+}
+
+.nogra-native notebook > header tab {
+  padding: 6px 10px;
+  color: @nogra_muted;
+}
+
+.nogra-native notebook > header tab:checked {
+  color: @nogra_text;
+  background-color: #21344f;
+  box-shadow: inset 0 -2px #3b82f6;
+}
+
+.nogra-native separator { background-color: @nogra_border; }
+
+.nogra-native paned > separator {
+  background-color: @nogra_border;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+}

@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from threading import Thread
 
 from mission_view_client import OwnerInformation, SupervisorUnavailable, memory_query
+from native_style import style_window, styled
 
 
 def model_text(status):
@@ -42,25 +43,29 @@ def model_memory_window(parent, Gtk, GLib):
     owner = OwnerInformation()
     window = Gtk.Window(title="NograOS Model & Memory", transient_for=parent, destroy_with_parent=True)
     window.set_default_size(620, 480)
+    style_window(window, Gtk)
     layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
     window.add(layout)
-
+    layout.pack_start(styled(Gtk.Label(label="Model & Memory", xalign=0), "nogra-heading"), False, False, 0)
+    model_card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "nogra-panel")
+    layout.pack_start(model_card, False, False, 0)
     check = Gtk.Button.new_with_label("Check model")
     check.set_halign(Gtk.Align.START)
-    layout.pack_start(check, False, False, 0)
-    model = Gtk.Label(label="Check local model readiness.", xalign=0, wrap=True, selectable=True)
+    model_card.pack_start(check, False, False, 0)
+    model = styled(Gtk.Label(label="Check local model readiness.", xalign=0, wrap=True, selectable=True), "nogra-muted")
     model.get_accessible().set_name("Local model readiness")
-    layout.pack_start(model, False, False, 0)
-    layout.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+    model_card.pack_start(model, False, False, 0)
 
     controls = Gtk.Box(spacing=8)
     query = Gtk.SearchEntry(placeholder_text="Search owner mission goals")
     query.get_accessible().set_name("Search owner mission goals")
     controls.pack_start(query, True, True, 0)
-    search = Gtk.Button.new_with_label("Search")
+    search = styled(Gtk.Button.new_with_label("Search"), "nogra-primary")
     controls.pack_start(search, False, False, 0)
     layout.pack_start(controls, False, False, 0)
     results = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, editable=False, left_margin=8, right_margin=8)
+    results.set_top_margin(7)
+    results.set_bottom_margin(7)
     results.get_accessible().set_name("Private memory search results")
     result_buffer = results.get_buffer()
     area = Gtk.ScrolledWindow()

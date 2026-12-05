@@ -13,6 +13,7 @@ import sys
 import threading
 
 from agent_terminal import __file__ as terminal_path
+from native_style import brand_mark, status, style_window, styled
 
 
 @dataclass(frozen=True)
@@ -113,39 +114,44 @@ def show_window():
             application.get_active_window().present()
             return
         window = Gtk.ApplicationWindow(application=application, title="NograOS Start")
-        window.set_default_size(600, 400)
-        settings = Gtk.Settings.get_default()
-        settings.set_property("gtk-application-prefer-dark-theme", True)
-        settings.set_property("gtk-font-name", "Inter 11")
-        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
-        window.add(column)
+        window.set_default_size(680, 460)
+        style_window(window, Gtk)
+        body = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        window.add(body)
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13, margin=22)
+        body.add(column)
 
-        def line(text, parent=column):
-            widget = Gtk.Label(label=text, xalign=0, wrap=True, selectable=True)
+        def line(text, parent, *classes, selectable=False):
+            widget = styled(Gtk.Label(label=text, xalign=0, wrap=True, selectable=selectable), *classes)
             parent.pack_start(widget, False, False, 0)
             return widget
 
-        heading = line("Start NograOS")
-        heading.get_style_context().add_class("title-1")
-        line("Check the private supervisor and local model configured for this desktop session.")
+        heading = Gtk.Box(spacing=12, margin_bottom=3)
+        heading.pack_start(brand_mark(Gtk, 36), False, False, 0)
+        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        heading.pack_start(title, True, True, 0)
+        line("Start NograOS", title, "nogra-heading")
+        line("Check the private supervisor and local model before starting a mission.", title, "nogra-muted")
+        column.pack_start(heading, False, False, 0)
         checks = {}
-        for key, title in (("supervisor", "Supervisor socket"), ("model", "Local model")):
-            frame = Gtk.Frame(label=title)
-            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=12)
-            frame.add(body)
-            column.pack_start(frame, False, False, 0)
-            state = line("Checking…", body)
-            state.get_style_context().add_class("heading")
-            checks[key] = (state, line("", body))
+        for key, name in (("supervisor", "Private supervisor"), ("model", "Local model")):
+            card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "nogra-panel")
+            top = Gtk.Box(spacing=6)
+            card.pack_start(top, False, False, 0)
+            top.pack_start(styled(Gtk.Label(label=name, xalign=0), "nogra-section-title"), True, True, 0)
+            state = styled(Gtk.Label(label="Checking…"), "nogra-status")
+            top.pack_end(state, False, False, 0)
+            checks[key] = (state, line("", card, "nogra-muted", selectable=True))
+            column.pack_start(card, False, False, 0)
 
-        buttons = Gtk.ButtonBox(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, layout_style=Gtk.ButtonBoxStyle.START)
+        buttons = Gtk.Box(spacing=8)
         column.pack_start(buttons, False, False, 0)
         refresh = Gtk.Button(label="Refresh")
         shell = Gtk.Button(label="Open Nogra Shell")
-        missions = Gtk.Button(label="Open Missions")
-        for button in (refresh, shell, missions):
-            buttons.add(button)
-        hint = line("")
+        missions = styled(Gtk.Button(label="Open Missions"), "nogra-primary")
+        for button in (missions, shell, refresh):
+            buttons.pack_start(button, False, False, 0)
+        hint = line("", column, "nogra-muted", selectable=True)
         closed = False
 
         create_app = Gio.DesktopAppInfo.new
@@ -166,7 +172,7 @@ def show_window():
                 return False
             for key, check in report.items():
                 state, detail = checks[key]
-                state.set_text("Ready" if check.ready else "Needs attention")
+                status(state, "Ready" if check.ready else "Needs attention", "positive" if check.ready else "warning")
                 detail.set_text(check.detail)
             update_launchers()
             refresh.set_sensitive(True)
@@ -175,7 +181,7 @@ def show_window():
         def recheck(_button=None):
             refresh.set_sensitive(False)
             for state, detail in checks.values():
-                state.set_text("Checking…")
+                status(state, "Checking…", "activity")
                 detail.set_text("")
 
             def read_checks():

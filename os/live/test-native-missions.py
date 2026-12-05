@@ -116,6 +116,10 @@ def gtk_probe(mission_id):
             if timeline != expected_timeline and time.monotonic() < timeout:
                 return True
             assert timeline == expected_timeline, timeline
+            labels = {widget.get_text() for widget in descendants(window) if isinstance(widget, Gtk.Label)}
+            assert window.get_style_context().has_class("nogra-native")
+            assert {"Mission Control", "Saved missions", "Granted tools", "External data",
+                    "Spent / budget", label} <= labels
             graph = widgets["Agent graph"]
             model = graph.get_model()
             root = model.get_iter_first()
