@@ -3,18 +3,18 @@ import capture from "./media/gnome-session.webp?inline";
 const source = "https://github.com/ArgonStark/NograOS";
 
 export const verifiedBoot = {
-  candidate: "RC2",
-  report: source + "/blob/587e63c43a5514fe569b8cc7adf344ba513212c7/os/live/README.md#gnome-release-candidate-2",
+  candidate: "RC5",
+  report: source + "/releases/tag/rc5-ab51562",
   platform: "Debian 13 · GNOME · amd64",
   summary: "Live boot, installation and restart from disk passed in BIOS and UEFI virtual machines.",
 };
 
 // Keep the capture's own candidate label when the newest verified report changes.
 export const bootCapture = {
-  candidate: "RC2",
+  candidate: "RC5",
   url: capture,
-  alt: "GNOME RC2 running Mission Control with the local sample quote",
-  filename: "nograos-rc2-gnome-session.webp",
+  alt: "GNOME RC5 virtual machine running Mission Control with the local sample quote",
+  filename: "nograos-rc5-gnome-session.webp",
 };
 
 export type IsoDownload = {
@@ -24,8 +24,12 @@ export type IsoDownload = {
   sha256: string;
 };
 
-// Set after the published ISO URL, exact byte count and checksum for the same build are confirmed.
-export const publishedIso: IsoDownload | null = null;
+export const publishedIso: IsoDownload = {
+  version: "RC5 · amd64",
+  url: "https://nograos.com/downloads/NograOS-RC5-ab51562-amd64.iso",
+  bytes: 2310733824,
+  sha256: "4e173d83ca8db5f6cd50fd2aa77a5a1bb0048f1b324236d67d3205819c7eb04f",
+};
 
 export function usableIso(download: Partial<IsoDownload> | null): IsoDownload | null {
   if (!download) return null;
