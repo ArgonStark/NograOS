@@ -1,0 +1,153 @@
+from contextlib import ExitStack, closing
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import context_fit
+import extract
+import mission_rpc
+import model_context
+import supervisor
+from test_tool_registry import owner_socket
+
+
+def send(method, **params):
+    return supervisor.dispatch({'version':1, 'method':method, **params})
+
+
+class BudgetTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir='/tmp')))
+        self.weights = self.root/'fixture.gguf'
+        self.weights.write_bytes(b'only a fixture')
+        self.env = stack.enter_context(patch.dict(os.environ, {'XDG_STATE_HOME':str(self.root),
+                                      'XDG_RUNTIME_DIR':str(self.root), 'NOGRA_AGENT_GGUF':str(self.weights),
+                                      'NOGRA_AGENT_MODEL':'nogra-local', 'NOGRA_AGENT_MODEL_PORT':'56891'}))
+        stack.enter_context(patch.object(model_context, 'measure_profile', return_value=({}, 'a'*64, {'slots':1})))
+        stack.enter_context(patch.object(model_context, 'check_server_path'))
+        stack.enter_context(patch.object(context_fit, 'profile', return_value='a'*64))
+        self.prompt_count = 3840
+        self.fail = None
+        self.requests = []
+        self.after_template = None
+        self.answer = {'tasks':['disk']}
+        self.usage = None
+
+        def endpoint(port, path, body=None, **options):
+            self.requests.append((path, body))
+            if self.fail == path:
+                raise TimeoutError
+            if path == '/apply-template':
+                if self.after_template:
+                    self.after_template()
+                return {'prompt': json.dumps(body['messages'])}
+            if path == '/tokenize':
+                return {'tokens':[1]*self.prompt_count}
+            self.assertEqual(path, '/v1/chat/completions')
+            return {'model':'nogra-local','choices':[{'finish_reason':'stop', 'message':{
+                    'role':'assistant','content':json.dumps(self.answer)}}],
+                    'usage':{'prompt_tokens': self.prompt_count if self.usage is None else self.usage, 'completion_tokens':5}}
+        stack.enter_context(patch.object(context_fit, 'request_json', side_effect=endpoint))
+
+    def test_exact_boundary_and_schema_are_in_submitted_prompt(self):
+        mid = send('create', goal='PRIVATE GOAL', allow_tools=['disk'])['mission_id']
+        state = send('resume', mission_id=mid)
+        self.assertEqual(state['status'], 'completed')
+        stage, = send('mission.budget', mission_id=mid)['stages']
+        self.assertEqual((stage['stage'],stage['prompt_tokens'],stage['reserved_output_tokens'],
+                          stage['decision'],stage['reason']), ('mission_plan',3840,256,'fits','usage_verified'))
+        templated, tokenized, generated = [payload for _, payload in self.requests]
+        self.assertEqual(templated['messages'], generated['messages'])
+        self.assertEqual(templated['chat_template_kwargs'], generated['chat_template_kwargs'])
+        schema = generated['response_format']['json_schema']['schema']
+        self.assertIn(json.dumps(schema, separators=(',', ':'), sort_keys=True), generated['messages'][0]['content'])
+        self.assertEqual(json.loads(tokenized['content']), generated['messages'])
+        self.assertEqual(generated['messages'][1]['content'], 'PRIVATE GOAL')
+        self.assertNotIn('PRIVATE', json.dumps(stage))
+        self.assertNotIn('PRIVATE', json.dumps(send('timeline', mission_id=mid)))
+
+    def test_excess_timeout_usage_mismatch_and_retry(self):
+        mid = send('create', goal='Inspect disk', allow_tools=['disk'])['mission_id']
+        self.prompt_count = 3841
+        self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+        first, = send('mission.budget', mission_id=mid)['stages']
+        self.assertEqual((first['decision'],first['prompt_tokens']), ('exceeds',3841))
+        self.assertNotIn('/v1/chat/completions', [p for p,_ in self.requests])
+        self.prompt_count = 3840
+        for path,reason in [('/tokenize','measurement_timeout'),('/v1/chat/completions','inference_timeout')]:
+            self.fail = path
+            self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+            row, = send('mission.budget', mission_id=mid)['stages']
+            self.assertEqual(row['reason'], reason)
+        self.fail = None
+        self.usage = 3839
+        self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+        self.assertEqual(send('mission.budget', mission_id=mid)['stages'][0]['reason'], 'unverified_model_usage')
+        self.usage = None
+        self.assertEqual(send('resume', mission_id=mid)['status'], 'completed')
+        self.assertEqual(send('mission.budget', mission_id=mid)['stages'][0]['reason'], 'usage_verified')
+
+    def test_legacy_and_owner_cancellation(self):
+        mid = send('create', goal='PRIVATE GOAL', allow_tools=['disk'])['mission_id']
+        self.after_template = lambda: send('cancel', mission_id=mid)
+        self.assertEqual(send('resume', mission_id=mid)['status'], 'cancelled')
+        self.assertEqual([p for p,_ in self.requests], ['/apply-template'])
+        with closing(supervisor.terminal.open_history()) as db, db:
+            db.execute('DROP TABLE supervisor_budgets')
+        self.assertEqual(send('mission.budget', mission_id=mid)['stages'], [])
+        with patch.dict(os.environ, {'NOGRA_AGENT_GGUF':''}), patch.object(
+                supervisor.terminal, 'model_json', return_value={'tasks':['disk']}):
+            other = send('create', goal='old client', allow_tools=['disk'])['mission_id']
+            self.assertEqual(send('resume', mission_id=other)['status'], 'completed')
+            row, = send('mission.budget', mission_id=other)['stages']
+            self.assertEqual((row['decision'],row['prompt_tokens']), ('unmeasured',None))
+
+    def test_missing_weights_occupied_slot_and_ownership(self):
+        mid = send('create', goal='disk', allow_tools=['disk'])['mission_id']
+        with extract.model_slot(56891):
+            self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+            self.assertEqual(send('mission.budget', mission_id=mid)['stages'][0]['reason'], 'slot_reserved')
+        self.weights.unlink()
+        self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+        self.assertEqual(send('mission.budget', mission_id=mid)['stages'][0]['reason'], 'weights_missing')
+        with patch.object(supervisor.terminal.os, 'getuid', return_value=os.getuid()+1), self.assertRaises(ValueError):
+            send('mission.budget', mission_id=mid)
+        for args in ({}, {'mission_id': True}, {'mission_id':mid, 'goal':'x'}):
+            with self.assertRaises(ValueError):
+                send('mission.budget', **args)
+
+
+@unittest.skipUnless(os.environ.get('NOGRA_MISSION_CONTEXT_SMOKE') == '1', 'opt-in pinned loopback model')
+class RealBudgetTests(unittest.TestCase):
+    def test_single_source_busy_recovery_and_long_summary(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp, patch.dict(os.environ, {
+                'XDG_STATE_HOME':tmp,'XDG_RUNTIME_DIR':tmp}), owner_socket(Path(tmp)):
+            call = mission_rpc.call
+            port = int(os.environ.get('NOGRA_AGENT_MODEL_PORT','8080'))
+            note = 'The greenhouse opens at noon.'
+            mid = call('create', goal='Summarize the attached note with an exact supporting excerpt.',
+                       document=note, allow_tools=['summary'])['mission_id']
+            with extract.model_slot(port):
+                self.assertEqual(call('resume', mission_id=mid)['status'], 'failed')
+                self.assertEqual(call('mission.budget', mission_id=mid)['stages'][0]['reason'], 'slot_reserved')
+            state = call('resume', mission_id=mid)
+            self.assertEqual(state['status'], 'completed', state['error'])
+            child, = state['agents']
+            self.assertIn(child['result']['evidence'], note)
+            small = call('mission.budget', mission_id=mid)
+            self.assertEqual([s['reason'] for s in small['stages']], ['usage_verified','usage_verified'])
+            self.assertTrue(all(s['context_tokens'] == 4096 for s in small['stages']))
+            large = call('create', goal='Summarize the attached source.', document='a1'*4000,
+                         allow_tools=['summary'])['mission_id']
+            self.assertEqual(call('resume',mission_id=large)['status'], 'failed')
+            row = call('mission.budget',mission_id=large)['stages'][-1]
+            self.assertEqual(row['decision'], 'exceeds')
+            self.assertGreater(row['prompt_tokens'] + row['reserved_output_tokens'], 4096)
+            self.assertIsNone(row['completion_tokens'])
+            print(json.dumps({'one_source': [(s['stage'],s['prompt_tokens'],s['completion_tokens']) for s in small['stages']],
+                              'over_budget':row, 'after_busy':state['status']}))
