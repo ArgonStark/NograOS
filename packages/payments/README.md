@@ -253,6 +253,8 @@ python3 -B -m unittest discover -s packages/payments -p test_quote_economics_exp
 
 ## Report independent sales and realized profit
 
+Use the [supplier input preview](supplier-input.md) for a Rhizo catalog observation, indicative costing and an offline receipt rehearsal linked to a saved Guard quote.
+
 Run from the repository root with Python 3.9+:
 
 ```sh
