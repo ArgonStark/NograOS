@@ -42,7 +42,7 @@ test('the attached local wallet signs only the approved SaucerSwap envelope and 
   const calldata = '7ff36ab5' + [
     9919161n, 0x80n, BigInt(recipient), BigInt(routerDeadlineUnixS), 2n, 1456986n, 456858n,
   ].map(value => value.toString(16).padStart(64, '0')).join('');
-  const prepared = (gas: number) => {
+  const prepared = (gas: number, nodes = ['0.0.3', '0.0.4', '0.0.7']) => {
     const tx = new ContractExecuteTransaction()
       .setContractId(ContractId.fromString('0.0.3045981'))
       .setGas(gas)
@@ -52,7 +52,7 @@ test('the attached local wallet signs only the approved SaucerSwap envelope and 
       .setTransactionId(TransactionId.withValidStart(AccountId.fromString(accountId),
         Timestamp.fromDate(new Date(validStartMs))))
       .setTransactionMemo('NograOS treasury ' + nonce.slice(0, 16))
-      .setNodeAccountIds(['0.0.3', '0.0.4', '0.0.5'].map(id => AccountId.fromString(id)))
+      .setNodeAccountIds(nodes.map(id => AccountId.fromString(id)))
       .freeze();
     const unsignedBytes = tx.toBytes();
     return {
@@ -71,6 +71,8 @@ test('the attached local wallet signs only the approved SaucerSwap envelope and 
   });
   const approved = prepared(300_000);
   await assert.rejects(wallet.signPreparedTreasurySwap(prepared(300_001), policy, passphrase, owner), /transaction bytes differ/i);
+  await assert.rejects(wallet.signPreparedTreasurySwap(
+    prepared(300_000, ['0.0.3', '0.0.4', '0.0.5']), policy, passphrase, owner), /transaction bytes differ/i);
   expireDuringResolver = true;
   await assert.rejects(wallet.signPreparedTreasurySwap(approved, policy, passphrase, owner), /signing window/);
   expireDuringResolver = false;

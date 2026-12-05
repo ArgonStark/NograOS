@@ -10,7 +10,7 @@ import { decideTreasury } from './treasury-agent.ts';
 import { readPolicy } from './treasury-decision.ts';
 import {
   buildSwap, createApproval, ExecutorError, freshIntent, journal, matchesPrepared, ownerApproved, payerSigned, readApproval,
-  signApproval, simulateSwap, submitSigned, swapCalldata,
+  createTreasuryMainnetClient, signApproval, simulateSwap, submitSigned, swapCalldata,
 } from './treasury-executor.ts';
 import { sha256, verifyEvidence } from './treasury-agent.ts';
 import { fixtureAccount, fixtureEvm, fixtureMirror, fixtureNow, fixturePolicy, fixtureQuotes } from './treasury-fixtures.ts';
@@ -69,6 +69,19 @@ test('execution re-decides and may only tighten the approved bounds', async () =
   assert.equal(code(() => freshIntent(tighter, evidence, observation, fixtureNow)), 'price_below_approval');
   const poorer = { ...observation, account: { ...(observation.account as object), hbar_tinybar: '1' } };
   assert.equal(code(() => freshIntent(approval, evidence, poorer as typeof observation, fixtureNow)), 'fresh_decision_hold');
+});
+
+test('Treasury sends over SDK Mainnet TLS to the active frozen node set', () => {
+  const client = createTreasuryMainnetClient();
+  try {
+    assert.equal(client.isTransportSecurity(), true);
+    for (const id of ['0.0.3', '0.0.4', '0.0.7']) {
+      const endpoints = Object.entries(client.network).filter(([, account]) => account.toString() === id);
+      assert.ok(endpoints.length > 0);
+      assert.ok(endpoints.every(([endpoint]) => endpoint.endsWith(':50212')));
+    }
+    assert.equal(Object.values(client.network).some(account => account.toString() === '0.0.5'), false);
+  } finally { client.close(); }
 });
 
 test('swap calldata and transaction fields match the router ABI and survive a signed round trip', async () => {

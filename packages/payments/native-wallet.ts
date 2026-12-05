@@ -9,7 +9,7 @@ import { isCanonicalAccountId } from './account-key.ts';
 import type { AccountKeyResolver } from './signed-body.ts';
 import { createSpendJournal, createSpendPolicy, parseTreasuryRequest, validateSpend } from './native-wallet-spend.ts';
 import type { SpendPolicy } from './native-wallet-spend.ts';
-import { route } from './treasury-decision.ts';
+import { buildTreasurySwapEnvelope } from './treasury-swap-envelope.ts';
 import { positiveTinybar } from './tinybar.ts';
 
 const FORMAT = 'nograos-owner-wallet';
@@ -252,28 +252,13 @@ async function authenticate(record: ReturnType<typeof parseKeystore>, passphrase
   (await decryptSecret(record, passphrase)).fill(0);
 }
 
-const swapNodes = ['0.0.3', '0.0.4', '0.0.5'];
-const swapGas = 300_000;
-
-function swapWord(value: bigint | string) { return BigInt(value).toString(16).padStart(64, '0'); }
-
 function canonicalTreasurySwap(sdk: typeof import('@hiero-ledger/sdk'),
   request: NonNullable<ReturnType<typeof parseTreasuryRequest>>, intent: PreparedTreasuryWalletSwap) {
-  const calldata = '7ff36ab5' + [
-    intent.minimumOutUsdcAtomic, 0x80n, request.recipient, BigInt(intent.routerDeadlineUnixS), 2n,
-    ...route.token_path.map(id => id.split('.')[2]),
-  ].map(swapWord).join('');
-  const tx = new sdk.ContractExecuteTransaction()
-    .setContractId(sdk.ContractId.fromString(route.router))
-    .setGas(swapGas)
-    .setPayableAmount(sdk.Hbar.fromTinybars(request.amountTinybar))
-    .setFunctionParameters(Buffer.from(calldata, 'hex'))
-    .setMaxTransactionFee(sdk.Hbar.fromTinybars(request.maxFeeTinybar))
-    .setTransactionId(sdk.TransactionId.withValidStart(sdk.AccountId.fromString(request.accountId),
-      sdk.Timestamp.fromDate(new Date(intent.validStartMs))))
-    .setTransactionMemo('NograOS treasury ' + request.nonce.slice(0, 16))
-    .setNodeAccountIds(swapNodes.map(id => sdk.AccountId.fromString(id)))
-    .freeze();
+  const { tx } = buildTreasurySwapEnvelope(sdk, {
+    payer_account: request.accountId, recipient_evm: request.recipient,
+    amount_in_tinybar: request.amountTinybar, maximum_network_fee_tinybar: request.maxFeeTinybar,
+    minimum_out_usdc_atomic: intent.minimumOutUsdcAtomic, deadline_unix_s: intent.routerDeadlineUnixS,
+  }, request.nonce, intent.validStartMs);
   if (!Buffer.from(tx.toBytes()).equals(intent.unsignedBytes)) {
     throw new WalletError('The transaction bytes differ from the approved SaucerSwap action.');
   }

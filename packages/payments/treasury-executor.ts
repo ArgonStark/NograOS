@@ -15,12 +15,10 @@ import { decideTreasury, sha256, verifyEvidence } from './treasury-agent.ts';
 import { readPolicy, route } from './treasury-decision.ts';
 import { observeTreasury } from './treasury-observer.ts';
 import type { TreasuryObservation } from './treasury-observer.ts';
+import { buildTreasurySwapEnvelope } from './treasury-swap-envelope.ts';
 
-// Observed swapExactETHForTokens calls on this router used 143k–205k gas.
-export const SWAP_GAS = 300_000;
+export { SWAP_GAS, swapCalldata } from './treasury-swap-envelope.ts';
 export const MAX_APPROVAL_SECONDS = 900;
-const SWAP_SELECTOR = '7ff36ab5';
-const NODES = ['0.0.3', '0.0.4', '0.0.5'];
 
 type Evidence = { report: ReturnType<typeof decideTreasury>['report']; evidence_sha256: string };
 type Intent = NonNullable<Evidence['report']['intent']>;
@@ -108,35 +106,11 @@ export function freshIntent(approval: Approval, evidence: Evidence, observation:
   return { intent, report };
 }
 
-const word = (value: bigint | string) => BigInt(value).toString(16).padStart(64, '0');
 const entity = (id: string) => BigInt(id.split('.')[2]);
 
-export function swapCalldata(intent: Pick<Intent, 'minimum_out_usdc_atomic' | 'recipient_evm' | 'deadline_unix_s'>) {
-  const [whbar, usdc] = route.token_path.map(entity);
-  return SWAP_SELECTOR + word(intent.minimum_out_usdc_atomic) + word(0x80n) + word(intent.recipient_evm) +
-    word(BigInt(intent.deadline_unix_s)) + word(2n) + word(whbar) + word(usdc);
-}
-
 export function buildSwap(intent: Intent, approvalSha256: string, validStartMs: number) {
-  const calldata = swapCalldata(intent);
-  const transactionId = TransactionId.withValidStart(AccountId.fromString(intent.payer_account),
-    Timestamp.fromDate(new Date(validStartMs)));
-  const memo = `NograOS treasury ${approvalSha256.slice(0, 16)}`;
-  const tx = new ContractExecuteTransaction()
-    .setContractId(ContractId.fromString(route.router))
-    .setGas(SWAP_GAS)
-    .setPayableAmount(Hbar.fromTinybars(intent.amount_in_tinybar))
-    .setFunctionParameters(Buffer.from(calldata, 'hex'))
-    .setMaxTransactionFee(Hbar.fromTinybars(intent.maximum_network_fee_tinybar))
-    .setTransactionId(transactionId)
-    .setTransactionMemo(memo)
-    .setNodeAccountIds(NODES.map(id => AccountId.fromString(id)))
-    .freeze();
-  return { tx, prepared: {
-    transaction_id: transactionId.toString(), memo, calldata, contract: route.router, gas: SWAP_GAS,
-    payable_tinybar: intent.amount_in_tinybar, max_fee_tinybar: intent.maximum_network_fee_tinybar,
-    minimum_out_usdc_atomic: intent.minimum_out_usdc_atomic, deadline_unix_s: intent.deadline_unix_s,
-  } };
+  return buildTreasurySwapEnvelope({ AccountId, ContractExecuteTransaction, ContractId, Hbar, Timestamp, TransactionId },
+    intent, approvalSha256, validStartMs);
 }
 export type Prepared = ReturnType<typeof buildSwap>['prepared'];
 
@@ -256,8 +230,12 @@ export function journal(path: string, claimDir = defaultClaimDir()) {
 
 export type Submitter = (tx: Transaction) => Promise<{ status: string }>;
 
+export function createTreasuryMainnetClient() {
+  return Client.forMainnet().setTransportSecurity(true);
+}
+
 export const mainnetSubmitter: Submitter = async tx => {
-  const client = Client.forMainnet();
+  const client = createTreasuryMainnetClient();
   try {
     const response = await tx.execute(client);
     const receipt = await response.getReceipt(client).catch(error => ({ status: error?.status ?? 'UNKNOWN' }));
