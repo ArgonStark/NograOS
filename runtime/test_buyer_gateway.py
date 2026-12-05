@@ -1,11 +1,12 @@
 """Exercise the buyer gateway with real loopback Rust intake and an offline checkout."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import base64
 import json
 import os
 import secrets
 import select
+import sqlite3
 import subprocess
 
 import delivery
@@ -17,10 +18,11 @@ from test_settled_dispatch import loopback_server
 
 GATEWAY = '''
 import { buyerGateway, buyerLedger } from './runtime/buyer-gateway.mjs';
-const [file, intakePort, checkoutPort, mode] = process.argv.slice(1);
+const [file, intakePort, checkoutPort, mode, inferenceIntakePort] = process.argv.slice(1);
 const ledger = buyerLedger(file, 2);
 const server = buyerGateway({ledger, host: 'checkout.example', token: process.env.NOGRA_INTAKE_TOKEN,
-    intakePort: Number(intakePort), checkoutPort: Number(checkoutPort), checkout: mode});
+    intakePort: Number(intakePort), checkoutPort: Number(checkoutPort), checkout: mode,
+    inferenceIntakePort: inferenceIntakePort === undefined ? undefined : Number(inferenceIntakePort)});
 server.listen(0, '127.0.0.1', () => console.log(server.address().port));
 '''
 
@@ -47,12 +49,18 @@ class BuyerGatewayTests(CapacityFixture):
         self.ledger = self.file.with_name('buyer.sqlite3')
 
     @contextmanager
-    def gateway(self, mode='challenge'):
+    def gateway(self, mode='challenge', *, inference_db=None):
         intake = quote_http.handler_for(self.file, self.binary, self.token, buyer_results=True,
                                         request_context_check=True, min_order_tinybar='7000')
-        with loopback_server(intake) as origin, self.listening() as checkout:
+        with ExitStack() as stack:
+            origin = stack.enter_context(loopback_server(intake))
+            checkout = stack.enter_context(self.listening())
             command = ['node', '--input-type=module', '-e', GATEWAY, str(self.ledger), str(origin),
                        str(checkout), mode]
+            if inference_db is not None:
+                typed = quote_http.handler_for(inference_db, self.binary, self.token, buyer_results=True,
+                                               text_inference=True)
+                command.append(str(stack.enter_context(loopback_server(typed))))
             with subprocess.Popen(command, cwd=ROOT, env=dict(self.env, NOGRA_INTAKE_TOKEN=self.token),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
                 try:
@@ -148,3 +156,26 @@ class BuyerGatewayTests(CapacityFixture):
         with self.gateway() as port:
             self.assertEqual(self.buyer(port, '/api/quotes', order=dict(self.order, order_id='three'))[0], 503)
             self.assertEqual(self.buyer(port, '/api/quotes', order=self.order)[0], 200)
+
+    def test_split_intake_quotes_v2_in_its_own_rust_database_and_replays_after_restart(self):
+        database = self.file.with_name('inference.sqlite3')
+        order = json.loads((ROOT / 'contracts/examples/text-inference-quote.json').read_text())
+        order_id = order['order_id']
+        typed_key = secrets.token_hex(32)
+        payment = f'/api/orders/{order_id}/payment'
+        with self.gateway() as port:
+            self.assertEqual(self.buyer(port, '/api/quotes', key=typed_key, order=order)[0], 400)
+            self.assertEqual(self.buyer(port, '/api/quotes', order=self.order)[0], 200)
+        with self.gateway(inference_db=database) as port:
+            status, _, first = self.buyer(port, '/api/quotes', key=typed_key, order=order)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(first)['inference_capacity'], {'state': 'unavailable'})
+            self.assertEqual(self.buyer(port, payment, key=typed_key)[0], 503)
+            self.assertEqual(self.buyer(port, payment, key=typed_key, extra=[('Payment-Signature', 'YQ==')])[0], 503)
+        with self.gateway(inference_db=database) as port:
+            self.assertEqual(self.buyer(port, '/api/quotes', key=typed_key, order=order)[2], first)
+        order_ids = {row[0] for row in self.db.execute('SELECT order_id FROM admissions')}
+        self.assertIn(self.order['order_id'], order_ids)
+        self.assertNotIn(order_id, order_ids)
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            self.assertEqual(db.execute('SELECT order_id FROM admissions').fetchall(), [(order_id,)])

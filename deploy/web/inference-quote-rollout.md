@@ -22,7 +22,20 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/smoke-inference-quotes.py -v Par
 
 Both cases hold a v1 extraction open with a real worker lease while a v2 sampler measures a prompt on a different loopback model port. The v1 result uses a synthetic paid-delivery link in the disposable SQLite database. With one queue database, the v2 quote keeps its original price and deadline but stays `unavailable` until v1 completes because capacity and worker leases are checked against the shared slot. With separate queue databases, v2 is `available` during the v1 lease and becomes `unavailable` when its heartbeat expires, even while the prompt measurement is fresh. In both cases the original v1 quote and authorized result remain readable, a different buyer receives 404 for the result, and v2 payment returns 503 before checkout.
 
-The separate-queue test uses two loopback gateway listeners with a common buyer ledger. The gateway currently has one intake upstream per listener. To run both lanes behind one public ingress, route new v2 quotes to a dedicated quote-only intake and worker database with a separate model port. Keep subsequent requests for each order on its original lane and preserve the existing v1 database and buyer bindings. Until that routing is available, use the shared-slot handoff below.
+The worker concurrency smoke uses two loopback gateway listeners with a common buyer ledger. The gateway tests below independently exercise one listener with two intake upstreams.
+
+## Stage a separate v2 intake
+
+Leave `NOGRA_BUYER_INFERENCE_INTAKE_PORT` unset for the existing shared-intake behavior. In staging, prepare a second `runtime/quote_http.py` listener on a distinct loopback port with `--buyer-results --text-inference`, its own admission and worker database, and the same dedicated intake credential. Point its quote sampler at that database's worker listener and use a separate model port. Set `NOGRA_BUYER_INFERENCE_INTAKE_PORT` to the new intake port and restart the gateway against its existing buyer ledger. Keep checkout in `challenge` mode. The same buyer API paths serve both lanes.
+
+The ledger adds a routing enum beside the bearer digest and approval flag. Upgrading keeps existing rows on their original intake. New v1 orders use the primary intake. New v2 `text-inference` orders use the dedicated intake when configured, or the primary intake when it already accepts v2. Each order's retries and result reads use its saved lane across gateway restarts. An existing order cannot switch type by resubmitting its ID. A different bearer receives the existing quote conflict or result 404. V2 checkout returns 503 in either lane before contacting the checkout service.
+
+Run the one-listener loopback checks with Node 24 and the locked Rust dependencies and payment packages cached.
+
+```sh
+node --test runtime/buyer-gateway.test.mjs
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s runtime -p test_buyer_gateway.py -v
+```
 
 ## Stage the opt-in
 
@@ -109,6 +122,8 @@ Restart the staged directory and repeat `smoke_catalog "$catalog_dir/default.jso
 Stop the inference quote sampler and wait through its last offer, up to 15 seconds. Restore the saved intake and worker arguments and release pointers, and restart the previous v1 worker publisher as applicable. Restore the previous gateway settings if they changed. No Caddy route change is required for this feature.
 
 Keep both SQLite databases, the existing result-reader bindings and any delivery history. Removing the intake opt-in disables v2 requests and v2 result reads until it is restored, so check for any outstanding separately settled v2 deliveries before removing it. Leave v1 buyer results enabled. Verify the v2 quote now rejects, the same v1 quote and result still load with the original capability, and the worker endpoints remain private. Retain the original release and recorded settings until these checks pass.
+
+For a separate v2 intake, preserve its database and keep using a lane-aware gateway while any bound order still needs a result. Removing `NOGRA_BUYER_INFERENCE_INTAKE_PORT` makes authorized quotes and result reads on the dedicated lane return 503 until the port is restored. The saved lane remains pinned. To withdraw capacity while preserving result reads, stop the quote sampler and keep the gateway and dedicated intake connected until existing orders are accounted for.
 
 ## Loopback rehearsal record
 
