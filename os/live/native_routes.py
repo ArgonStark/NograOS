@@ -1,4 +1,4 @@
-"""Offline Wallet and Identity views and the installed Market entry point."""
+"""Wallet and Identity views and the installed Market entry point."""
 from datetime import datetime, timezone
 import json
 import os
@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 
+from ens_registration_view import add_ens_registration
 from native_style import brand_mark, style_window, styled
 from wallet_view import add_local_wallet
 
@@ -140,6 +141,8 @@ def open_route(route, parent, Gtk, Gio, GLib):
         card.pack_start(grid, False, False, 0)
     description = styled(Gtk.Label(label=note, xalign=0, wrap=True, max_width_chars=58), "nogra-muted")
     card.pack_start(description, False, False, 0)
+    if route == "identity":
+        add_ens_registration(dialog, body, Gtk, GLib)
     error = Gtk.Label(label="A web browser could not be opened.", xalign=0, wrap=True)
     error.set_no_show_all(True)
     body.pack_start(error, False, False, 0)

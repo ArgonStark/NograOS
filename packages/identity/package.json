@@ -5,8 +5,8 @@
   "engines": { "node": ">=24" },
   "exports": { "./native-ens-setup": "./native-ens-setup.ts" },
   "scripts": {
-    "test": "node --test identity.test.ts mainnet.test.ts delegation.test.ts preflight.test.ts registration.test.ts native-ens-setup.test.ts",
-    "test:native-ens": "node --test native-ens-setup.test.ts",
+    "test": "node --test identity.test.ts mainnet.test.ts delegation.test.ts preflight.test.ts registration.test.ts native-ens-setup.test.ts native-ens-registration.test.ts",
+    "test:native-ens": "node --test native-ens-setup.test.ts native-ens-registration.test.ts",
     "resolve": "node cli.ts",
     "preflight": "node preflight-cli.ts",
     "inspect-registration": "node registration-cli.ts"

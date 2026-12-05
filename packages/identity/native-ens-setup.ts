@@ -18,12 +18,14 @@ const hash32 = /^0x[0-9a-f]{64}$/i;
 const uint256 = (value: unknown): value is bigint => typeof value === 'bigint' && value >= 0n && value < 1n << 256n;
 
 type Block = { number: bigint; hash: Hex; timestamp: bigint };
-export interface NativeEnsClient {
+export interface NativeEnsReadClient {
   getChainId(): Promise<number>;
   getBlockNumber(): Promise<bigint>;
   getBlock(args: { blockNumber: bigint }): Promise<Block>;
   readContract(args: { address: Address; abi: unknown; functionName: string; args: unknown[]; blockNumber: bigint }): Promise<unknown>;
   getCode(args: { address: Address; blockNumber: bigint }): Promise<Hex | undefined>;
+}
+export interface NativeEnsClient extends NativeEnsReadClient {
   estimateGas(args: { account: Address; to: Address; data: Hex; blockNumber: bigint }): Promise<bigint>;
 }
 
@@ -76,7 +78,7 @@ function isPinned(block: Block, height: bigint) {
     && !/^0x0{64}$/.test(block.hash) && uint256(block.timestamp);
 }
 
-async function recheck(client: NativeEnsClient, block: Block) {
+export async function recheckNativeEnsBlock(client: NativeEnsReadClient, block: Block) {
   if (await guard(() => client.getChainId()) !== CHAIN_ID) throw new NativeEnsSetupError('wrong_network');
   const after = await guard(() => client.getBlock({ blockNumber: block.number }));
   if (!isPinned(after, block.number) || after.hash.toLowerCase() !== block.hash.toLowerCase()
@@ -93,8 +95,7 @@ function roleBitmap(value: unknown) {
   return value;
 }
 
-async function observeStatus(client: NativeEnsClient, target: { name: string; chainId: number }, options: StatusOptions) {
-  const parsed = setupName(target.name, target.chainId);
+export async function pinNativeEnsBlock(client: NativeEnsReadClient, options: StatusOptions) {
   if (await guard(() => client.getChainId()) !== CHAIN_ID) throw new NativeEnsSetupError('wrong_network');
   const blockNumber = await guard(() => client.getBlockNumber());
   if (!uint256(blockNumber) || blockNumber === 0n) throw new NativeEnsSetupError('rpc_unavailable');
@@ -106,6 +107,13 @@ async function observeStatus(client: NativeEnsClient, target: { name: string; ch
   }
   const age = options.now - block.timestamp;
   if (age < 0n || age > limit) throw new NativeEnsSetupError('stale_observation');
+  return { block, age, limit };
+}
+
+async function observeStatus(client: NativeEnsClient, target: { name: string; chainId: number }, options: StatusOptions) {
+  const parsed = setupName(target.name, target.chainId);
+  const { block, age, limit } = await pinNativeEnsBlock(client, options);
+  const blockNumber = block.number;
   const read = (address: Address, abi: unknown, functionName: string, args: unknown[]) =>
     guard(() => client.readContract({ address, abi, functionName, args, blockNumber }));
 
@@ -134,7 +142,7 @@ async function observeStatus(client: NativeEnsClient, target: { name: string; ch
   const code = resolver === zeroAddress ? undefined : await guard(() => client.getCode({ address: resolver, blockNumber }));
   const hasCode = typeof code === 'string' && /^0x(?:[a-f0-9]{2})+$/i.test(code);
 
-  await recheck(client, block);
+  await recheckNativeEnsBlock(client, block);
   const owned = kind === 'parent-registration';
   return {
     name: parsed.name, parent: parsed.parent, kind, chain_id: CHAIN_ID, dns_encoded_name: dnsName,
@@ -205,7 +213,7 @@ export async function draftNativeEnsSetup(client: NativeEnsClient, request: Setu
     current_state: previous ? 'allowlisted' : current ? 'untrusted' : 'absent' };
   const base = { status: shown, policy: { name: 'scoped-text-record', grants: [] as never[], all_operator: false } };
   if (current === value) {
-    await recheck(client, pinnedBlock);
+    await recheckNativeEnsBlock(client, pinnedBlock);
     return { ...base, change: null, proposal: null, readback, note: 'Record already matches.' };
   }
   const data = encodeFunctionData({
@@ -215,7 +223,7 @@ export async function draftNativeEnsSetup(client: NativeEnsClient, request: Setu
     const gas = await client.estimateGas({ account: expectedOwner, to: expectedResolver, data, blockNumber: pinnedBlock.number });
     if (!uint256(gas) || gas === 0n) throw new NativeEnsSetupError('simulation_reverted');
   } catch { throw new NativeEnsSetupError('simulation_reverted'); }
-  await recheck(client, pinnedBlock);
+  await recheckNativeEnsBlock(client, pinnedBlock);
   return {
     ...base,
     change: { method: 'setText' as const, key: request.key, from: readback.current, to: value },
