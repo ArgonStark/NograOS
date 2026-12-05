@@ -40,7 +40,7 @@ This Debian 13 amd64 image was built from `831732aa1baa0ea86367ad28bf1b52446a118
 
 Each live and installed boot produced the local quote and Mission Control readiness markers. The UEFI guest booted the Debian entry from its installed GPT disk. The ISO checksum passed before and after the install tests. In an installed guest, systemd activated the private owner socket with mode `0600`, and `nogra-shell workspace-test` passed the Python sample in Bubblewrap.
 
-The [GNOME Mission Control capture](../../apps/mission-control/src/media/gnome-session.webp) shows the synthetic `sample-001` quote for 6,600 tinybar. The captured order was awaiting payment and delivery. Physical boot and public ISO download are pending.
+The [pinned RC2 Mission Control capture](https://github.com/ArgonStark/NograOS/blob/587e63c43a5514fe569b8cc7adf344ba513212c7/apps/mission-control/src/media/gnome-session.webp) shows the synthetic `sample-001` quote for 6,600 tinybar. The captured order was awaiting payment and delivery. At the time of this capture, physical boot and public ISO download were pending. See [Download](https://nograos.com/#download) for the current public image.
 
 ## Verified GNOME live image
 
@@ -58,24 +58,31 @@ The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518de
 
 ## Private GNOME missions
 
-Open **NograOS Start** from Activities to check the private supervisor socket and the configured loopback model separately. Use **Open Missions** to inspect saved missions, or **Open Nogra Shell** to use the terminal.
+Open **NograOS Start** from Activities to check the private supervisor socket and the configured loopback model separately. Use **Open Missions** to inspect saved missions, or **Open Nogra Shell** to use the terminal. The [public Download page](https://nograos.com/#download) identifies the published ISO and its boot report. The [browser desktop](https://nograos.com/?view=desktop) uses its own sample inputs and results.
 
 In **NograOS Missions**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
 
-Open an exact mission from the Shell with the ID it returned. For example, use a throwaway note you are willing to share with the local planner.
+For a first Disk + Note mission, attach a short UTF-8 note and grant only **Disk** and **Document summary**. The Shell example creates a disposable note, saves the mission ID and opens that exact record in the native viewer.
 
 ```sh
+work=$(mktemp -d)
+printf '%s\n' 'The maintenance window starts at 14:30 on Thursday.' > "$work/notes.txt"
 mission=$(nogra-shell create 'Report available disk space and summarize my note.' \
-  --allow-tool disk --allow-tool summary --file ./notes.txt |
+  --allow-tool disk --allow-tool summary --file "$work/notes.txt" |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["mission_id"])')
+printf 'Mission #%s\n' "$mission"
 nogra-missions --mission-id "$mission" &
 nogra-shell resume "$mission"
 nogra-shell get "$mission"
+nogra-shell timeline "$mission" --after 0
+nogra-shell mission-budget "$mission"
 ```
 
-The graph lists the stored child IDs, roles, allowed tools and states. Select a child to inspect its recorded result and any source excerpt. The Timeline tab reads recorded events over the same Unix socket. Use **Load more events** when a page reaches the reply limit. Older saved missions may have an empty history. When the runtime lacks the timeline method, the window still displays the stored graph and result. Market, Wallet and Identity links open their public pages with a fixed URL.
+On a successful two-tool run, **Agent graph** shows a `storage-inspector` child with the disk grant and measured available and total bytes, and a `document-reader` child with the summary grant and a source excerpt from the note. Confirm under the same ID that external data is disabled and the external budget and spend are zero. The supervisor rejects plans requesting an ungranted tool. Select each child to inspect its stored result. **Timeline** reads recorded events from the same owner socket. Use **Load more events** when a page reaches the reply limit. Older saved missions may have an empty history. When the runtime lacks the timeline method, the window still displays the stored graph and result. Market, Wallet and Identity links open their public pages with a fixed URL.
 
-Open **Model tokens** for the selected mission's recorded planning and summary token budgets. The view shows input, reserved output, actual output when recorded, and the context decision from the owner socket. Compare the stage counts with `nogra-shell mission-budget ID`.
+When the desktop build includes **Model tokens**, open it for that mission's recorded Planning and Summary budgets and compare the rows with `nogra-shell mission-budget ID`. The CLI is also the token evidence path on images with the budget RPC and no tab. Input depends on the prompt and profile. A context-limit refusal leaves actual output empty. Unmeasured stages can report unavailable counts.
+
+If **NograOS Start** shows the local model as unavailable, [configure the owner model](../../workers/local/README.md#remember-a-local-model-for-the-installed-desktop) and start its loopback server. Use **Model & Memory → Check model** or `nogra-shell model-status` to recheck readiness. Return to the saved mission and use **Run / resume** before its deadline to recover an interrupted or failed run with the same ID. A cancelled or expired mission requires a new run. If the supervisor itself is unavailable, check the owner's GNOME session and `systemctl --user status nogra-supervisor.socket`.
 
 Open **Model & Memory** in Missions. **Check model** uses the owner socket's `model.status` read on demand to report the measured context and prompt budget or the reason the model is unavailable. Search uses the default owner view of `memory.search` only when submitted. It includes both private and explicitly task-scoped records. Results show the source, mission ID, saved scope when reported, and checkpoint tools and states. A successful empty search and an unavailable search have separate messages. Compare the output with `nogra-shell model-status` and `nogra-shell memory-search 'maintenance'`.
 
