@@ -6,7 +6,7 @@ export const verifiedBoot = {
   candidate: "RC6",
   report: source + "/releases/tag/rc6-84f77ed",
   platform: "Debian 13 · GNOME · amd64",
-  summary: "The branded GNOME desktop passed live boot in BIOS and UEFI virtual machines.",
+  summary: "The branded GNOME desktop passed live boot, installation and restart from disk in BIOS and UEFI virtual machines.",
 };
 
 // Keep the capture's own candidate label when the newest verified report changes.

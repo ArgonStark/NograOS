@@ -7,7 +7,7 @@ NograOS is a Debian 13 and GNOME operating system for running agents with explic
 ## Try NograOS
 
 - **Browser:** Open the [desktop demo](https://nograos.com/?view=desktop) or browse the [public Market](https://nograos.com/?view=market).
-- **Bootable desktop:** Download the amd64 ISO from [nograos.com](https://nograos.com/#download) and verify the checksum alongside it. The [RC5 release notes](https://github.com/ArgonStark/NograOS/releases/tag/rc5-ab51562) record the source revision, exact image digest and QEMU live and installed boot results for BIOS and UEFI.
+- **Bootable desktop:** Download the amd64 ISO from [nograos.com](https://nograos.com/#download) and verify the checksum alongside it. The [RC6 release notes](https://github.com/ArgonStark/NograOS/releases/tag/rc6-84f77ed) record the source revision, exact image digest and QEMU live and installed boot results for BIOS and UEFI.
 - **Native mission:** Open **NograOS Missions** in GNOME. Create a disk report and note-summary mission, select the two tools, and attach a note you want the local planner to read. Run the mission and inspect its child roles, source excerpt, result and Timeline. Use the [local model setup](workers/local/README.md) to provision the planner and the [GNOME guide](os/live/README.md#private-gnome-missions) for the corresponding Shell commands.
 
 ## How it fits together
