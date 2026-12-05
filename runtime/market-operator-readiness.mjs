@@ -1,12 +1,15 @@
+import { execFile } from 'node:child_process';
 import { constants, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 
 const MAX_BYTES = 64 * 1024;
 const DISCOVERY_MAX_AGE = 300;
 const EXTRACTION_MAX_AGE = 15;
 const HBAR = { network: 'hedera:mainnet', asset: '0.0.0' };
 const PROFILES = new URL('../contracts/', import.meta.url);
+const COMPUTE_PROJECTION = fileURLToPath(new URL('./compute_operator_evidence.py', import.meta.url));
+const exec = promisify(execFile);
 const evidenceKeys = ['extraction', 'extraction_recovery', 'inference_profile', 'inference_quote',
   'inference_recovery', 'csv_recovery', 'provider', 'sale_qualification'];
 const record = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -247,8 +250,23 @@ async function csvOffer(origin, manifest) {
   } catch { return report('error', 'csv_offer_read_failed', 'loopback'); }
 }
 
+async function computeEvidence(file) {
+  const empty = { version: 1, scope: 'private_compute_qa', purchase_enabled: false, start_authorized: false,
+    realized_cost_tinybar: null, leases: [] };
+  if (file === undefined) return { ...empty, status: 'missing', reason: 'no_compute_evidence' };
+  try {
+    const { stdout } = await exec('python3', ['-E', '-s', '-B', COMPUTE_PROJECTION, file], {
+      timeout: 3000, maxBuffer: MAX_BYTES, env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    });
+    return JSON.parse(stdout);
+  } catch {
+    return { ...empty, status: 'error', reason: 'compute_projection_unavailable' };
+  }
+}
+
 async function main() {
-  const { values } = parseArgs({ options: { evidence: { type: 'string' }, 'csv-origin': { type: 'string' } } });
+  const { values } = parseArgs({ options: { evidence: { type: 'string' }, 'csv-origin': { type: 'string' },
+    'compute-evidence': { type: 'string' } } });
   const input = values.evidence === undefined ? { version: 1, scope: 'operator_archive' } : readJson(values.evidence);
   if (!record(input) || input.version !== 1 || !['fixture', 'operator_archive'].includes(input.scope) ||
       Object.keys(input).some(key => !['version', 'scope', ...evidenceKeys].includes(key))) throw new Error('invalid_evidence');
@@ -266,7 +284,7 @@ async function main() {
   const now = Math.floor(Date.now() / 1000);
   const check = (key, run) => inspect(input, key, now, run);
   const recovered = (key, service) => check(key, (value, source) => recovery(value, source, service));
-  const localCsv = await csvOffer(values['csv-origin'], csv);
+  const [localCsv, compute] = await Promise.all([csvOffer(values['csv-origin'], csv), computeEvidence(values['compute-evidence'])]);
   const csvRecovery = recovered('csv_recovery', 'csv');
   const v1Recovery = input.scope === 'operator_archive' && input.extraction_recovery === undefined
     ? check('extraction', extractionRecovery) : recovered('extraction_recovery', 'extraction');
@@ -293,9 +311,11 @@ async function main() {
       settlement: disabled('private_unpaid_demo'), purchase: disabled('private_unpaid_demo') },
   ];
   const output = { version: 1, scope: 'read_only_operator_preflight', evidence_scope: input.scope, as_of_unix_s: now,
-    production_capacity: 'not_checked', mainnet_settlement: 'not_checked', services };
+    production_capacity: 'not_checked', mainnet_settlement: 'not_checked', services, compute };
   console.log(JSON.stringify(output));
-  if (services.some(service => Object.values(service).some(field => field?.state === 'error'))) process.exitCode = 1;
+  if (compute.status === 'error' || services.some(service => Object.values(service).some(field => field?.state === 'error'))) {
+    process.exitCode = 1;
+  }
 }
 
 try { await main(); }
