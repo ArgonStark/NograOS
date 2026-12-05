@@ -18,6 +18,12 @@ function reply(value: unknown) {
   return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 }
 
+function showDetails(name: string) {
+  const card = within(screen.getByRole("article", { name }));
+  fireEvent.click(card.getByLabelText(`View details for ${name}`));
+  return card;
+}
+
 function inferenceCatalog(overrides: Record<string, unknown>) {
   return {
     ...optInCatalog,
@@ -51,7 +57,9 @@ it("reads the catalog, exposes both contracts and samples, and copies a runnable
   expect(fetcher.mock.calls[0][0]).toBe("/contracts/services.json");
   expect(screen.getByRole("link", { name: "Agent identity" })).toHaveAttribute("href", "?view=identity");
   expect(screen.getByRole("link", { name: "Wallet" })).toHaveAttribute("href", "?view=wallet");
-  const [evidence, csv, inference] = screen.getAllByRole("article").map(card => within(card));
+  const evidence = showDetails("Evidence extraction");
+  const csv = showDetails("CSV to records");
+  const inference = showDetails("Text inference");
   expect(evidence.getByRole("link", { name: "Input and output contract" })).toHaveAttribute("href", "/contracts/service-profile/profile.json");
   expect(csv.queryAllByRole("link")).toHaveLength(0);
   expect(csv.getByText("contracts/examples/observations.csv")).toBeVisible();
@@ -87,8 +95,10 @@ it("advertises the documented v2 quote alongside the local inference runtime and
   vi.stubGlobal("fetch", fetcher);
   open("?view=market");
 
-  const region = await screen.findByRole("region", { name: "Pricing quote" });
-  const inference = within(region.closest("article")!);
+  await screen.findByRole("article", { name: "Text inference" });
+  const inference = showDetails("Text inference");
+  showDetails("Evidence extraction");
+  const region = inference.getByRole("region", { name: "Pricing quote" });
   expect(inference.getByRole("heading", { name: "Text inference" })).toBeVisible();
   expect(inference.getByText("Local")).toBeVisible();
   expect(inference.getAllByText("Disabled")).toHaveLength(2);
@@ -116,8 +126,9 @@ it.each([
   vi.stubGlobal("fetch", fetcher);
   open("?view=market");
 
-  const heading = await screen.findByRole("heading", { name: "Text inference" });
-  const inference = within(heading.closest("article")!);
+  await screen.findByRole("article", { name: "Text inference" });
+  const inference = showDetails("Text inference");
+  showDetails("Evidence extraction");
   expect(inference.getByRole("link", { name: "Local sample input" })).toBeVisible();
   expect(inference.queryByRole("region", { name: "Pricing quote" })).toBeNull();
   expect(screen.getByRole("region", { name: "Public price quote" })).toBeVisible();
@@ -132,6 +143,7 @@ it("ignores a valid inference quote descriptor placed on another service", async
   open("?view=market");
 
   expect(await screen.findByRole("heading", { name: "CSV to records" })).toBeVisible();
+  showDetails("CSV to records");
   expect(screen.queryByRole("region", { name: "Pricing quote" })).toBeNull();
 });
 
@@ -140,10 +152,39 @@ it("keeps the command readable if clipboard access fails", async () => {
   vi.stubGlobal("navigator", {});
   open("?view=market");
   await screen.findByRole("heading", { name: "CSV to records" });
-  const button = screen.getAllByRole("button", { name: "Copy command" })[1];
+  const button = showDetails("CSV to records").getByRole("button", { name: "Copy command" });
   fireEvent.click(button);
   expect(await screen.findByText(/copy it manually/)).toBeVisible();
   expect(screen.getByText(/python3.*csv-to-records/)).toBeVisible();
+});
+
+it("keeps three catalogue cards compact and filters locally by category and search", async () => {
+  const fetcher = vi.fn().mockResolvedValue(reply(catalog));
+  vi.stubGlobal("fetch", fetcher);
+  open("?view=market");
+
+  const evidence = await screen.findByRole("article", { name: "Evidence extraction" });
+  expect(screen.getAllByRole("article")).toHaveLength(3);
+  expect(within(evidence).getByText("Quote only")).toBeVisible();
+  expect(within(evidence).getByText("Public purchase").nextElementSibling).toHaveTextContent("Disabled");
+  expect(within(evidence).getByLabelText("View details for Evidence extraction").parentElement).not.toHaveAttribute("open");
+
+  fireEvent.click(screen.getByRole("button", { name: "Data" }));
+  expect(screen.getByRole("button", { name: "Data" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.getByRole("article", { name: "CSV to records" })).toBeVisible();
+
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search services" }), { target: { value: "TEXT-INFERENCE" } });
+  expect(screen.getByText("No services match your filters.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "All services" }));
+  expect(screen.getByRole("article", { name: "Text inference" })).toBeVisible();
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "unknown" } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(screen.getAllByRole("article")).toHaveLength(3);
+  expect(screen.getByRole("searchbox")).toHaveFocus();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/contracts/services.json"]);
 });
 
 it("retries after malformed or unavailable catalogs and handles an empty registry", async () => {
