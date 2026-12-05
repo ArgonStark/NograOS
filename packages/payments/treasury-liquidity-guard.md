@@ -18,6 +18,14 @@ Exit 0 yields an expiring proposal for owner review. Exit 1 yields `hold` with r
 
 Copy the example policy locally to set approved limits. Atomic amounts are canonical decimal strings in tinybar for HBAR and millionths for USDC. `available_tinybar` is the operator's uncommitted balance estimate and `recipient` is the locally approved Hedera account. Both are `null` in the example and each independently prevents a proposal. `max_total_debit_tinybar` includes the maximum network fee. `reserve_floor_tinybar` applies after that debit. The two pool minima and the maximum curve price impact gate liquidity. The maximum slippage sets the minimum transfer output. `min_net_usdc_atomic` is the operator's minimum acceptable proceeds for this exact input. Keep a configured policy and reports containing its account or balance local.
 
+### Compare several amounts
+
+```sh
+node treasury-mandate.ts examples/treasury-policy.example.json 2500000000 5000000000 10000000000
+```
+
+The mandate checks up to four distinct amounts in tinybar. All quote simulations share a single Mainnet block and pool observation. The report explains each candidate and proposes only the smallest amount that meets the same reserve, fee, slippage and net proceeds limits. A `hold` report lists the applicable reasons. `evidence_sha256` covers the UTF-8 bytes of `JSON.stringify(report)` and ties the proposed allocation to the observations and policy in the report. The output is read-only and the intended owner approval and signature flow is separate.
+
 ## Evidence and calculations
 
 Observations come from the public Hedera Mainnet Mirror Node. The CLI pins the block number, hash, and end timestamp, asks the published factory for the fixed WHBAR/USDC pool, and checks both pool token addresses. It reads `getReserves` and the RouterV3 `getAmountsOut` for the same block. It uses fixed read-only EVM methods on the Mirror Node's `POST /api/v1/contracts/call` simulation endpoint with `estimate: false`. All network reads share an eight-second deadline, reject redirects and cap each response body at 16 KiB. This trusts the public Mirror Node's indexed view and can return `hold` during index lag or outages. [Mirror API](https://mainnet-public.mirrornode.hedera.com/api/v1/docs/), [SaucerSwap deployments](https://docs.saucerswap.finance/developers/contracts), [router quote](https://docs.saucerswap.finance/developers/v1/swap/swap-quote), [native USDC](https://www.circle.com/multi-chain-usdc/hedera).
