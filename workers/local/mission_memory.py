@@ -1,6 +1,7 @@
 """Read private terminal and supervisor checkpoints, including databases predating FTS/events."""
 from contextlib import closing
 import json
+import time
 
 import agent_terminal as terminal
 
@@ -22,8 +23,13 @@ def supervisor_hits(db, tables, scope, task_id, literal):
     scope_filter = {'owner': '1', 'private': f'NOT ({shared})', 'task': 'g.id=:task_id'}[scope]
     # Fence authorization before FTS or text normalization. An older, missing or stale
     # index is never authoritative for the goal returned to the caller.
+    literal_allowed = '1'
     fts = ''
     if 'supervisor_search' in tables:
+        # Preserve FTS phrase semantics for indexed Latin-script goals; fallback handles
+        # old rows and spelling variants unicode61 does not normalize for Persian.
+        literal_allowed = """(:persian OR NOT EXISTS (
+            SELECT 1 FROM supervisor_search WHERE rowid=c.id AND goal=c.goal))"""
         fts = """WHEN EXISTS (SELECT 1 FROM supervisor_search
                  WHERE rowid=c.id AND supervisor_search MATCH :phrase AND goal=c.goal)
                  THEN 'fts_phrase'"""
@@ -31,11 +37,11 @@ def supervisor_hits(db, tables, scope, task_id, literal):
             SELECT g.id,g.goal,g.status,g.created,{shared} AS shared
             FROM supervisor_goals AS g WHERE {scope_filter}
         ), matches AS MATERIALIZED (
-            SELECT c.*, CASE WHEN instr(search_text(c.goal),:literal)>0 THEN 'normalized_literal'
+            SELECT c.*, CASE WHEN {literal_allowed} AND instr(search_text(c.goal),:literal)>0 THEN 'normalized_literal'
                              {fts} END AS reason FROM candidates AS c
         ) SELECT id,goal,status,created,shared,reason FROM matches WHERE reason IS NOT NULL
           ORDER BY created DESC,id DESC LIMIT :limit""", {
-              'task_id': task_id, 'literal': literal, 'phrase': '"' + literal.replace('"', '""') + '"', 'limit': LIMIT})
+              'task_id': task_id, 'literal': literal, 'persian': any('\u0600' <= ch <= '\u06ff' for ch in literal), 'phrase': '"' + literal.replace('"', '""') + '"', 'limit': LIMIT})
 
 
 def search(query, scope='owner', task_id=None):
@@ -60,7 +66,8 @@ def search(query, scope='owner', task_id=None):
         db.execute('BEGIN')
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         if scope == 'task' and ('memory_task_scopes' not in tables or not db.execute(
-                'SELECT 1 FROM memory_task_scopes WHERE mission=?', (task_id,)).fetchone()):
+                "SELECT 1 FROM memory_task_scopes AS s JOIN supervisor_goals AS g ON g.id=s.mission "
+                "WHERE s.mission=? AND g.status!='cancelled' AND g.deadline>?", (task_id, int(time.time()))).fetchone()):
             raise ValueError('Task memory is unavailable.')
         hits = []
         if 'supervisor_goals' in tables:

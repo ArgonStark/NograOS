@@ -129,6 +129,14 @@ class MemoryTests(unittest.TestCase):
                 send('memory.search', query='مشترک', **fields)
         with self.assertRaises(ValueError):
             send('create', goal='Try task scope from a goal', memory_scope='project')
+        send('cancel', mission_id=other)
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            send('memory.search', query='مشترک', scope='task', mission_id=other)
+        with closing(terminal.open_history(existing=True)) as db, db:
+            db.execute('UPDATE supervisor_goals SET deadline=1 WHERE id=?',(task,))
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            send('memory.search', query='مشترک', scope='task', mission_id=task)
+        self.assertEqual(len(send('memory.search', query='مشترک')['matches']), 3)
 
     def test_incomplete_or_stale_fts_and_fresh_reader(self):
         mid = send('create', goal='مرکز را بررسی کن café', memory_scope='task')['mission_id']
@@ -145,6 +153,34 @@ class MemoryTests(unittest.TestCase):
         result = subprocess.run([sys.executable,'-B',mission_rpc.__file__,'--serve'],input=json.dumps(request)+'\n',
                                 text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout)['result']['matches'], [first])
+
+    def test_cli_creates_the_scope_and_fresh_socket_processes_preserve_it(self):
+        path = self.root / 'nogra-supervisor.sock'
+        with socketserver.UnixStreamServer(str(path), FreshService) as server:
+            path.chmod(0o600)
+            thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .02})
+            thread.start()
+            try:
+                def cli(*args):
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(mission_rpc.cli(list(args)), 0)
+                    return json.loads(out.getvalue())
+                initial = cli('create', 'کارهای\u200cخصوصی', '--memory-scope','task','--allow-tool','disk')
+                mid = str(initial['mission_id'])
+                other = cli('create', 'کارهای خصوصی')
+                scoped = cli('memory-search','كارهاي خصوصي','--scope','task','--mission-id',mid)
+                only, = scoped['matches']
+                self.assertEqual((only['mission_id'], only['checkpoint']['last_event_seq']), (int(mid), 1))
+                self.assertEqual(cli('memory-search','كارهاي خصوصي','--scope','task','--mission-id',mid), scoped)
+                cli('cancel',mid)
+                with self.assertRaisesRegex(ValueError, 'unavailable'):
+                    cli('memory-search','كارهاي خصوصي','--scope','task','--mission-id',mid)
+                cli('memory-forget','supervisor',mid)
+                private, = cli('memory-search','كارهاي خصوصي')['matches']
+                self.assertEqual(private['mission_id'], other['mission_id'])
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_owner_forget_clears_only_the_finished_source_and_preserves_audit_and_guard(self):
         mid = send('create', goal='Sensitive secret', document='Sensitive attachment.',
