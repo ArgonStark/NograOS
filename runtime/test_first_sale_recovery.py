@@ -28,7 +28,7 @@ from worker_channel import handler_for as worker_handler, post as worker_post
 # the challenge to one exact URL, and the gateway still receives its pinned Host.
 LOCAL_CONFIG = "const config = { ...checkoutConfig(process.env), origin: process.env.FIXTURE_PUBLIC_ORIGIN };"
 PREVIEW = checkout.FIXTURE.replace(
-    "const server = createCheckoutServer(checkoutConfig(process.env), facilitator, db);",
+    checkout.FIXTURE_SERVER,
     LOCAL_CONFIG + "\nconst server = createCheckoutServer(config, facilitator, db, undefined, true);",
 )
 GATED = readiness.GATED_CHECKOUT.replace("const config = checkoutConfig(process.env);", LOCAL_CONFIG)

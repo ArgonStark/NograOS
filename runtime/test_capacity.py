@@ -51,7 +51,7 @@ const facilitator = {
     writer.exec('COMMIT');
     writer.close();
     if (action === 'slowClaim') delayReservationUpdate();
-    return { signedOrderId: orderId, transactionId:'0.0.20@1700000000.000000001' };
+    return { signedOrderId: orderId, transactionId:'0.0.20@1700000000.000000001', buyerAccount: '0.0.91' };
   },
   async settle() {
     settles++;

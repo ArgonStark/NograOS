@@ -1,20 +1,27 @@
 // Server configuration supplies both the merchant accounts and the worker profile pin.
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { createPaymentEndpoint, storedPaymentReplay, type Facilitator } from '../packages/payments/adapter.ts';
+import { createPaymentEndpoint, reconcilePayment, storedPaymentReplay, type Facilitator } from '../packages/payments/adapter.ts';
+import type { MirrorNodeReader } from '../packages/payments/mirror.ts';
 import { invokedDirectly } from './node-entrypoint.ts';
 
 type Route = { orderId: string; resourceUrl: string; recipient: string; feePayer: string; expectedProfileSha256: string };
 export type NewCheckoutGate = (orderId: string) => Promise<{ ready: boolean; reason: string }>;
 
 export function createReservedPaymentEndpoint(route: Route, facilitator: Facilitator | null, db: DatabaseSync,
-                                              newCheckoutGate?: NewCheckoutGate) {
+                                              newCheckoutGate?: NewCheckoutGate, readSettlement?: MirrorNodeReader) {
   const {orderId, resourceUrl, recipient, feePayer, expectedProfileSha256} = route;
   return async (request: Request): Promise<Response> => {
     if (request.method !== 'POST' || request.url !== resourceUrl) return new Response(null, {status: 404});
     try {
       const replay = storedPaymentReplay(db, orderId, request);
-      if (replay) return replay;
+      if (replay) {
+        if (replay.status !== 202 || !readSettlement) return replay;
+        // An exact retry is authorized to check the original transaction even
+        // after the quote expires or the original provider becomes unavailable.
+        await reconcilePayment(db, orderId, readSettlement);
+        return storedPaymentReplay(db, orderId, request) ?? replay;
+      }
       if (newCheckoutGate) {
         const gate = await newCheckoutGate(orderId);
         if (!gate.ready) return Response.json({ error: 'checkout_not_ready', reason: gate.reason }, { status: 503 });
@@ -25,7 +32,7 @@ export function createReservedPaymentEndpoint(route: Route, facilitator: Facilit
       if (!row) return new Response(null, {status: 404});
       const amount = JSON.parse(row.snapshot_json)?.quote?.amount_atomic;
       const handle = createPaymentEndpoint({orderId, resourceUrl, recipient, feePayer, asset:'0.0.0', amountAtomic:amount},
-        facilitator, db, undefined, expectedProfileSha256 ?? '');
+        facilitator, db, undefined, expectedProfileSha256 ?? '', readSettlement);
       return await handle(request);
     } catch {
       return Response.json({error: 'payment_unavailable'}, {status: 503});

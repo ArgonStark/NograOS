@@ -109,9 +109,14 @@ class BuyerGatewayTests(CapacityFixture):
                      'evidence': self.order['documents'][0]['text']}, {'id': 'poster', 'answer': None, 'evidence': None}]}
         with self.db:
             self.db.executescript(delivery.SCHEMA)
+            tx = '0.0.20@1700000000.000000001'
+            order_id = self.order['order_id']
+            self.db.execute("INSERT INTO payment_attempts VALUES(?,?,?,'settled')", (order_id, 'fixture', tx))
+            raw, = self.db.execute("SELECT snapshot_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
+            receipt = delivery.settled_receipt(self.db, order_id, json.loads(raw)['quote'], '0.0.10')
             self.db.execute("INSERT INTO deliveries(order_id,state,queued_s,result_json) VALUES(?,'delivered',1,?)",
-                            (self.order['order_id'], json.dumps(delivered)))
-            self.db.execute('INSERT INTO paid_deliveries VALUES(?,?,?)', (self.order['order_id'], 'fixture', '{}'))
+                            (order_id, json.dumps(delivered)))
+            self.db.execute('INSERT INTO paid_deliveries VALUES(?,?,?)', (order_id, tx, json.dumps(receipt)))
         with self.gateway() as port:
             self.assertEqual(json.loads(self.buyer(port, result, method='GET')[2]), delivered)
             self.assertEqual(self.buyer(port, result, key=secrets.token_hex(32), method='GET')[0], 404)

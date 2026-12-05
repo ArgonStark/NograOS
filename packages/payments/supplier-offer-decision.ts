@@ -15,6 +15,9 @@ const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').diges
 const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const second = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const duration = (value: unknown): value is number => second(value) && value <= 3600;
+const unitCount = (value: unknown): value is number => second(value) && value <= 1_000_000;
+const basisPoints = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 10_000;
 const tinybar = (value: unknown): value is string => value === '0' || positiveTinybar(value);
 const providerName = (value: unknown): value is Provider => providers.some(name => name === value);
 
@@ -24,13 +27,18 @@ function reference(value: unknown): boolean {
 
 function readPolicy(text: string) {
   const policy = estimateFields(parseEstimateJson(text),
-    ['version', 'scope', 'admission_sha256', 'supplier_budget_atomic', 'local', 'approvals'], 'supplier review policy');
+    ['version', 'scope', 'admission_sha256', 'supplier_budget_atomic', 'units', 'max_age_seconds', 'local', 'approvals'],
+    'supplier review policy');
   const scope = policy.get('scope')?.value;
   const admission = policy.get('admission_sha256')?.value;
   const budget = policy.get('supplier_budget_atomic')?.value;
   const approvals = policy.get('approvals');
+  const units = policy.get('units')?.value;
+  const maxAge = policy.get('max_age_seconds')?.value;
+  const metered = unitCount(units) && duration(maxAge) ? { units, maxAge } : null;
   if (policy.get('version')?.value !== 1 || (scope !== 'fixture' && scope !== 'operator_reviewed') ||
-      !digest(admission) || !tinybar(budget) || (approvals && (approvals.type !== 'array' || (approvals.children?.length ?? 0) > 2))) {
+      !digest(admission) || !tinybar(budget) || ((policy.has('units') || policy.has('max_age_seconds')) && !metered) ||
+      (approvals && (approvals.type !== 'array' || (approvals.children?.length ?? 0) > 2))) {
     throw new InputError('Invalid supplier review policy.');
   }
   const byProvider = new Map<Provider, Map<string, Node>>();
@@ -42,19 +50,47 @@ function readPolicy(text: string) {
     if (!providerName(provider) || byProvider.has(provider)) throw new InputError('Ambiguous supplier approval.');
     byProvider.set(provider, approval);
   }
-  return { scope, admission, budget, approvals: byProvider, local: policy.get('local') };
+  return { scope, admission, budget, approvals: byProvider, local: policy.get('local'), metered };
 }
 
 function readOffer(text: string) {
   return estimateFields(parseEstimateJson(text), ['version', 'basis', 'provider', 'supplier', 'purpose', 'data_scope',
     'admission_sha256', 'network', 'asset', 'amount_atomic', 'buyer_fee_atomic', 'offered_at_unix_s', 'expires_at_unix_s',
-    'delivery_seconds', 'recipient', 'fee_payer', 'source_url'], 'supplier offer');
+    'delivery_seconds', 'recipient', 'fee_payer', 'source_url', 'pricing'], 'supplier offer');
 }
 
 type Candidate = 'local' | Provider | 'unknown';
 const deny = (candidate: Candidate, reason: string) => ({ candidate, decision: 'deny' as const, reason, estimate: null });
 type PricedInput = { principal_atomic: string; buyer_fee_atomic: string; delivery_seconds: number; valid_until_unix_s: number };
 type Sale = { price: string; buyerCeiling: string; deadline: number; executionSeconds: number };
+
+function freshnessCutoff(observed: number, maxAge: number) {
+  return Math.min(Number.MAX_SAFE_INTEGER, observed + maxAge + 1);
+}
+
+function checkUnitPricing(node: Node | undefined, units: number, principal: string, buyerFee: string) {
+  let pricing: ReturnType<typeof estimateFields>;
+  try {
+    pricing = estimateFields(node, ['units', 'capacity_units', 'unit_price_atomic', 'fee_bps', 'fixed_fee_atomic'],
+      'supplier unit pricing');
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    return 'invalid_unit_pricing';
+  }
+  const offeredUnits = pricing.get('units')?.value;
+  const capacity = pricing.get('capacity_units')?.value;
+  const price = pricing.get('unit_price_atomic')?.value;
+  const feeBps = pricing.get('fee_bps')?.value;
+  const fixed = pricing.get('fixed_fee_atomic')?.value;
+  if (!unitCount(offeredUnits) || !(capacity === 0 || unitCount(capacity)) ||
+      !positiveTinybar(price) || !basisPoints(feeBps) || !tinybar(fixed)) return 'invalid_unit_pricing';
+  if (offeredUnits !== units) return 'quote_quantity_mismatch';
+  if (capacity < units) return 'insufficient_supplier_capacity';
+  const expectedPrincipal = BigInt(price) * BigInt(units);
+  const expectedFee = (expectedPrincipal * BigInt(feeBps) + 9999n) / 10000n + BigInt(fixed);
+  if (expectedPrincipal.toString() !== principal || expectedFee.toString() !== buyerFee) return 'quote_unit_price_mismatch';
+  return null;
+}
 
 function priceCandidate(candidate: Candidate, input: PricedInput, sale: Sale, costs: string, now: number) {
   if (sale.deadline - now - input.delivery_seconds < sale.executionSeconds) return deny(candidate, 'insufficient_delivery_time');
@@ -72,7 +108,7 @@ function localCandidate(policy: ReturnType<typeof readPolicy>, sale: Sale, costs
   let local: ReturnType<typeof estimateFields>;
   try {
     local = estimateFields(policy.local, ['basis', 'observed_at_unix_s', 'valid_until_unix_s',
-      'delivery_seconds', 'input_cost_atomic'], 'local candidate');
+      'delivery_seconds', 'input_cost_atomic', 'unit_cost_atomic', 'capacity_units'], 'local candidate');
   } catch (error) {
     if (!(error instanceof InputError)) throw error;
     return deny('local', 'local_evidence_invalid');
@@ -80,12 +116,27 @@ function localCandidate(policy: ReturnType<typeof readPolicy>, sale: Sale, costs
   const observed = local.get('observed_at_unix_s')?.value;
   const expires = local.get('valid_until_unix_s')?.value;
   const delivery = local.get('delivery_seconds')?.value;
-  const cost = local.get('input_cost_atomic')?.value;
   if (local.get('basis')?.value !== (policy.scope === 'fixture' ? 'fixture' : 'measured') || !second(observed) || observed > now ||
-      !second(expires) || expires <= observed || !duration(delivery) || !tinybar(cost)) return deny('local', 'local_evidence_invalid');
+      !second(expires) || expires <= observed || !duration(delivery)) return deny('local', 'local_evidence_invalid');
   if (expires - now < delivery) return deny('local', 'local_capacity_expired_or_too_short');
+  let cost = local.get('input_cost_atomic')?.value;
+  let freshUntil = expires - delivery + 1;
+  if (policy.metered) {
+    const unitCost = local.get('unit_cost_atomic')?.value;
+    const capacity = local.get('capacity_units')?.value;
+    if (local.has('input_cost_atomic') || !tinybar(unitCost) || !(capacity === 0 || unitCount(capacity))) {
+      return deny('local', 'local_evidence_invalid');
+    }
+    freshUntil = Math.min(freshUntil, freshnessCutoff(observed, policy.metered.maxAge));
+    if (freshUntil <= now) return deny('local', 'stale_local_measurement');
+    if (capacity < policy.metered.units) return deny('local', 'insufficient_local_capacity');
+    cost = (BigInt(unitCost) * BigInt(policy.metered.units)).toString();
+  } else if (local.has('unit_cost_atomic') || local.has('capacity_units')) {
+    return deny('local', 'local_evidence_invalid');
+  }
+  if (!tinybar(cost)) return deny('local', 'local_evidence_invalid');
   return priceCandidate('local', { principal_atomic: cost, buyer_fee_atomic: '0', delivery_seconds: delivery,
-    valid_until_unix_s: Math.min(expires - delivery + 1, sale.deadline - sale.executionSeconds - delivery + 1) }, sale, costs, now);
+    valid_until_unix_s: Math.min(freshUntil, sale.deadline - sale.executionSeconds - delivery + 1) }, sale, costs, now);
 }
 
 function externalCandidate(offer: ReturnType<typeof readOffer>, text: string, provider: Provider,
@@ -120,9 +171,18 @@ function externalCandidate(offer: ReturnType<typeof readOffer>, text: string, pr
   if (approval.get('native_hbar_accepted')?.value !== true || !reference(approval.get('hbar_acceptance_url')?.value)) {
     return deny(provider, 'native_hbar_acceptance_missing');
   }
+  let freshUntil = expires;
+  if (policy.metered) {
+    const mismatch = checkUnitPricing(offer.get('pricing'), policy.metered.units, principal, fee);
+    if (mismatch) return deny(provider, mismatch);
+    freshUntil = Math.min(freshUntil, freshnessCutoff(offered, policy.metered.maxAge));
+    if (freshUntil <= now) return deny(provider, 'stale_supplier_quote');
+  } else if (offer.has('pricing')) {
+    return deny(provider, 'unexpected_unit_pricing');
+  }
   if (BigInt(principal) + BigInt(fee) > BigInt(policy.budget)) return deny(provider, 'above_owner_budget');
   return priceCandidate(provider, { principal_atomic: principal, buyer_fee_atomic: fee, delivery_seconds: delivery,
-    valid_until_unix_s: Math.min(expires, approvedUntil, sale.deadline - sale.executionSeconds - delivery + 1) }, sale, costs, now);
+    valid_until_unix_s: Math.min(freshUntil, approvedUntil, sale.deadline - sale.executionSeconds - delivery + 1) }, sale, costs, now);
 }
 
 const priority: Candidate[] = ['local', ...providers, 'unknown'];
@@ -132,7 +192,8 @@ export function decideSupplierOffers(admissionText: string, costs: string, polic
   const { request, snapshot } = readQuoteAdmission(admissionText);
   const policy = readPolicy(policyText);
   const base = { version: 1, scope: policy.scope, purpose: INTENT, observed_at_unix_s: now,
-    spend_authorized: false, settlement: 'not_checked', realized_profit_atomic: null };
+    spend_authorized: false, settlement: 'not_checked', realized_profit_atomic: null,
+    ...(policy.metered ? { units: policy.metered.units } : {}) };
   const reject = (reason: string) => ({ ...base, decision: 'deny', reason, selected: null, candidates: [] });
   if (offers.length > 2 || !second(now)) return reject('invalid_decision_input');
   if (sha256(admissionText) !== policy.admission) return reject('admission_digest_mismatch');
@@ -164,7 +225,8 @@ export function decideSupplierOffers(admissionText: string, costs: string, polic
   candidates.sort((a, b) => priority.indexOf(a.candidate) - priority.indexOf(b.candidate));
   const rank = (action: 'accept' | 'reprice') => candidates.filter(entry => entry.decision === action).sort((a, b) => {
     const left = BigInt(a.estimate!.total_cost_atomic!), right = BigInt(b.estimate!.total_cost_atomic!);
-    return left < right ? -1 : left > right ? 1 : 0;
+    if (left !== right) return left < right ? -1 : 1;
+    return policy.metered ? a.estimate!.delivery_seconds - b.estimate!.delivery_seconds : 0;
   })[0];
   const selected = rank('accept');
   const reprice = selected ? undefined : rank('reprice');

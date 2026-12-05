@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import context_channel
-from delivery import SCHEMA as DELIVERY_SCHEMA
+from delivery import SCHEMA as DELIVERY_SCHEMA, settled_receipt
 import quote_http
 
 
@@ -161,8 +161,23 @@ class QuoteHTTPTests(unittest.TestCase):
                            (result["order_id"], json.dumps(result)))
         self.assertEqual(read(0, keys[0])[0], 404)  # A manually completed demo job has no paid-delivery record.
         with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript("""
+                CREATE TABLE payment_orders (order_id TEXT PRIMARY KEY, quote TEXT);
+                CREATE TABLE payment_attempts (order_id TEXT PRIMARY KEY, transaction_id TEXT UNIQUE, status TEXT);
+            """)
             for n, result in enumerate(results):
-                db.execute("INSERT INTO paid_deliveries VALUES(?,?,?)", (result["order_id"], f"test-receipt-{n}", "{}"))
+                order_id = result["order_id"]
+                raw, = db.execute("SELECT snapshot_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
+                quote = json.loads(raw)["quote"]
+                tx = f"0.0.20@1700000000.{n:09d}"
+                challenge = {"x402Version": 2, "accepts": [
+                    {"scheme": "exact", "network": "hedera:mainnet", "asset": "0.0.0",
+                     "amount": quote["amount_atomic"], "payTo": "0.0.10",
+                     "extra": {"orderId": order_id, "feePayer": "0.0.20"}}]}
+                db.execute("INSERT INTO payment_orders VALUES(?,?)", (order_id, json.dumps(challenge)))
+                db.execute("INSERT INTO payment_attempts VALUES(?,?,'settled')", (order_id, tx))
+                receipt = settled_receipt(db, order_id, quote, "0.0.10")
+                db.execute("INSERT INTO paid_deliveries VALUES(?,?,?)", (order_id, tx, json.dumps(receipt)))
             db.execute("UPDATE deliveries SET state='running' WHERE order_id='buyer-1'")
         self.assertEqual(read(0, keys[0]), (200, results[0], None))
         self.assertEqual(read(0, keys[0]), (200, results[0], None))

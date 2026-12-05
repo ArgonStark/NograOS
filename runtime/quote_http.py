@@ -17,6 +17,7 @@ import time
 
 import context_channel
 import inference_quotes
+from delivery import has_matching_paid_receipt
 from serve import read_delivery
 
 MAX_BODY = 256 * 1024
@@ -62,14 +63,22 @@ def read_buyer_result(database, order_id, digest, *, binding_only=False, text_in
         if not reader or not hmac.compare_digest(reader[0], digest):
             return missing
         snapshot = json.loads(reader[1])
-        is_inference = isinstance(snapshot, dict) and snapshot.get("service_id") == "text-inference"
+        if not isinstance(snapshot, dict) or snapshot.get("order_id") != order_id:
+            return missing
+        is_inference = snapshot.get("service_id") == "text-inference"
         if is_inference and not text_inference:
             return missing
         if binding_only:
             return 204, b"", "text-inference" if is_inference else None
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='paid_deliveries' AND type='table'").fetchone():
             return missing
-        if not db.execute("SELECT 1 FROM paid_deliveries WHERE order_id=?", (order_id,)).fetchone():
+        guard = snapshot.get("guard")
+        if (snapshot.get("status") != "quoted" or not isinstance(guard, dict) or guard.get("decision") != "approved"
+                or not has_matching_paid_receipt(db, order_id, snapshot.get("quote", {}))):
+            return missing
+        raw_request, = db.execute("SELECT request_json FROM admissions WHERE order_id=?", (order_id,)).fetchone()
+        request = json.loads(raw_request)
+        if not isinstance(request, dict) or request.get("order_id") != order_id:
             return missing
         delivery = read_delivery(db, order_id)
         if not delivery or delivery[0] != "delivered":

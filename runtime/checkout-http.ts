@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { createMainnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
+import type { MirrorNodeReader } from '../packages/payments/mirror.ts';
 import type { Facilitator } from '../packages/payments/adapter.ts';
 import { amntFeePayer } from '../packages/payments/facilitator-discovery.ts';
 import { createAmntFacilitator, createBlocky402Facilitator } from '../packages/payments/hosted-facilitator.ts';
@@ -49,7 +50,8 @@ function reject(res: ServerResponse, status: number) {
 }
 
 export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, facilitator: Facilitator | null,
-                                     db: DatabaseSync, newCheckoutGate?: NewCheckoutGate, challengeOnly = false) {
+                                     db: DatabaseSync, newCheckoutGate?: NewCheckoutGate, challengeOnly = false,
+                                     readSettlement?: MirrorNodeReader) {
   const server = createServer({ maxHeaderSize: 72 * 1024, headersTimeout: 5000,
     requestTimeout: 10000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     try {
@@ -77,7 +79,7 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
         return reject(res, 400);
       }
       const resourceUrl = config.origin + path;
-      const handle = createReservedPaymentEndpoint({ ...config, orderId, resourceUrl }, facilitator, db, newCheckoutGate);
+      const handle = createReservedPaymentEndpoint({ ...config, orderId, resourceUrl }, facilitator, db, newCheckoutGate, readSettlement);
       const result = await handle(new Request(resourceUrl, { method: 'POST',
         headers: signature ? { 'PAYMENT-SIGNATURE': signature } : {}, redirect: 'error' }));
       const body = Buffer.from(await result.arrayBuffer());
@@ -116,7 +118,7 @@ if (invokedDirectly(import.meta)) {
       const gate = gateFile ? (orderId: string) =>
         inspectExtractionReadiness(db, orderId, config, provider, gateFile,
           { forCheckout: true, transportConfigured: facilitator !== null }) : undefined;
-      const server = createCheckoutServer(config, facilitator, db, gate, challengeOnly);
+      const server = createCheckoutServer(config, facilitator, db, gate, challengeOnly, challengeOnly ? undefined : fetch);
       server.once('error', () => {
         console.error('Checkout listener unavailable.');
         db.close();

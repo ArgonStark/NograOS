@@ -15,7 +15,13 @@ const record = {
   transaction_id: mirrorId, nonce: 0, scheduled: false, name: 'CRYPTOTRANSFER',
   result: 'SUCCESS', consensus_timestamp: '1700000001.000000001',
   memo_base64: Buffer.from('order-1').toString('base64'),
-  token_transfers: [], nft_transfers: [], transfers: [{ account: '0.0.100', amount: 6300 }],
+  token_transfers: [], nft_transfers: [], staking_reward_transfers: [], charged_tx_fee: 7,
+  transfers: [
+    { account: '0.0.100', amount: 6300, is_approval: false },
+    { account: '0.0.91', amount: -6300, is_approval: false },
+    { account: '0.0.200', amount: -7, is_approval: false },
+    { account: '0.0.3', amount: 7, is_approval: false },
+  ],
 };
 
 function fixture(t: TestContext) {
@@ -60,8 +66,11 @@ function seed(path: string) {
         orderId: id, amountAtomic: '6300', asset: '0.0.0', feePayer: '0.0.200',
         recipient: '0.0.100', resourceUrl: 'https://worker.invalid/' + id,
       }, { verify: async () => assert.fail(), settle: async () => assert.fail() }, db);
-      db.prepare('INSERT INTO payment_attempts VALUES (?,?,?,?)').run(id, 'private fingerprint',
-        id === 'order-1' ? transactionId : '0.0.200@1700000000.000000002', 'pending_reconciliation');
+      const transaction = id === 'order-1' ? transactionId : '0.0.200@1700000000.000000002';
+      db.prepare('INSERT INTO payment_attempts VALUES (?,?,?,?)').run(id, 'private fingerprint', transaction, 'pending_reconciliation');
+      if (id === 'order-1') {
+        db.prepare('INSERT INTO payment_buyer_bindings VALUES (?,?,?)').run(id, transaction, '0.0.91');
+      }
     }
   } finally { db.close(); }
 }
@@ -72,6 +81,10 @@ test('reconciliation command settles only the named attempt and skips fetch on r
   const expected = { exit: 0, report: { order_id: 'order-1', status: 'settled', transaction_id: transactionId } };
   assert.deepEqual(f.run('order-1', 'match'), expected);
   assert.deepEqual(f.run('order-1'), expected);
+  assert.deepEqual(f.run('other'), { exit: 3, report: {
+    order_id: 'other', status: 'pending_reconciliation', transaction_id: '0.0.200@1700000000.000000002',
+    buyer_binding: 'legacy_unbound',
+  } });
   assert.deepEqual(f.run('missing'), { exit: 4, report: { order_id: 'missing', status: 'unknown', transaction_id: null } });
   assert.deepEqual(f.calls(), [['GET', `https://mainnet-public.mirrornode.hedera.com/api/v1/transactions/${mirrorId}?nonce=0&scheduled=false`, 'error']]);
   const db = new DatabaseSync(f.path, { readOnly: true });

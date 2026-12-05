@@ -21,7 +21,7 @@ from worker_channel import handler_for, publish_capacity
 
 
 GATED_CHECKOUT = checkout_fixture.FIXTURE.replace(
-    'const server = createCheckoutServer(checkoutConfig(process.env), facilitator, db);', '''
+    checkout_fixture.FIXTURE_SERVER, '''
 import { inspectExtractionReadiness } from './runtime/extraction-readiness.ts';
 import { fixtureReadinessDependencies } from './runtime/extraction-readiness-fixture.ts';
 const config = checkoutConfig(process.env);
