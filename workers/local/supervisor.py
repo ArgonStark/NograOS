@@ -96,6 +96,9 @@ CREATE TABLE IF NOT EXISTS supervisor_events (
  PRIMARY KEY (mission, seq), FOREIGN KEY (mission, ordinal) REFERENCES supervisor_agents(mission, ordinal)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS supervisor_search USING fts5(goal);
+CREATE TABLE IF NOT EXISTS memory_task_scopes (
+ mission INTEGER PRIMARY KEY REFERENCES supervisor_goals(id)
+);
 """
 
 
@@ -190,8 +193,10 @@ def check_grants(grants, document):
         mission_inputs(tool, document)
 
 
-def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS, *, workspace=None):
+def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS, *, workspace=None, memory_scope="private"):
     goal = bounded_text(goal, 2048)
+    if memory_scope not in ("private", "task"):
+        raise ValueError("Expected private or task memory scope.")
     if document is not None:
         document = bounded_text(document, DOCUMENT_BYTES)
     # Registering another tool must never implicitly extend the owner's default grant.
@@ -208,6 +213,8 @@ def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS, *,
         cursor = db.execute("INSERT INTO supervisor_goals(goal,document,allowed,created,deadline,status) "
                             "VALUES(?,?,?,?,?,'new')", (goal, document, json.dumps(allowed), now, now+lifetime))
         mission = cursor.lastrowid
+        if memory_scope == "task":
+            db.execute("INSERT INTO memory_task_scopes(mission) VALUES(?)", (mission,))
         if workspace is not None:
             db.execute("INSERT INTO workspace_fixes(mission,project,filename) VALUES(?,?,?)", (mission, *workspace))
         record_event(db, mission, "created")
@@ -403,9 +410,9 @@ def dispatch(request):
     if isinstance(method, str) and method.startswith("workspace.fix."):
         from workspace_fix import dispatch as dispatch_fix
         return dispatch_fix(request)
-    fields = {"create": {"goal","document","lifetime","allow_tools"}, "list": set(), "recall":{"query"},
+    fields = {"create": {"goal","document","lifetime","allow_tools","memory_scope"}, "list": set(), "recall":{"query"},
               "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
-              "tools.list": set(), "model.status": {"output_tokens"}, "memory.search": {"query"}}
+              "tools.list": set(), "model.status": {"output_tokens"}, "memory.search": {"query","scope","mission_id"}}
     if not isinstance(method, str):
         raise ValueError("Unknown method or argument.")
     if method in TOOLS:
@@ -416,7 +423,8 @@ def dispatch(request):
     if method == "model.status":
         return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS))
     if method == "memory.search":
-        return mission_memory.search(bounded_text(request.get("query"), 512).strip())
+        return mission_memory.search(bounded_text(request.get("query"), 512).strip(),
+                                     request.get("scope", "owner"), request.get("mission_id"))
     if method == "timeline":
         return timeline(request.get("mission_id"), request.get("after", 0))
     if method == "tools.list":
@@ -436,7 +444,7 @@ def dispatch(request):
         db.executescript(SCHEMA)
         if method == "create":
             return create(db, request.get("goal"), request.get("document"), request.get("lifetime",900),
-                          request.get("allow_tools", DEFAULT_GRANTS))
+                          request.get("allow_tools", DEFAULT_GRANTS), memory_scope=request.get("memory_scope", "private"))
         if method in {"list", "recall"}:
             db.execute("BEGIN")
         if method == "list":

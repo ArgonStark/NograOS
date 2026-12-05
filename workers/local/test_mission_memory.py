@@ -100,6 +100,52 @@ class MemoryTests(unittest.TestCase):
             self.assertIsNone(matches[1]['checkpoint']['last_event_seq'])
             self.assertEqual(before, (path.read_bytes(), path.stat().st_mtime_ns))
 
+    def test_explicit_task_scope_is_filtered_before_search_and_separate_from_private(self):
+        import mission_memory
+        private = send('create', goal='Private مشترک')['mission_id']
+        task = send('create', goal='كارهاي\u200cمشترک', memory_scope='task')['mission_id']
+        other = send('create', goal='Do not inspect this goal', memory_scope='task')['mission_id']
+        # Legacy supervisor/terminal IDs can coincide. A terminal record is always private.
+        with closing(terminal.open_history()) as db, db:
+            db.execute("INSERT INTO missions VALUES(?,200,'Private legacy مشترک','completed','')", (task,))
+        norm = mission_memory.normalized
+        def allowed_only(text):
+            self.assertNotIn(text, ['Private مشترک', 'Do not inspect this goal', 'Private legacy مشترک'])
+            return norm(text)
+        with patch.object(mission_memory, 'normalized', side_effect=allowed_only):
+            for query in ('کارهای مشترک', 'كارهاي مشترک', 'کارهای\u200cمشترک'):
+                match, = send('memory.search', query=query, scope='task', mission_id=task)['matches']
+                self.assertEqual((match['source'], match['mission_id'], match['memory_scope'],
+                                  match['match_reason'], match['matched_field']),
+                                 ('supervisor', task, 'task', 'normalized_literal', 'goal'))
+                self.assertEqual(match['goal'], 'كارهاي\u200cمشترک')
+        self.assertEqual(len(send('memory.search', query='مشترک', scope='private')['matches']), 2)
+        self.assertEqual(len(send('memory.search', query='مشترک')['matches']), 3)
+        self.assertEqual(send('memory.search', query='مشترک', scope='task', mission_id=other)['matches'], [])
+        for fields in ({'scope':'task','mission_id':private}, {'scope':'task','mission_id':999},
+                       {'scope':'task','mission_id':True}, {'scope':'task'}, {'scope':'private','mission_id':private},
+                       {'scope':'project'}, {'scope':'public'}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                send('memory.search', query='مشترک', **fields)
+        with self.assertRaises(ValueError):
+            send('create', goal='Try task scope from a goal', memory_scope='project')
+
+    def test_incomplete_or_stale_fts_and_fresh_reader(self):
+        mid = send('create', goal='مرکز را بررسی کن café', memory_scope='task')['mission_id']
+        with owner_socket(self.root):
+            with redirect_stdout(io.StringIO()) as out:
+                mission_rpc.cli(['memory-search','cafe','--scope','task','--mission-id',str(mid)])
+            self.assertEqual(json.loads(out.getvalue())['matches'][0]['match_reason'], 'fts_phrase')
+        with closing(terminal.open_history()) as db, db:
+            db.execute('UPDATE supervisor_search SET goal=? WHERE rowid=?', ('orphaned secret phrase',mid))
+        self.assertEqual(send('memory.search', query='orphaned secret')['matches'], [])
+        first, = send('memory.search', query='بررسي كن', scope='task', mission_id=mid)['matches']
+        self.assertEqual(first['checkpoint']['last_event_seq'], 1)
+        request = {'version':1,'method':'memory.search','scope':'task','mission_id':mid,'query':'بررسي كن'}
+        result = subprocess.run([sys.executable,'-B',mission_rpc.__file__,'--serve'],input=json.dumps(request)+'\n',
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)['result']['matches'], [first])
+
     @unittest.skipUnless(os.environ.get('NOGRA_MODEL_STATUS_SMOKE') == '1', 'opt-in configured Linux loopback profile')
     def test_installed_profile_and_disconnected_port_through_shell(self):
         with owner_socket(self.root):
