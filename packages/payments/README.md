@@ -109,6 +109,14 @@ Create a server-side quote once per order and keep its terms stable. The example
 
 Share one persistent SQLite database across endpoint workers. The order, canonical transaction ID, and independently authenticated signed buyer debit account are recorded together before settle is called. Clients should replay the original header verbatim. Pending attempts return HTTP 202 and the normalized receipt.
 
+## Independent confirmation for hosted checkout
+
+The existing `--hosted-blocky402` and `--hosted-amnt` modes in `runtime/checkout-http.ts` require independent confirmation from the pinned Hedera Mainnet Mirror Node before a new order can settle or reach delivery. The merchant and provider fee payer, worker profile pin, and existing capacity and readiness conditions still apply. The challenge-only listener still rejects signed payment requests. Embedded offline fixtures pass an injected Mirror reader to exercise the production behavior, or omit it to exercise the original fixture response.
+
+For each new hosted payment, the same database transaction stores the signed buyer binding and a matching `payment_mirror_receipts` row. `provider_success` records an exact, authenticated provider response as a submission hint. The receipt's `consensus_timestamp` starts empty and is persisted atomically with settlement after the independent Mirror match. Delivery requires both the matching transaction and its consensus timestamp when the order has this record. Neither field changes the public receipt schema or establishes an independent buyer or realized profit on its own.
+
+An unindexed or mismatched transaction returns HTTP 202 without `PAYMENT-RESPONSE`. Retrying the identical signed header checks only the saved transaction with Mirror and never resubmits it to the facilitator. A mismatched replay cannot start a Mirror read. Once the receipt is stored, later retries return it without external calls. This works even if the provider is unavailable on retry. Older rows retain their existing replay status and do not gain retroactive evidence.
+
 ## Reconcile a pending native HBAR payment
 
 Call `reconcilePayment(db, orderId, readMirror)` from the worker or an internal reconciliation job. Use the same initialized database as the endpoint. The injected reader accepts a GET Request for the public mainnet Mirror Node and returns a Response. For integration it can delegate to Fetch; tests return in-memory responses. The caller needs only the order ID. The adapter loads the saved quote, transaction ID, and buyer binding. An order without a recorded attempt returns null.

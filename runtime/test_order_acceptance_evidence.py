@@ -68,6 +68,22 @@ class PrivateResultEvidenceTests(unittest.TestCase):
             self.db.execute("DELETE FROM payment_attempts")
         self.assertEqual(self.read()[0], 404)
 
+    def test_provider_success_cannot_masquerade_as_required_mirror_receipt(self):
+        with self.db:
+            self.db.execute("""
+                CREATE TABLE payment_mirror_receipts(order_id TEXT PRIMARY KEY, transaction_id TEXT,
+                                                     provider_success INTEGER, consensus_timestamp TEXT)
+            """)
+            self.db.execute("INSERT INTO payment_mirror_receipts VALUES (?,?,1,NULL)", (ORDER, TX))
+        self.assertEqual(self.read()[0], 404)
+        with self.db:
+            self.db.execute("UPDATE payment_mirror_receipts SET consensus_timestamp=?, transaction_id=?",
+                            ("1700000001.000000001", "0.0.20@1700000000.000000002"))
+        self.assertEqual(self.read()[0], 404)
+        with self.db:
+            self.db.execute("UPDATE payment_mirror_receipts SET transaction_id=?", (TX,))
+        self.assertEqual(self.read()[0], 200)
+
     def test_receipt_placeholder_and_unjustified_challenge_cannot_supply_a_paid_link(self):
         with self.db:
             saved, = self.db.execute("SELECT receipt_json FROM paid_deliveries").fetchone()

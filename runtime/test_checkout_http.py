@@ -26,7 +26,9 @@ from test_capacity import CapacityFixture, ROOT
 HOST = 'checkout.example'
 ORIGIN = 'https://' + HOST
 PATH = '/api/orders/a/payment'
-FIXTURE = '''
+FIXTURE_SERVER = '''const server = createCheckoutServer(checkoutConfig(process.env), process.env.FIXTURE_DISABLE_PROVIDER ? null : facilitator,
+                                    db, undefined, false, readSettlement || undefined);'''
+FIXTURE = r'''
 import { createPublicKey } from 'node:crypto';
 import { createSignedBodyVerifier } from './packages/payments/signed-body.ts';
 import {checkoutConfig, createCheckoutServer, openCheckoutDatabase} from './runtime/checkout-http.ts';
@@ -62,7 +64,32 @@ const facilitator = {
     return { success: true, network: 'hedera:mainnet', transaction: transactions.get(payment) };
   },
 };
-const server = createCheckoutServer(checkoutConfig(process.env), facilitator, db);
+const mirrorMode = process.env.FIXTURE_MIRROR_MODE;
+const readSettlement = mirrorMode && (async request => {
+  const match = /\/transactions\/([^?]+)/.exec(request.url)?.[1];
+  if (!match || request.method !== 'GET' || new URL(request.url).hostname !== 'mainnet-public.mirrornode.hedera.com') {
+    throw Error('Expected canonical Mirror transaction request');
+  }
+  db.exec('CREATE TABLE IF NOT EXISTS fixture_mirror_reads(transaction_id TEXT)');
+  db.prepare('INSERT INTO fixture_mirror_reads VALUES (?)').run(match);
+  if (mirrorMode === 'unindexed') return new Response(null, {status: 404});
+  const read = db.prepare(`
+    SELECT p.quote,a.transaction_id FROM payment_orders p JOIN payment_attempts a USING (order_id)
+    WHERE REPLACE(a.transaction_id, '@', '-') = ?
+  `).get(match.replace(/-(\d{9})$/, '.$1'));
+  const term = JSON.parse(read.quote).accepts[0];
+  const [seconds, nanos] = read.transaction_id.split('@')[1].split('.');
+  const buyer = mirrorMode === 'wrong' ? '0.0.99' : '0.0.91';
+  return Response.json({transactions: [{
+    transaction_id: match, nonce: 0, scheduled: false, name: 'CRYPTOTRANSFER', result: 'SUCCESS',
+    consensus_timestamp: (BigInt(seconds) + 1n).toString() + '.' + nanos,
+    memo_base64: Buffer.from(term.extra.orderId).toString('base64'),
+    token_transfers: [], nft_transfers: [], staking_reward_transfers: [], charged_tx_fee: 7,
+    transfers: [[buyer, -Number(term.amount)], [term.payTo, Number(term.amount)], [term.extra.feePayer, -7], ['0.0.3', 7]]
+      .map(([account, amount]) => ({account, amount, is_approval: false})),
+  }]});
+});
+''' + FIXTURE_SERVER + r'''
 if (process.env.FIXTURE_WITHHOLD_SETTLED_RESPONSE === '1') {
   server.prependListener('request', (req, res) => {
     if (!req.headers['payment-signature']) return;
@@ -224,7 +251,19 @@ class CheckoutHttpTests(CapacityFixture):
     def test_signed_payment_recovers_from_mirror_then_delivers_privately(self):
         self.exercise_signed_delivery(worker_claim=True, mirror_recovery=True)
 
-    def exercise_signed_delivery(self, *, worker_claim, mirror_recovery=False):
+    def test_provider_confirmation_waits_for_mirror_and_restarts_without_provider(self):
+        self.exercise_signed_delivery(worker_claim=True, inline_mirror=True)
+
+    def test_unconfigured_provider_cannot_begin_checkout_or_read_mirror(self):
+        self.offer()
+        with self.listening(FIXTURE_DISABLE_PROVIDER="1", FIXTURE_MIRROR_MODE="match") as port:
+            status, _, raw = self.send(port)
+        self.assertEqual((status, json.loads(raw)), (503, {"error": "checkout_not_ready",
+                                                          "reason": "provider_transport_unavailable"}))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM fixture_calls").fetchone()[0], 0)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='fixture_mirror_reads'").fetchone())
+
+    def exercise_signed_delivery(self, *, worker_claim, mirror_recovery=False, inline_mirror=False):
         order = json.loads((ROOT / "contracts/examples/order.json").read_text())
         order["delivery_window_secs"] = 180
         order_id = order["order_id"]
@@ -262,16 +301,29 @@ class CheckoutHttpTests(CapacityFixture):
             input=json.dumps({"challenge": headers["payment-required"], "expected": expected_terms}).encode()))
         original, fresh = proofs["original"], proofs["fresh"]
         key = json.dumps(proofs["publicKey"])
-        with self.listening("pending" if mirror_recovery else "settled", FIXTURE_BUYER_JWK=key) as port:
+        with self.listening("pending" if mirror_recovery else "settled", FIXTURE_BUYER_JWK=key,
+                            FIXTURE_MIRROR_MODE="unindexed" if inline_mirror else "") as port:
             # Drop the connection after the signed attempt commits, without reading any response.
             with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as buyer:
                 buyer.request("POST", path, headers={"Host": HOST, "Payment-Signature": original["signature"]})
                 until = time.monotonic() + 5
                 status_query = "SELECT status FROM payment_attempts WHERE order_id=?"
-                expected_status = "pending_reconciliation" if mirror_recovery else "settled"
+                expected_status = "pending_reconciliation" if mirror_recovery or inline_mirror else "settled"
                 while self.db.execute(status_query, (order_id,)).fetchone() != (expected_status,):
                     self.assertLess(time.monotonic(), until, "first payment did not reach expected status")
                     time.sleep(0.01)
+
+        if inline_mirror:
+            self.assertEqual(self.db.execute("""
+                SELECT provider_success,consensus_timestamp FROM payment_mirror_receipts WHERE order_id=?
+            """, (order_id,)).fetchone(), (1, None))
+            self.assertEqual(self.db.execute("SELECT count(*) FROM fixture_mirror_reads").fetchone()[0], 1)
+            with self.listening(FIXTURE_MIRROR_MODE="wrong", FIXTURE_DISABLE_PROVIDER="1") as port:
+                status, response_headers, _ = self.send(port, path, headers=[("Payment-Signature", original["signature"])])
+                self.assertEqual(status, 202)
+                self.assertNotIn("payment-response", response_headers)
+            empty = {"queued": [], "needs_review": [], "missing_tables": []}
+            self.assertEqual(recover_settled(self.db, expected_terms["payTo"], intake_bin), empty)
 
         if mirror_recovery:
             # Reopen the ledger in the reconciler after checkout shuts down. Its
@@ -311,13 +363,24 @@ try {
         empty = {"queued": [], "needs_review": [], "missing_tables": []}
         # A restarted checkout uses new merchant settings; retries must still use the stored binding.
         with self.listening(FIXTURE_BUYER_JWK=key, NOGRA_CHECKOUT_RECIPIENT="0.0.11",
-                            NOGRA_CHECKOUT_FEE_PAYER="0.0.21") as port:
+                            NOGRA_CHECKOUT_FEE_PAYER="0.0.21",
+                            FIXTURE_DISABLE_PROVIDER="1" if inline_mirror else "",
+                            FIXTURE_MIRROR_MODE="match" if inline_mirror else "") as port:
             def assert_fresh_conflicts():
                 status, headers, body = self.send(port, path, headers=[("Payment-Signature", fresh["signature"])])
                 self.assertEqual((status, json.loads(body)), (409, {"error": "receipt_conflict"}))
                 self.assertNotIn("payment-response", headers)
 
             assert_fresh_conflicts()
+            if inline_mirror:
+                self.assertEqual(self.db.execute("SELECT count(*) FROM fixture_mirror_reads").fetchone()[0], 2)
+                status, _, _ = self.send(port, path, headers=[("Payment-Signature", original["signature"])])
+                self.assertEqual(status, 200)
+                provider_success, timestamp = self.db.execute("""
+                    SELECT provider_success,consensus_timestamp FROM payment_mirror_receipts WHERE order_id=?
+                """, (order_id,)).fetchone()
+                self.assertEqual(provider_success, 1)
+                self.assertRegex(timestamp, r"^[0-9]+\.[0-9]{9}$")
             outputs = [{key: row[key] for key in ("answer", "evidence")} for row in expected_result["rows"]]
             if worker_claim:
                 self.exercise_worker_claim(order, recipient, intake_bin, outputs)
@@ -334,6 +397,8 @@ try {
             assert_fresh_conflicts()
             status, headers, body = self.send(port, path, headers=[("Payment-Signature", original["signature"])])
             receipt = json.loads(body)
+            if inline_mirror:
+                self.assertEqual(self.db.execute("SELECT count(*) FROM fixture_mirror_reads").fetchone()[0], 3)
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(base64.b64decode(headers["payment-response"])),
                              {"success": True, "network": order["network"], "transaction": original["transactionId"]})

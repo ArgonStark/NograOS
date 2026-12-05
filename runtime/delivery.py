@@ -91,6 +91,13 @@ def settled_receipt(db, order_id, quote, recipient):
             or term["asset"] != quote["asset"] or term["asset"] != "0.0.0"
             or term["amount"] != quote["amount_atomic"]):
         raise PaymentConflict("settlement does not match admission")
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='payment_mirror_receipts' AND type='table'").fetchone():
+        mirror = db.execute("""
+            SELECT transaction_id, consensus_timestamp FROM payment_mirror_receipts WHERE order_id=?
+        """, (order_id,)).fetchone()
+        if mirror and (mirror[0] != row[1] or not isinstance(mirror[1], str)
+                       or not re.fullmatch(r"[0-9]+\.[0-9]{9}", mirror[1])):
+            raise PaymentConflict("payment has no matching Mirror receipt")
     return {"order_id": order_id, "network": term["network"], "asset": term["asset"],
             "amount_atomic": term["amount"], "recipient": recipient, "status": row[2],
             "transaction_id": row[1]}

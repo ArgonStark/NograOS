@@ -71,7 +71,27 @@ export function signedPayment(signature: string, resourceUrl: string, requiremen
   return payment;
 }
 
-function attemptResponse(orderId: string, requirements: Requirements, attempt: Attempt) {
+function mirrorReceiptFor(db: DatabaseSync, orderId: string) {
+  const exists = db.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='payment_mirror_receipts'",
+  ).get();
+  if (!exists) return undefined;
+  return db.prepare(
+    'SELECT transaction_id, consensus_timestamp FROM payment_mirror_receipts WHERE order_id = ?',
+  ).get(orderId) as { transaction_id: unknown; consensus_timestamp: unknown } | undefined;
+}
+
+function hasConflictingMirrorReceipt(db: DatabaseSync, orderId: string, attempt: Attempt) {
+  if (attempt.status !== 'settled') return false;
+  const mirrorReceipt = mirrorReceiptFor(db, orderId);
+  return !!mirrorReceipt && (mirrorReceipt.transaction_id !== attempt.transaction_id ||
+      typeof mirrorReceipt.consensus_timestamp !== 'string' || !/^\d+\.\d{9}$/.test(mirrorReceipt.consensus_timestamp));
+}
+
+function attemptResponse(db: DatabaseSync, orderId: string, requirements: Requirements, attempt: Attempt) {
+  if (hasConflictingMirrorReceipt(db, orderId, attempt)) {
+    return Response.json({ error: 'receipt_conflict' }, { status: 409 });
+  }
   const settled = attempt.status === 'settled';
   return Response.json(receipt(orderId, requirements, attempt), {
     status: settled ? 200 : 202,
@@ -100,19 +120,39 @@ export function storedPaymentReplay(db: DatabaseSync, orderId: string, request: 
       !row.transaction_id.startsWith(terms.extra.feePayer + '@') || signature.length > 65_536 ||
       createHash('sha256').update(signature).digest('hex') !== row.fingerprint ||
       !signedPayment(signature, request.url, terms)) return Response.json({error: 'receipt_conflict'}, {status: 409});
-  return attemptResponse(orderId, terms, row);
+  return attemptResponse(db, orderId, terms, row);
+}
+
+function paymentTransaction<T>(db: DatabaseSync, action: () => T, commit: (result: T) => boolean = () => true): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = action();
+    db.exec(commit(result) ? 'COMMIT' : 'ROLLBACK');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function markSettled(
   db: DatabaseSync, orderId: string, attempt: Pick<Attempt, 'transaction_id' | 'fingerprint'>,
-  quote: string, buyerAccount: string,
+  quote: string, buyerAccount: string, consensusTimestamp?: string,
 ) {
-  db.prepare(`
-    UPDATE payment_attempts SET status = 'settled'
-    WHERE order_id = ? AND transaction_id = ? AND fingerprint = ? AND status = 'pending_reconciliation'
-      AND EXISTS (SELECT 1 FROM payment_orders WHERE order_id = ? AND quote = ?)
-      AND EXISTS (SELECT 1 FROM payment_buyer_bindings WHERE order_id = ? AND transaction_id = ? AND buyer_account = ?)
-  `).run(orderId, attempt.transaction_id, attempt.fingerprint, orderId, quote, orderId, attempt.transaction_id, buyerAccount);
+  paymentTransaction(db, () => {
+    const mirrorReceipt = mirrorReceiptFor(db, orderId);
+    if (mirrorReceipt && (!consensusTimestamp || mirrorReceipt.transaction_id !== attempt.transaction_id)) return;
+    const updated = db.prepare(`
+      UPDATE payment_attempts SET status = 'settled'
+      WHERE order_id = ? AND transaction_id = ? AND fingerprint = ? AND status = 'pending_reconciliation'
+        AND EXISTS (SELECT 1 FROM payment_orders WHERE order_id = ? AND quote = ?)
+        AND EXISTS (SELECT 1 FROM payment_buyer_bindings WHERE order_id = ? AND transaction_id = ? AND buyer_account = ?)
+    `).run(orderId, attempt.transaction_id, attempt.fingerprint, orderId, quote, orderId, attempt.transaction_id, buyerAccount);
+    if (updated.changes && mirrorReceipt && consensusTimestamp) {
+      db.prepare('UPDATE payment_mirror_receipts SET consensus_timestamp = ? WHERE order_id = ? AND transaction_id = ?')
+        .run(consensusTimestamp, orderId, attempt.transaction_id);
+    }
+  });
 }
 
 export function createPaymentEndpoint(
@@ -121,6 +161,7 @@ export function createPaymentEndpoint(
   db: DatabaseSync,
   settlementTimeoutMs = 5_000,
   expectedProfileSha256?: string,
+  readSettlement?: MirrorNodeReader,
 ) {
   quote = { ...quote };
   const entity = /^\d+\.\d+\.\d+$/;
@@ -156,6 +197,12 @@ export function createPaymentEndpoint(
       transaction_id TEXT UNIQUE NOT NULL,
       buyer_account TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS payment_mirror_receipts (
+      order_id TEXT PRIMARY KEY NOT NULL REFERENCES payment_attempts(order_id) ON DELETE CASCADE,
+      transaction_id TEXT UNIQUE NOT NULL,
+      provider_success INTEGER NOT NULL DEFAULT 0 CHECK (provider_success IN (0, 1)),
+      consensus_timestamp TEXT
+    );
   `);
   const checkout = () => expectedProfileSha256 !== undefined || isCheckoutDatabase(db);
   const matchesStoredQuote = () => {
@@ -169,17 +216,6 @@ export function createPaymentEndpoint(
     }
   };
   if (!checkout()) bindQuote(); // Standalone payment-ledger callers register their quote on construction.
-  const transaction = <T>(action: () => T, commit: (result: T) => boolean = () => true): T => {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = action();
-      db.exec(commit(result) ? 'COMMIT' : 'ROLLBACK');
-      return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  };
   const windowIsCurrent = () => !checkout() || !!db.prepare('SELECT 1 ' + currentCheckoutWindow(db)).get(quote.orderId);
   const authorized = (acquire: boolean) => !checkout() || reserveCheckout(db, quote, expectedProfileSha256, acquire);
   const unavailable = () => Response.json({ error: 'checkout_unavailable' }, {status: 409});
@@ -191,7 +227,7 @@ export function createPaymentEndpoint(
       return Response.json({ error: 'unknown payment endpoint' }, { status: 404 });
     }
     const signature = request.headers.get('PAYMENT-SIGNATURE');
-    const required = () => transaction(() => {
+    const required = () => paymentTransaction(db, () => {
       if ((checkout() && find.get(quote.orderId)) || !authorized(signature === null)) return unavailable();
       bindQuote();
       if (!windowIsCurrent()) return unavailable();
@@ -206,9 +242,9 @@ export function createPaymentEndpoint(
     const respond = (attempt: Attempt) => {
       if (attempt.fingerprint !== fingerprint) return checkout() ? unavailable() : required();
       if (!matchesStoredQuote()) return unavailable();
-      return attemptResponse(quote.orderId, requirements, attempt);
+      return attemptResponse(db, quote.orderId, requirements, attempt);
     };
-    const ready = transaction(() => (find.get(quote.orderId) as Attempt | undefined) ?? (authorized(false) && windowIsCurrent()));
+    const ready = paymentTransaction(db, () => (find.get(quote.orderId) as Attempt | undefined) ?? (authorized(false) && windowIsCurrent()));
     if (typeof ready === 'object') return respond(ready);
     if (!ready) return unavailable();
 
@@ -230,7 +266,7 @@ export function createPaymentEndpoint(
     // Claim before any network side effect. A crash or uncertain outcome leaves a
     // durable pending row. Every worker must use the same SQLite database.
     const { transactionId, buyerAccount } = verified;
-    const acquired = transaction(() => {
+    const acquired = paymentTransaction(db, () => {
       // A concurrent request may have finished verification and claimed first.
       const prior = find.get(quote.orderId) as Attempt | undefined;
       if (prior) return prior;
@@ -243,24 +279,34 @@ export function createPaymentEndpoint(
         : claim.run(quote.orderId, fingerprint, transactionId);
       if (attempt.changes !== 1) return false;
       db.prepare('INSERT INTO payment_buyer_bindings VALUES (?,?,?)').run(quote.orderId, transactionId, buyerAccount);
+      if (readSettlement) db.prepare('INSERT INTO payment_mirror_receipts(order_id,transaction_id) VALUES (?,?)')
+        .run(quote.orderId, transactionId);
       return true;
     }, result => result !== false);
     if (typeof acquired === 'object') return respond(acquired);
     if (!acquired) return checkout() ? unavailable() : required();
 
     const timer = new AbortController();
+    let providerSuccess = false;
     try {
       const result = await Promise.race([
         facilitator.settle(payment, requirements),
         sleep(settlementTimeoutMs, undefined, { signal: timer.signal }),
       ]);
-      if (result?.success === true && result.network === network && result.transaction === transactionId) {
-        markSettled(db, quote.orderId, { fingerprint, transaction_id: transactionId }, quoteKey, buyerAccount);
-      }
+      providerSuccess = result?.success === true && result.network === network && result.transaction === transactionId;
     } catch {
       // The facilitator may have submitted before the connection failed.
     } finally {
       timer.abort();
+    }
+    if (providerSuccess) {
+      if (readSettlement) {
+        db.prepare('UPDATE payment_mirror_receipts SET provider_success = 1 WHERE order_id = ? AND transaction_id = ?')
+          .run(quote.orderId, transactionId);
+        await reconcilePayment(db, quote.orderId, readSettlement);
+      } else {
+        markSettled(db, quote.orderId, { fingerprint, transaction_id: transactionId }, quoteKey, buyerAccount);
+      }
     }
     return respond(find.get(quote.orderId) as Attempt);
   };
@@ -287,13 +333,14 @@ export async function reconcilePayment(db: DatabaseSync, orderId: string, read: 
       !challenge.accepts[0]?.extra) throw new Error('Invalid stored payment terms');
   const [requirements] = challenge.accepts;
 
+  if (hasConflictingMirrorReceipt(db, orderId, row)) throw new Error('Stored Mirror receipt conflicts with settlement');
   const savedReceipt = receipt(orderId, requirements, row);
   const bindingTableExists = db.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='payment_buyer_bindings'",
   ).get();
-  const binding = bindingTableExists && db.prepare(
+  const binding = bindingTableExists ? db.prepare(
     'SELECT transaction_id, buyer_account FROM payment_buyer_bindings WHERE order_id = ?',
-  ).get(orderId);
+  ).get(orderId) as { transaction_id: unknown; buyer_account: unknown } | undefined : undefined;
   if (!binding) return { ...savedReceipt, buyer_binding: 'legacy_unbound' as const };
   const buyerAccount = binding.buyer_account;
   if (binding.transaction_id !== row.transaction_id || !isCanonicalAccountId(buyerAccount) ||
@@ -301,13 +348,15 @@ export async function reconcilePayment(db: DatabaseSync, orderId: string, read: 
     return { ...savedReceipt, buyer_binding: 'conflict' as const };
   }
   if (row.status !== 'pending_reconciliation' || requirements.scheme !== 'exact' ||
-      requirements.extra.orderId !== orderId) return savedReceipt;
+      requirements.asset !== '0.0.0' || requirements.extra.orderId !== orderId) return savedReceipt;
   const proof = await verifyBuyerExpense({
     orderId, memo: orderId, network: requirements.network, asset: requirements.asset,
     buyerAccount, payTo: requirements.payTo, feePayer: requirements.extra.feePayer,
     amountAtomic: requirements.amount, maxTinybar: requirements.amount, transactionId: row.transaction_id,
   }, row.transaction_id, read);
-  if (proof.status === 'confirmed') markSettled(db, orderId, row, row.quote, buyerAccount);
+  if (proof.status === 'confirmed') {
+    markSettled(db, orderId, row, row.quote, buyerAccount, proof.evidence.consensus_timestamp);
+  }
   // Another worker may have finished while the Mirror Node read was in flight.
   const current = db.prepare(`
     SELECT attempts.fingerprint, attempts.transaction_id, attempts.status
