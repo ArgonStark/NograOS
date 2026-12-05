@@ -4,7 +4,7 @@ import NativeDemoRecording, { verifiedNativeRecording } from "./NativeDemoRecord
 
 const source = "a".repeat(40);
 const fixture = {
-  version: "QA fixture",
+  version: "RC9",
   source,
   isoSha256: "b".repeat(64),
   mission: 21,
@@ -12,6 +12,8 @@ const fixture = {
     scene, file: `gnome-aaaaaaa-${scene}.png`, width: 1280, height: 800, sha256: "c".repeat(64),
   })),
 };
+const download = { version: "RC9", bytes: 42, sha256: fixture.isoSha256,
+  url: "https://nograos.com/downloads/NograOS-RC9-aaaaaaa-amd64.iso" };
 const assets = {
   "./media/native-demo/gnome-aaaaaaa-running.png": "/running.png",
   "./media/native-demo/gnome-aaaaaaa-completed.png": "/completed.png",
@@ -19,16 +21,18 @@ const assets = {
 
 describe("recorded GNOME demo", () => {
   it("rejects missing evidence and binds both frames to an exact source", () => {
-    expect(verifiedNativeRecording(null, assets)).toBeNull();
-    expect(verifiedNativeRecording(fixture, {})).toBeNull();
-    expect(verifiedNativeRecording({ ...fixture, source: "d".repeat(40) }, assets)).toBeNull();
-    expect(verifiedNativeRecording({ ...fixture, frames: fixture.frames.slice().reverse() }, assets)).toBeNull();
-    expect(verifiedNativeRecording(fixture, assets)?.mission).toBe(21);
+    expect(verifiedNativeRecording(null, assets, download)).toBeNull();
+    expect(verifiedNativeRecording(fixture, {}, download)).toBeNull();
+    expect(verifiedNativeRecording({ ...fixture, source: "d".repeat(40) }, assets, download)).toBeNull();
+    expect(verifiedNativeRecording({ ...fixture, frames: fixture.frames.slice().reverse() }, assets, download)).toBeNull();
+    expect(verifiedNativeRecording(fixture, assets, { ...download, sha256: "d".repeat(64) })).toBeNull();
+    expect(verifiedNativeRecording(fixture, assets, { ...download, url: download.url.replace("aaaaaaa", "ddddddd") })).toBeNull();
+    expect(verifiedNativeRecording(fixture, assets, download)?.mission).toBe(21);
   });
 
   it("discloses the offline installed capture and opens both steps and the walkthrough", () => {
     const openWalkthrough = vi.fn();
-    const recording = verifiedNativeRecording(fixture, assets)!;
+    const recording = verifiedNativeRecording(fixture, assets, download)!;
     render(<NativeDemoRecording recording={recording} openWalkthrough={openWalkthrough} />);
     expect(screen.getByText(/offline virtual machine.*local test planner/i)).toBeVisible();
     expect(screen.getByRole("img", { name: /reopens the completed mission/ })).toHaveAttribute("src", "/completed.png");
