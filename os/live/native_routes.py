@@ -7,6 +7,7 @@ import re
 import stat
 
 from native_style import brand_mark, style_window, styled
+from wallet_view import add_local_wallet
 
 
 EXTERNAL_VIEWS = {route: f"https://nograos.com/?view={route}" for route in ("market", "wallet", "identity")}
@@ -128,6 +129,8 @@ def open_route(route, parent, Gtk, Gio, GLib):
     body.pack_start(brand, False, False, 0)
     card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9), "nogra-panel")
     body.pack_start(card, False, False, 0)
+    if route == "wallet":
+        add_local_wallet(dialog, body, Gtk, GLib)
     card.pack_start(styled(Gtk.Label(label=state, xalign=0, wrap=True), "nogra-section-title"), False, False, 0)
     if rows:
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
