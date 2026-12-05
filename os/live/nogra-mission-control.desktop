@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=NograOS Mission Control
-Comment=View the local sample order
+Name=NograOS Browser Sample
+Comment=View the read-only sample order in a web browser
 Exec=xdg-open "http://127.0.0.1:8765/?order=sample-001"
 TryExec=xdg-open
 Icon=utilities-system-monitor

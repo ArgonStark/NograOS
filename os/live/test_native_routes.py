@@ -22,8 +22,10 @@ class NativeRoutesTest(unittest.TestCase):
         self.parent = object()
 
     def open(self, route):
-        with patch.object(routes, "brand_mark"), patch.object(routes, "style_window"):
+        with patch.object(routes, "brand_mark"), patch.object(routes, "style_window"), patch.object(
+                routes, "add_local_wallet") as local_wallet:
             routes.open_route(route, self.parent, self.gtk, self.gio, self.glib)
+            self.assertEqual(local_wallet.call_count, int(route == "wallet"))
 
     def test_market_click_launches_the_installed_app(self):
         target = self.gio.DesktopAppInfo.new.return_value

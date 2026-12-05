@@ -83,7 +83,7 @@ def gtk_probe(mission_id):
     page = reader.timeline(mission_id)
     expected_timeline = mission_view.timeline_text(page["events"])
     label, _ = mission_view.mission_summary(expected, time.time())
-    expected_title = f"NograOS Missions · #{mission_id} · {label}"
+    expected_title = f"NograOS Mission Control · #{mission_id} · {label}"
     base = Gtk.Application
     outcome = {}
     timeout = time.monotonic() + 16

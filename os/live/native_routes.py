@@ -1,4 +1,4 @@
-"""Offline Wallet and Identity views and the installed Market entry point."""
+"""Wallet and Identity views and the installed Market entry point."""
 from datetime import datetime, timezone
 import json
 import os
@@ -6,7 +6,9 @@ from pathlib import Path
 import re
 import stat
 
+from ens_registration_view import add_ens_registration
 from native_style import brand_mark, style_window, styled
+from wallet_view import add_local_wallet
 
 
 EXTERNAL_VIEWS = {route: f"https://nograos.com/?view={route}" for route in ("market", "wallet", "identity")}
@@ -128,6 +130,8 @@ def open_route(route, parent, Gtk, Gio, GLib):
     body.pack_start(brand, False, False, 0)
     card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9), "nogra-panel")
     body.pack_start(card, False, False, 0)
+    if route == "wallet":
+        add_local_wallet(dialog, body, Gtk, GLib)
     card.pack_start(styled(Gtk.Label(label=state, xalign=0, wrap=True), "nogra-section-title"), False, False, 0)
     if rows:
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
@@ -137,6 +141,8 @@ def open_route(route, parent, Gtk, Gio, GLib):
         card.pack_start(grid, False, False, 0)
     description = styled(Gtk.Label(label=note, xalign=0, wrap=True, max_width_chars=58), "nogra-muted")
     card.pack_start(description, False, False, 0)
+    if route == "identity":
+        add_ens_registration(dialog, body, Gtk, GLib)
     error = Gtk.Label(label="A web browser could not be opened.", xalign=0, wrap=True)
     error.set_no_show_all(True)
     body.pack_start(error, False, False, 0)

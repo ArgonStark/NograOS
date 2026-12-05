@@ -9,6 +9,8 @@ import sys
 import tempfile
 import threading
 
+import economic_mission
+
 LIB = Path(__file__).resolve().parent
 ORIGIN = 'https://nograos.com'
 
@@ -70,20 +72,6 @@ def description(reply):
     else:
         detail = 'The quote was received. Capacity could not be verified.'
     return header + '\n' + detail
-
-
-def generate(prompt, limit):
-    if not prompt.strip() or len(prompt.encode('utf-8')) > 8192:
-        return 'Enter a prompt of up to 8192 UTF-8 bytes.'
-    request = {'model': 'nogra-local', 'prompt': prompt, 'max_output_tokens': limit}
-    proc = subprocess.run([sys.executable, '-B', LIB/'text_inference.py'], input=json.dumps(request).encode(),
-                          capture_output=True, timeout=65)
-    if proc.returncode:
-        return 'Could not run this prompt. Check the local model profile, available slot and context length.'
-    result = json.loads(proc.stdout)
-    usage = result['usage']
-    return (f"{result['model_id']} · {result['elapsed_ms']} ms · {usage['prompt_tokens']} input / "
-            f"{usage['completion_tokens']} output tokens · {result['finish_reason']}\n\n{result['text']}")
 
 
 def create_window():
@@ -178,21 +166,40 @@ def create_window():
     actions.pack_start(resume, False, False, 0)
 
     inference = panel()
-    label(inference, 'Local prompt · Qwen3.5-2B', 'nogra-section-title')
-    label(inference, 'Your prompt runs on this device using its idle model slot.', 'nogra-muted')
-    prompt = editor(inference, 'Prompt', 112)
+    label(inference, 'Economic mission', 'nogra-section-title')
+    label(inference, 'Runs on this device when the measured model has room. You can authorize an unsigned quote if local capacity is unavailable.',
+          'nogra-muted')
+    prompt = editor(inference, 'Mission prompt', 92)
+    input_budget = label(inference, '0 / 8192 UTF-8 bytes', 'nogra-muted')
+    prompt.get_buffer().connect('changed', lambda buffer: input_budget.set_text(
+        f'{len(buffer.get_text(*buffer.get_bounds(), False).encode())} / 8192 UTF-8 bytes'))
     tokens = Gtk.SpinButton.new_with_range(1, 256, 1)
-    tokens.set_value(64)
+    tokens.set_value(32)
     field(inference, 'Maximum output tokens', tokens)
-    execute = styled(Gtk.Button(label='Run on this device', halign=Gtk.Align.START), 'nogra-primary')
-    inference.pack_start(execute, False, False, 0)
+    allow_quote = Gtk.CheckButton(label='Share this prompt with nograos.com for an unsigned supplier quote')
+    inference.pack_start(allow_quote, False, False, 0)
+    quote_budget = Gtk.Entry(text='16000')
+    field(inference, 'Supplier quote ceiling in tinybar', quote_budget)
+    quote_seconds = Gtk.SpinButton.new_with_range(60, 120, 1)
+    quote_seconds.set_value(60)
+    field(inference, 'Supplier quote window in seconds', quote_seconds)
+    route_actions = Gtk.Box(spacing=8)
+    execute = styled(Gtk.Button(label='Run mission'), 'nogra-primary')
+    retry_mission = Gtk.Button(label='Retry last mission')
+    route_actions.pack_start(execute, False, False, 0)
+    route_actions.pack_start(retry_mission, False, False, 0)
+    inference.pack_start(route_actions, False, False, 0)
 
     status = label(winbox, '')
     status.set_selectable(True)
     busy = False
-    last = max((p for p in state_directory().glob('order-*') if (p/'order.json').is_file() and not p.is_symlink()),
+    closed = False
+    root = state_directory()
+    last_mission = economic_mission.latest(root)
+    last = max((p for p in root.glob('order-*') if (p/'order.json').is_file() and not p.is_symlink()),
                key=lambda p: p.stat().st_mtime, default=None)
     resume.set_sensitive(last is not None)
+    retry_mission.set_sensitive(last_mission is not None)
 
     def selected(*_):
         service = next(item for item in services if item['id'] == selector.get_active_id())
@@ -202,7 +209,7 @@ def create_window():
         details.set_text(service['description'] + ('\nLocal requirements: ' + ', '.join(service['local_requirements'])))
         form.set_visible(can_quote)
         inference.set_visible(service['id'] == 'text-inference')
-        status.set_text('' if can_quote else 'This service has no public quote or checkout.')
+        status.set_text('' if can_quote or service['id'] == 'text-inference' else 'This service has no public quote or checkout.')
 
     def run(_button, retry=False):
         nonlocal last, busy
@@ -221,12 +228,43 @@ def create_window():
         background('Requesting a price and checking worker capacity…', lambda: description(inquire(job)),
                    'Could not verify the gateway response. You can retry the saved request.')
 
-    def run_prompt(_):
+    def run_mission(_button, retry=False):
+        if busy or (retry and last_mission is None):
+            return
         buf = prompt.get_buffer()
-        text = buf.get_text(*buf.get_bounds(), False)
-        limit = tokens.get_value_as_int()
-        background('Generating text on this device…', lambda: generate(text, limit),
-                   'Local inference did not complete. Check the local model and retry.')
+        goal = None if retry else buf.get_text(*buf.get_bounds(), False)
+        limit, ceiling, window_secs = tokens.get_value_as_int(), quote_budget.get_text(), quote_seconds.get_value_as_int()
+        consent = allow_quote.get_active()
+        allow_quote.set_active(False)
+        approved_request = None
+        if not retry:
+            try:
+                economic_mission.request(goal, limit, ceiling, window_secs)
+            except ValueError as exc:
+                status.set_text(str(exc))
+                return
+        mid = last_mission if retry else None
+        if retry and consent:
+            try:
+                approved_request = economic_mission.quote_preview(root, mid)
+            except (OSError, ValueError, KeyError, TypeError):
+                status.set_text('Could not read the prompt and terms for this saved mission.')
+                return
+            dialog = Gtk.MessageDialog(transient_for=window, modal=True, destroy_with_parent=True,
+                                       buttons=Gtk.ButtonsType.OK_CANCEL, text='Share this saved prompt for a quote?')
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            dialog.format_secondary_text(approved_request['prompt'])
+            accepted = dialog.run() == Gtk.ResponseType.OK
+            dialog.destroy()
+            if not accepted:
+                return
+
+        def action():
+            state = economic_mission.run(root, inquire, goal=goal, mid=mid, limit=limit, budget=ceiling,
+                                         seconds=window_secs, allow_quote=consent, approved_request=approved_request)
+            return economic_mission.summary(state)
+
+        background('Selecting a route for this mission…', action, 'The economic mission is unavailable. Try the saved mission again.')
 
     def background(pending, action, error):
         nonlocal busy
@@ -239,13 +277,17 @@ def create_window():
         status.set_text(pending)
 
         def complete(message):
-            nonlocal busy
+            nonlocal busy, last_mission
             busy = False
+            if closed:
+                return False
             status.set_text(message)
             form.set_sensitive(True)
             inference.set_sensitive(True)
             selector.set_sensitive(True)
             resume.set_sensitive(last is not None)
+            last_mission = economic_mission.latest(root)
+            retry_mission.set_sensitive(last_mission is not None)
             return False
 
         def work():
@@ -266,22 +308,30 @@ def create_window():
         except GLib.Error:
             status.set_text('Could not open the local Agent Terminal.')
 
-    execute.connect('clicked', run_prompt)
+    def mark_closed(_window):
+        nonlocal closed
+        closed = True
+
+    execute.connect('clicked', run_mission)
+    retry_mission.connect('clicked', run_mission, True)
     submit.connect('clicked', run)
     resume.connect('clicked', run, True)
     local.connect('clicked', open_agent)
     selector.connect('changed', selected)
+    window.connect('destroy', mark_closed)
     window.show_all()
     selector.set_active_id('evidence-extraction')
     return window
 
 
 if __name__ == '__main__':
+    os.umask(0o077)
+    if sys.argv[1:2] == ['mission']:
+        sys.exit(economic_mission.cli(state_directory(), inquire, sys.argv[2:]))
     from gi.repository import GLib
     import gi
     gi.require_version('Gtk', '3.0')
     from gi.repository import Gtk
-    os.umask(0o077)
     GLib.set_prgname('nogra-market')
     app = create_window()
     app.connect('destroy', Gtk.main_quit)

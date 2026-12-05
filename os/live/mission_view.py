@@ -102,7 +102,7 @@ def main(argv=None):
         if application.get_active_window():
             application.get_active_window().present()
             return
-        window = Gtk.ApplicationWindow(application=application, title="NograOS Missions")
+        window = Gtk.ApplicationWindow(application=application, title="NograOS Mission Control")
         window.set_default_size(1100, 720)
         window.set_size_request(760, 500)
         style_window(window, Gtk)
@@ -309,7 +309,7 @@ def main(argv=None):
         def reset_mission(message):
             nonlocal current, cursor, more_events, timeline_missing
             current = None
-            window.set_title("NograOS Missions")
+            window.set_title("NograOS Mission Control")
             cursor = 0
             more_events = False
             timeline_missing = False
@@ -337,7 +337,7 @@ def main(argv=None):
             model, row = graph.get_selection().get_selected()
             previous_child = model[row][0] if row is not None else None
             current = mission
-            window.set_title(f"NograOS Missions · #{mission['mission_id']} · {state}")
+            window.set_title(f"NograOS Mission Control · #{mission['mission_id']} · {state}")
             clear_detail(mission["goal"])
             mission_ref.set_text(f"Mission #{mission['mission_id']}")
             tone = {"Completed": "positive", "Running": "activity", "Failed": "warning", "Deferred": "warning",
