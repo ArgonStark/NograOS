@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import secrets
 import signal
 import stat
 import sys
@@ -42,6 +43,78 @@ def verify_weights(path, expected):
             raise context_fit.Unavailable('weights_mismatch')
 
 
+def benchmark():
+    with BENCHMARK.open('rb') as file:
+        data = file.read(8193)
+    if len(data) > 8192:
+        raise ValueError('Invalid local model benchmark.')
+    return json.loads(data)
+
+
+def save_configuration(weights, alias, port):
+    """Write the three supported systemd EnvironmentFile assignments for future owner requests."""
+    if not isinstance(weights, str) or not Path(weights).is_absolute():
+        raise ValueError('Supply the absolute GGUF path passed to the local server.')
+    # systemd EnvironmentFile requires UTF-8 scalar values and excludes BOM and Unicode noncharacters.
+    for ch in weights:
+        n = ord(ch)
+        noncharacter = 0xfdd0 <= n <= 0xfdef or (n & 0xffff) >= 0xfffe
+        if n < 32 or n in (127, 0xfeff) or 0xd800 <= n <= 0xdfff or noncharacter:
+            raise ValueError('The GGUF path contains a character unsupported in a model environment file.')
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('The local model port must be 1..65535.')
+    measured = benchmark()
+    if alias != measured['result']['model']:
+        raise ValueError('This alias has no measured local model profile.')
+    # An offline server can be configured. Validate the existing file before replacing a working selection.
+    try:
+        verify_weights(Path(weights), measured['gguf_sha256'])
+    except FileNotFoundError:
+        raise ValueError('The selected GGUF file is missing.') from None
+
+    config = Path(os.environ.get('XDG_CONFIG_HOME', ''))
+    if not config.is_absolute():
+        config = Path.home() / '.config'
+    config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = config.stat()
+    if base.st_uid != os.getuid() or base.st_mode & 0o022:
+        raise ValueError('The user configuration home must be owner-controlled.')
+    directory = config / 'nograos'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        owner = os.fstat(fd)
+        if owner.st_uid != os.getuid() or owner.st_mode & 0o022:
+            raise ValueError('The NograOS configuration directory must be owner-controlled.')
+        try:
+            old = os.stat('model.env', dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(old.st_mode) or old.st_uid != os.getuid() or old.st_nlink != 1:
+                raise ValueError('Expected an owner-controlled regular model.env file.')
+        # Double-quoted EnvironmentFile values do not expand shell variables or systemd specifiers.
+        quoted = weights.replace('\\', '\\\\').replace('"', '\\"')
+        content = f'NOGRA_AGENT_GGUF="{quoted}"\nNOGRA_AGENT_MODEL={alias}\nNOGRA_AGENT_MODEL_PORT={port}\n'
+        tmp = '.model-' + secrets.token_hex(12)
+        pending = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(pending, 'wb') as stream:
+                stream.write(content.encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, 'model.env', src_dir_fd=fd, dst_dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(fd)
+    return {'status': 'configured', 'alias': alias, 'port': port}
+
+
 def check_server_path(port, weights):
     supplied = context_fit.request_json(port, '/props')['model_path']
     if not isinstance(supplied, str) or not os.path.isabs(supplied) or Path(supplied) != weights:
@@ -61,8 +134,7 @@ def select_context(weights, port, context, prompt_tokens, output_tokens):
     if prompt_tokens + output_tokens > context_fit.CONTEXT_TOKENS:
         return {**report, 'reason': 'token_budget_exceeds_context'}
     try:
-        with BENCHMARK.open('rb') as file:
-            measured = json.loads(file.read(8193))
+        measured = benchmark()
         model = measured['result']['model']
         # Avoid hashing a large file when the endpoint is offline or points at a different file.
         check_server_path(port, weights)
@@ -100,6 +172,13 @@ def owner_status(output_tokens):
     weights = Path(os.environ.get('NOGRA_AGENT_GGUF', ''))
     if not weights.is_absolute():
         return {**result, 'reason': 'weights_not_configured'}
+    try:
+        if not stat.S_ISREG(weights.stat().st_mode):
+            return {**result, 'reason': 'weights_not_regular'}
+    except FileNotFoundError:
+        return {**result, 'reason': 'weights_missing'}
+    except OSError:
+        return {**result, 'reason': 'weights_unreadable'}
     if os.environ.get('NOGRA_AGENT_MODEL', 'nogra-local') != 'nogra-local':
         return {**result, 'reason': 'model_alias_not_benchmarked'}
     try:

@@ -82,6 +82,12 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(ready['memory'], {'host_available_bytes': 1234567})
             self.assertNotIn(str(self.weights), json.dumps(ready))
             self.assertEqual(set(self.calls), {'/props', '/slots', '/v1/models'})
+            original = self.weights.read_bytes()
+            self.weights.write_bytes(b'x' * len(original))
+            changed = mission_rpc.call('model.status')
+            self.assertEqual((changed['status'], changed['reason'], changed['context_tokens']),
+                             ('unavailable', 'weights_mismatch', None))
+            self.weights.write_bytes(original)
             self.calls.clear()
             for params in ({'url': 'https://example.invalid'}, {'goal': 'PRIVATE'}, {'output_tokens': 257},
                            {'output_tokens': 0}, {'output_tokens': True}):

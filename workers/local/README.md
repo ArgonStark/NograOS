@@ -165,6 +165,38 @@ The `service.discover` socket method accepts one `query` field. The installed No
 
 A `listed` report labels the shortlist `registry_advertised`. Capabilities, protocol endpoints and payment metadata are the listings’ claims; endpoint reachability, service availability and pricing require separate evidence. An `empty` report carries an empty list. An `unavailable` report has a null shortlist, a reason and CLI exit 1. Only the explicit query is sent; mission history, goals, documents and wallet data are outside this method. The tool list identifies this read as owner-scoped. [HOL search API](https://hol.org/docs/registry-broker/search/)
 
+### Remember a local model for the installed desktop
+
+In the owner's login session, supply the existing GGUF path **as passed to llama-server**,
+the server alias and its loopback port. For the measured profile:
+
+```sh
+nogra-shell configure-model "$gguf" --alias nogra-local --port "$model_port"
+nogra-shell model-status
+```
+
+Configuration checks the existing file against the pinned benchmark digest and saves three
+assignments atomically in `$XDG_CONFIG_HOME/nograos/model.env` (normally
+`~/.config/nograos/model.env`, mode 0600). A socket-activated user handler reads this
+optional file before each request. The selection survives logout and reboot on an installed
+system with a persistent home. Before setup, the usual user-service environment and defaults
+apply. To revert to them, move the dedicated file aside. A socket or desktop restart is
+unnecessary when changing the file. A custom XDG configuration home must match the one
+used by the systemd user manager.
+
+The owner provisions and starts the loopback server separately and arranges its startup
+at login if needed. Saving its configuration neither starts the server nor downloads weights.
+On the desktop, request `model.status` from the owner socket on demand: checking readiness
+verifies the GGUF digest. A missing file reports `weights_missing`; an incompatible digest
+reports `weights_mismatch`. An unreachable endpoint reports unavailable, with null context.
+The shell and GNOME consume the same status response.
+
+To exercise user-service restart on Linux, set `NOGRA_CONTINUITY_SMOKE=1` and
+`NOGRA_AGENT_GGUF` (and `NOGRA_AGENT_MODEL_PORT` when needed), then run
+`python3 -B -m unittest discover -s workers/local -p test_model_continuity.py`.
+This optional test uses a unique transient user service, a temporary configuration and private
+socket, and one real local disk mission.
+
 ### Read model readiness and saved mission checkpoints
 
 GNOME clients and the shell use the owner socket for both reads. To check a configured

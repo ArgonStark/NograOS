@@ -91,6 +91,10 @@ def cli(argv=None):
     suggest.add_argument("goal")
     actions.add_parser("recall").add_argument("query")
     actions.add_parser("memory-search", help="find saved private mission checkpoints").add_argument("query")
+    configure = actions.add_parser("configure-model", help="save a verified existing GGUF and loopback endpoint for your user service")
+    configure.add_argument("gguf")
+    configure.add_argument("--alias", default="nogra-local")
+    configure.add_argument("--port", type=int, default=8080)
     readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
     readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
     events = actions.add_parser("timeline", help="read recorded mission transitions")
@@ -108,6 +112,8 @@ def cli(argv=None):
         if args.action == "run":
             print(f"Mission {result['mission_id']} created.", file=sys.stderr, flush=True)
             result = call("resume", mission_id=result["mission_id"])
+    elif args.action == "configure-model":
+        result = supervisor.model_context.save_configuration(args.gguf, args.alias, args.port)
     elif args.action == "model-status":
         result = call("model.status", output_tokens=args.output_tokens)
     elif args.action == "memory-search":

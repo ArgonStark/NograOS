@@ -2,6 +2,7 @@
 Description=NograOS private mission request
 
 [Service]
+EnvironmentFile=-%E/nograos/model.env
 ExecStart=/usr/local/bin/nogra-shell --serve
 StandardInput=socket
 StandardOutput=socket
