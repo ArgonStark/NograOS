@@ -7,12 +7,14 @@ import subprocess
 
 BUNDLE = Path(__file__).with_name('hol-search.mjs')
 LIMIT = 5
+HELPER_TIMEOUT_S = 18
+QUERY_UTF16_UNITS = 200
 # The helper projects at most five bounded listings from a response of at most 2 MiB.
 MAX_REPORT_BYTES = 512 * 1024
 
 
 def discover(query):
-    if (not isinstance(query, str) or not query.strip() or len(query.encode('utf-16-le')) > 400
+    if (not isinstance(query, str) or not query.strip() or len(query.encode('utf-16-le')) > 2 * QUERY_UTF16_UNITS
             or any(ord(char) < 32 or ord(char) == 127 for char in query)):
         raise ValueError('Provide an explicit HOL query of 1–200 characters without control characters.')
     term = query.strip()
@@ -27,7 +29,7 @@ def discover(query):
     try:
         # Use the installed helper and a clean environment: no operator credentials, proxies or Node preload.
         process = subprocess.run([node, str(BUNDLE), '--query=' + term, '--limit=' + str(LIMIT)], cwd='/',
-                                 env={}, stdin=subprocess.DEVNULL, capture_output=True, timeout=18)
+                                 env={}, stdin=subprocess.DEVNULL, capture_output=True, timeout=HELPER_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return unavailable('timeout')
     except OSError:
