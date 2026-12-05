@@ -42,6 +42,8 @@ class Vendor:
 
 # Operator allowlist. Deployment must require an expiring verified quote before selling these models.
 VENDORS = {
+    "openrouter-haiku45": Vendor("openrouter", "openrouter.ai", "/api/v1/chat/completions",
+                                 "anthropic/claude-haiku-4.5", "NOGRA_OPENROUTER_KEY", 20_000),
     "openrouter-pinned": Vendor("openrouter", "openrouter.ai", "/api/v1/chat/completions",
                                 "anthropic/claude-3.5-haiku", "NOGRA_OPENROUTER_KEY", 20_000),
     "anthropic-pinned": Vendor("anthropic", "api.anthropic.com", "/v1/messages",
@@ -90,12 +92,24 @@ def open_ledger(path):
     return db
 
 
-def reserve(db, order_id, tx_id, vendor_key, clock):
+def reserve(db, order_id, tx_id, vendor_key, clock, budget_microusd=None):
+    """Atomically claim the order; optionally enforce a lifetime aggregate supplier budget."""
+    cost = VENDORS[vendor_key].max_cost_microusd
+    db.execute("BEGIN IMMEDIATE")
     try:
+        if budget_microusd is not None:
+            spent = db.execute("SELECT COALESCE(SUM(reserved_microusd), 0) FROM spend").fetchone()[0]
+            if spent + cost > budget_microusd:
+                raise PaidError("supplier budget exhausted")
         db.execute("INSERT INTO spend VALUES (?,?,?,?, 'reserved', NULL, NULL, NULL, ?)",
-                   (order_id, tx_id, vendor_key, VENDORS[vendor_key].max_cost_microusd, int(clock())))
+                   (order_id, tx_id, vendor_key, cost, int(clock())))
     except sqlite3.IntegrityError:
+        db.execute("ROLLBACK")
         raise PaidError("order or receipt already used; no retry") from None
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")
 
 
 def finish(db, order_id, status, clock, text=None, sha=None, usage=None):
@@ -103,11 +117,13 @@ def finish(db, order_id, status, clock, text=None, sha=None, usage=None):
                (status, text, sha, json.dumps(usage) if usage else None, int(clock()), order_id))
 
 
-def build(vendor, prompt):
+def build(vendor, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     msgs = [{"role": "user", "content": prompt}]
-    body = {"model": vendor.model, "max_tokens": MAX_OUTPUT_TOKENS, "messages": msgs}
+    body = {"model": vendor.model, "max_tokens": max_tokens, "messages": msgs}
     if vendor.name == "openrouter":
         body.update(stream=False, provider={"allow_fallbacks": False})
+        if vendor == VENDORS["openrouter-haiku45"]:
+            body["provider"].update(only=["anthropic"], max_price={"prompt": 1, "completion": 5, "request": 0})
         headers = {"Authorization": "Bearer " + os.environ[vendor.key_env]}
     else:
         headers = {"x-api-key": os.environ[vendor.key_env], "anthropic-version": ANTHROPIC_VERSION}
@@ -123,7 +139,7 @@ def https_send(host, path, headers, body):
             return resp.status, resp.getheader("Content-Type", ""), resp.read(RESPONSE_LIMIT + 1)
 
 
-def parse(vendor, raw):
+def parse(vendor, raw, max_tokens=MAX_OUTPUT_TOKENS):
     obj = json.loads(raw, parse_float=Decimal)
     if vendor.name == "anthropic":
         if obj["type"] != "message" or obj["model"] != vendor.model or obj["stop_reason"] not in ("end_turn", "max_tokens"):
@@ -142,7 +158,7 @@ def parse(vendor, raw):
         cost = obj["usage"].get("cost")  # OpenRouter credits; unknown or over-quote fails delivery
         if type(cost) not in (int, Decimal) or not 0 <= cost * 1_000_000 <= vendor.max_cost_microusd:
             raise PaidError("unknown or over-quote vendor charge")
-    if not all(type(n) is int and n >= 1 for n in (p, c)) or p > MAX_PROMPT_BYTES or c > MAX_OUTPUT_TOKENS:
+    if not all(type(n) is int and n >= 1 for n in (p, c)) or p > MAX_PROMPT_BYTES or c > max_tokens:
         raise PaidError("inconsistent usage")
     if not isinstance(text, str) or not text.strip():
         raise PaidError("empty output")
@@ -151,7 +167,8 @@ def parse(vendor, raw):
 
 def run_paid(order_id, prompt, receipt, *, vendor_key, quote_tinybar, min_tinybar, recipient,
              price_valid_until, ledger,
-             transport=https_send, clock=time.time):
+             transport=https_send, clock=time.time,
+             max_output_tokens=MAX_OUTPUT_TOKENS, budget_microusd=None):
     """Called by the paid-order worker. vendor_key is chosen privately by the operator."""
     receipt = validate_receipt(receipt, order_id, quote_tinybar, min_tinybar, recipient)
     now = int(clock())
@@ -159,11 +176,15 @@ def run_paid(order_id, prompt, receipt, *, vendor_key, quote_tinybar, min_tinyba
         raise PaidError("vendor not allowlisted or pinned prices expired")
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > MAX_PROMPT_BYTES:
         raise PaidError("invalid prompt")
+    if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= MAX_OUTPUT_TOKENS:
+        raise PaidError("invalid output token limit")
+    if budget_microusd is not None and (type(budget_microusd) is not int or budget_microusd < 1):
+        raise PaidError("invalid supplier budget")
     vendor = VENDORS[vendor_key]
     if not os.environ.get(vendor.key_env):
         raise PaidError("provider key missing")
-    headers, body = build(vendor, prompt)
-    reserve(ledger, order_id, receipt["transaction_id"], vendor_key, clock)
+    headers, body = build(vendor, prompt, max_output_tokens)
+    reserve(ledger, order_id, receipt["transaction_id"], vendor_key, clock, budget_microusd)
     try:
         status, ctype, raw = transport(vendor.host, vendor.path, headers, body)
     except (OSError, http.client.HTTPException):
@@ -172,7 +193,7 @@ def run_paid(order_id, prompt, receipt, *, vendor_key, quote_tinybar, min_tinyba
     try:
         if status != 200 or len(raw) > RESPONSE_LIMIT or not ctype.lower().startswith("application/json"):
             raise PaidError("vendor refused or redirected")
-        text, usage = parse(vendor, raw)
+        text, usage = parse(vendor, raw, max_output_tokens)
         sha = hashlib.sha256(text.encode()).hexdigest()
     except (PaidError, ValueError, KeyError, TypeError) as error:
         finish(ledger, order_id, "failed_delivery", clock)  # spend may already be incurred
