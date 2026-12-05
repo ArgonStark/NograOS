@@ -65,22 +65,44 @@ export function NetworkSellers() {
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   useEffect(() => {
     const controller = new AbortController();
-    void getJson(sellerCatalog + (after ? `?after=${after}` : ""),
-      AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
-      .then(readSellerPage).then(result => { if (!controller.signal.aborted) { setPage(result); setState("ready"); } })
-      .catch(() => { if (!controller.signal.aborted) setState("error"); });
-    return () => controller.abort();
+    let reading = false;
+    async function readPage() {
+      if (reading || controller.signal.aborted) return;
+      reading = true;
+      try {
+        const response = await getJson(sellerCatalog + (after ? `?after=${after}` : ""),
+          AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]));
+        const result = readSellerPage(response);
+        if (!controller.signal.aborted) { setPage(result); setState("ready"); }
+      } catch {
+        if (!controller.signal.aborted) setState("error");
+      } finally {
+        reading = false;
+      }
+    }
+    function refreshVisiblePage() {
+      if (document.visibilityState === "visible") void readPage();
+    }
+    void readPage();
+    const timer = window.setInterval(refreshVisiblePage, 30000);
+    document.addEventListener("visibilitychange", refreshVisiblePage);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisiblePage);
+    };
   }, [after, attempt]);
 
   function navigate(cursor: string | null) {
     setState("loading");
     if (after === cursor) setAttempt(current => current + 1);
-    else setAfter(cursor);
+    else { setPage(null); setAfter(cursor); }
   }
 
   return <section className="market-network" aria-label="Network sellers">
     <header className="market-results-heading">
       <h2>Network sellers</h2>
+      <button className="btn btn-quiet" type="button" disabled={state === "loading"} onClick={() => navigate(after)}>Refresh listings</button>
       <a href="https://github.com/ArgonStark/NograOS/blob/feature/signed-seller-registration/deploy/web/seller-marketplace-intake.md">CLI registration guide</a>
     </header>
     {state === "loading" && !page && <p role="status">Reading signed submissions…</p>}

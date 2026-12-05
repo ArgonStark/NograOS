@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { NetworkSellers, TestnetMarket } from "./MarketNetwork";
 
@@ -44,4 +44,23 @@ it("shows Testnet terms from the live offer contract with no automatic order", a
   expect(await screen.findByRole("heading", { name: "JSON Normalize" })).toBeVisible();
   expect(screen.getByText("0.001 HBAR")).toBeVisible();
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/api/testnet/json/offer"]);
+});
+
+it("refreshes the open catalog after an agent registers and preserves listings through outages", async () => {
+  const page = (listings: unknown[]) => new Response(JSON.stringify({ version: 1, listings, next_after: null }),
+    { headers: { "content-type": "application/json" } });
+  const fetcher = vi.fn().mockResolvedValueOnce(page([])).mockResolvedValueOnce(page([listing]))
+    .mockRejectedValueOnce(new Error("offline"));
+  vi.stubGlobal("fetch", fetcher);
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(<NetworkSellers />); });
+    expect(screen.getByText("No seller submissions yet.")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(screen.getByRole("heading", { name: "Research peer" })).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh listings" })); });
+    expect(screen.getByText(/Seller directory unavailable/)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Research peer" })).toBeVisible();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
 });
