@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-05",
+  "platform": "Physical Debian 13 GNOME session",
+  "model": "Local Qwen3.5 2B",
+  "inputs": "Synthetic inference capacity planning notes and a disposable Python project",
+  "mission": 5,
+  "children": [
+    { "id": "5.1", "role": "Storage inspector", "result": "Measured local disk capacity" },
+    { "id": "5.2", "role": "Resource inspector", "result": "Measured local memory capacity" },
+    { "id": "5.3", "role": "Document reader", "result": "Summarized the notes with literal evidence" }
+  ],
+  "codingMission": 8,
+  "change": "Round fractional inference replicas up so 3.3 requires four replicas.",
+  "baselineTests": { "total": 3, "passed": 2 },
+  "candidateTests": { "total": 3, "passed": 3 },
+  "originalSourceSha256": "ba265a8fea951e8f0355ae092636b66d95946b1c7d9877f7a87324cf50a3ade4",
+  "proposalSha256": "ceb49d004d08f8d764baf8c8369561974268249c5a0b57a7c64de5136768d8db",
+  "externalSpendTinybar": "0"
+}

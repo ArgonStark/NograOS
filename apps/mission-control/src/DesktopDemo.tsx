@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import order from "../../../contracts/examples/order.json";
 import result from "../../../contracts/examples/result.json";
+import nativeEvidence from "./nativeMissionEvidence.json";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
 import "./DesktopDemo.css";
 
@@ -125,6 +126,23 @@ function AgentGraph({ step, inspect }: { step: number; inspect: (id: App) => voi
       {done ? <ul className="nd-receipts">{result.rows.map(row => <li key={row.id}>
         <code>{row.id}.txt</code><span>{row.answer ?? "null · no evidence"}</span><small>Local sample receipt · not on-chain</small>
       </li>)}</ul> : <p>Receipts appear after the sample mission completes.</p>}
+    </section>
+    <section className="nd-card nd-native-evidence" aria-label="Recorded native run">
+      <h3>Recorded native run</h3>
+      <p>{nativeEvidence.date} · {nativeEvidence.platform} · {nativeEvidence.model}</p>
+      <p>{nativeEvidence.inputs}</p>
+      <details>
+        <summary>Inspect mission #{nativeEvidence.mission} and code repair #{nativeEvidence.codingMission}</summary>
+        <ul>{nativeEvidence.children.map(child => <li key={child.id}>
+          <strong>{child.role}</strong> · {child.result}
+        </li>)}</ul>
+        <p>{nativeEvidence.change} Tests went from {nativeEvidence.baselineTests.passed}/{nativeEvidence.baselineTests.total} to {nativeEvidence.candidateTests.passed}/{nativeEvidence.candidateTests.total} in an isolated copy.</p>
+        <p>Original source SHA-256 matched after the test. The run spent {nativeEvidence.externalSpendTinybar} tinybar.</p>
+        <code title="Proposal SHA-256">{nativeEvidence.proposalSha256}</code>
+      </details>
+      <div className="nd-card-links">
+        <a className="nd-link" href="?view=inference">Try a live inference quote <Icon name="out" /></a>
+      </div>
     </section>
   </div>;
 }

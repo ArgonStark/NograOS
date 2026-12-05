@@ -132,6 +132,10 @@
 .nd-card h3 { margin: 0 0 4px; font-size: 13px; font-weight: 650; }
 .nd-card p { margin: 0; color: #b7c1d9; font-size: 12px; }
 .nd-card-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
+.nd-native-evidence details { margin-top: 8px; font-size: 12px; }
+.nd-native-evidence details summary { cursor: pointer; color: #b6ceff; }
+.nd-native-evidence details ul { padding-inline-start: 18px; }
+.nd-native-evidence details code { display: block; margin-top: 6px; overflow-wrap: anywhere; color: #b6ceff; }
 .nd-receipts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12px; }
 .nd-receipts li { display: grid; grid-template-columns: 80px 1fr; gap: 2px 8px; }
 .nd-receipts small { grid-column: 2; color: #8f9bbd; font-size: 11px; }

@@ -131,6 +131,16 @@ describe("browser desktop", () => {
     expect(screen.getByRole("region", { name: "Agent Terminal window" })).toHaveFocus();
   });
 
+  it("shows recorded native evidence separately from the browser sample", () => {
+    render(<DesktopDemo />);
+    fireEvent.click(screen.getByRole("button", { name: "Open Agent Graph" }));
+    const recorded = within(screen.getByRole("region", { name: "Recorded native run" }));
+    expect(recorded.getByText(/Physical Debian 13 GNOME session/)).toBeVisible();
+    expect(recorded.getByText(/Inspect mission #5 and code repair #8/)).toBeVisible();
+    expect(recorded.getByRole("link", { name: "Try a live inference quote" })).toHaveAttribute("href", "?view=inference");
+    expect(screen.getByText(/Sample mission · fixture data/)).toBeVisible();
+  });
+
   it("links real market, identity and verified GNOME release evidence without third-party embeds", () => {
     const { container } = render(<DesktopDemo />);
     fireEvent.click(screen.getByRole("button", { name: "Open Agent Graph" }));
