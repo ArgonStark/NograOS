@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from threading import Thread
 
 from native_style import styled
@@ -193,7 +194,94 @@ def receipt_text(record):
     return f"{label} · {status.replace('_', ' ')} · {record.get('transaction_id', '')}"
 
 
+def leader_observation():
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/node", str(Path(__file__).with_name("leader-treasury-observation.mjs"))],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=3,
+            env={"HOME": str(Path.home())}, cwd="/",
+        )
+        if len(proc.stdout) <= 2048:
+            result = json.loads(proc.stdout)
+            if isinstance(result, dict):
+                return result
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return {"state": "invalid"}
+
+
+def leader_observation_text(result, now_ms):
+    if result.get("state") == "missing":
+        return "No local Leader observation is available."
+    if result.get("state") != "verified":
+        return "The local Leader observation could not be verified."
+    freshness = "Expired" if now_ms >= result["expires"] else "Current"
+    decision = "Hold" if result["decision"] == "hold" else "Swap proposal"
+    lines = [f"{freshness} · {decision} · Observed account {result['account']}",
+             f"Hedera Mainnet block {result['block']} · {result['as_of']}"]
+    if result["reasons"]:
+        lines.append(" · ".join(result["reasons"]))
+    return "\n".join(lines)
+
+
+def add_leader_observation(body, Gtk, GLib):
+    card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "nogra-panel")
+    body.pack_start(card, False, False, 0)
+    card.pack_start(styled(Gtk.Label(label="Latest Leader Treasury observation", xalign=0),
+                           "nogra-section-title"), False, False, 0)
+    label = Gtk.Label(label="Reading local observation…", xalign=0, wrap=True, selectable=True)
+    label.get_accessible().set_name("Read-only Leader Treasury observation")
+    card.pack_start(label, False, False, 0)
+    current = None
+    pending = False
+    next_read = 0
+    timer = None
+
+    def tick():
+        nonlocal pending, next_read
+        if current:
+            message = leader_observation_text(current, int(time.time() * 1000))
+            if label.get_text() != message:
+                label.set_text(message)
+        if not pending and time.monotonic() >= next_read:
+            pending = True
+            next_read = time.monotonic() + 10
+
+            def read():
+                result = leader_observation()
+
+                def finish():
+                    nonlocal current, pending
+                    pending = False
+                    current = result
+                    if label.get_mapped():
+                        label.set_text(leader_observation_text(result, int(time.time() * 1000)))
+                        label.set_tooltip_text(result.get("digest"))
+                    return False
+
+                GLib.idle_add(finish)
+
+            Thread(target=read, daemon=True).start()
+        return True
+
+    def mapped(_card):
+        nonlocal timer, next_read
+        next_read = 0
+        tick()
+        timer = GLib.timeout_add_seconds(1, tick)
+
+    def unmapped(_card):
+        nonlocal timer
+        if timer is not None:
+            GLib.source_remove(timer)
+            timer = None
+
+    card.connect("map", mapped)
+    card.connect("unmap", unmapped)
+
+
 def add_treasury_preview(parent, body, Gtk, GLib, account_id=""):
+    add_leader_observation(body, Gtk, GLib)
     card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "nogra-panel")
     body.pack_start(card, False, False, 0)
     card.pack_start(styled(Gtk.Label(label="Treasury", xalign=0), "nogra-section-title"), False, False, 0)
