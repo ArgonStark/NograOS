@@ -11,6 +11,7 @@ import { blockyTestnetOrigin, createBlocky402TestnetFacilitator } from '../packa
 import { fields, readJsonFields, readJsonObject } from '../packages/payments/json-response.ts';
 import type { MirrorNodeReader } from '../packages/payments/mirror.ts';
 import { positiveTinybar } from '../packages/payments/tinybar.ts';
+import { leaderJsonChannel } from './leader-json-channel.ts';
 import { invokedDirectly } from './node-entrypoint.ts';
 
 const network = 'hedera:testnet';
@@ -75,6 +76,7 @@ export function initializeTestnetMarket(db: DatabaseSync) {
       expires_at INTEGER NOT NULL,
       result TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS testnet_leader_outputs (order_id TEXT PRIMARY KEY NOT NULL, input_sha256 TEXT NOT NULL);
   `);
 }
 
@@ -96,6 +98,7 @@ function normalize(document: string) {
 export function testnetMarketHandler(
   db: DatabaseSync, config: Config, facilitator: Facilitator, mirror: MirrorNodeReader,
   clock = () => Math.floor(Date.now() / 1000), execute = normalize,
+  leader?: ReturnType<typeof leaderJsonChannel>,
 ) {
   initializeTestnetMarket(db);
   const resource = '/api/testnet/json';
@@ -111,7 +114,8 @@ export function testnetMarketHandler(
     if (path === resource + '/offer' && request.method === 'GET') {
       return json({ version: 1, service_id: service, network, asset, amount_atomic: price,
         quote_url: config.origin + resource + '/quotes', fee_payer: config.feePayer, recipient: config.recipient,
-        settlement_confirmation: 'testnet-mirror', live_mainnet_purchase: false });
+        settlement_confirmation: 'testnet-mirror', live_mainnet_purchase: false,
+        ...(leader ? {executor: 'enrolled-leader', available: leader.available()} : {}) });
     }
     const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') ?? '')?.[1];
     if (!token) return json({error: 'unauthorized'}, 401);
@@ -138,11 +142,18 @@ export function testnetMarketHandler(
       if (!row) {
         const used = db.prepare('SELECT count(*) AS total FROM testnet_json_orders').get()?.total;
         if (typeof used !== 'number' || used >= maxOrders) return json({error: 'testnet_order_limit'}, 503);
-        const result = execute(document);
+        let result;
+        try {result = leader ? await leader.execute(document) : execute(document);}
+        catch {return json({error: 'executor_unavailable'}, 503);}
         if (!result.valid) return json({error: 'invalid_json_document'}, 422);
-        created = db.prepare(`INSERT OR IGNORE INTO testnet_json_orders
-          SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM testnet_json_orders) < ?`)
-          .run(id, buyer, fingerprint, clock() + quoteSeconds, JSON.stringify(result), maxOrders).changes === 1;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          created = db.prepare(`INSERT OR IGNORE INTO testnet_json_orders
+            SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM testnet_json_orders) < ?`)
+            .run(id, buyer, fingerprint, clock() + quoteSeconds, JSON.stringify(result), maxOrders).changes === 1;
+          if (created && leader) db.prepare('INSERT INTO testnet_leader_outputs VALUES (?,?)').run(id, hash(document));
+          db.exec('COMMIT');
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
         row = lookup(id);
         if (!row) return json({error: 'testnet_order_limit'}, 503);
       }
@@ -181,7 +192,9 @@ export function testnetMarketHandler(
     if (!receipt) return missing();
     if (receipt.status !== 'settled') return json({status: 'pending_reconciliation', order_id: id, network}, 202);
     if (receipt.network !== network || receipt.recipient !== config.recipient || receipt.amount_atomic !== price) return missing();
-    return json({order_id: id, network, result: JSON.parse(row.result), receipt});
+    const provenance = db.prepare('SELECT input_sha256 FROM testnet_leader_outputs WHERE order_id=?').get(id);
+    return json({order_id: id, network, result: JSON.parse(row.result), receipt,
+      ...(provenance ? {execution: {executor: 'enrolled-leader', input_sha256: provenance.input_sha256}} : {})});
   };
 }
 
@@ -199,7 +212,12 @@ if (invokedDirectly(import.meta)) {
     if (!await resolveKey(config.recipient, network)) throw new Error('Testnet recipient could not be verified.');
     const db = openMarketDatabase(resolve(file), initializeTestnetMarket);
     const facilitator = createBlocky402TestnetFacilitator(resolveKey, fetch);
-    const server = createTestnetMarketServer(config, testnetMarketHandler(db, config, facilitator, fetch));
+    const executor = process.env.NOGRA_TESTNET_JSON_EXECUTOR ?? 'local';
+    if (!['local', 'leader'].includes(executor)) throw new Error('Invalid Testnet JSON executor.');
+    const leader = executor === 'leader' ? leaderJsonChannel(process.env.NOGRA_TESTNET_WORKER_TOKEN ?? '') : undefined;
+    const channel = leader?.listen();
+    const server = createTestnetMarketServer(config, testnetMarketHandler(db, config, facilitator, fetch, undefined, undefined, leader));
+    server.once('close', () => channel?.close());
     server.once('close', () => db.close());
     server.once('error', () => { db.close(); process.exitCode = 1; });
     server.listen(Number(port), '127.0.0.1');

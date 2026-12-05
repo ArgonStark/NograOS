@@ -4,8 +4,6 @@ import { dirname, isAbsolute } from 'node:path';
 import { isIP } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 
-const maxBodyBytes = 32 * 1024;
-
 export function openMarketDatabase(file: string, initialize: (db: DatabaseSync) => void) {
   const directory = dirname(file);
   const owner = process.getuid?.();
@@ -29,7 +27,8 @@ export function openMarketDatabase(file: string, initialize: (db: DatabaseSync) 
   }
 }
 
-export function createMarketServer(config: { origin: string }, handle: (request: Request) => Promise<Response>, quotePath: string) {
+export function createMarketServer(config: { origin: string }, handle: (request: Request) => Promise<Response>, quotePath: string, privateWorker = false) {
+  const maxBodyBytes = privateWorker ? 128 * 1024 : 32 * 1024;
   let windowMinute = -1;
   const traffic = new Map<string, number>();
   function quota(group: string, claimedPeer: string) {
@@ -39,7 +38,7 @@ export function createMarketServer(config: { origin: string }, handle: (request:
     const total = traffic.get(group) ?? 0;
     const key = group + '/' + peer;
     const count = traffic.get(key) ?? 0;
-    const [globalCap, peerCap] = group === 'quote' ? [12, 3] : group === 'payment' ? [48, 12] : [120, 45];
+    const [globalCap, peerCap] = privateWorker ? [240, 240] : group === 'quote' ? [12, 3] : group === 'payment' ? [48, 12] : [120, 45];
     if (total >= globalCap || count >= peerCap) return false;
     traffic.set(group, total + 1);
     traffic.set(key, count + 1);
