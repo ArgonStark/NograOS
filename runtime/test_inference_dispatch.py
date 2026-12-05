@@ -81,7 +81,7 @@ class InferenceDispatchFixture(unittest.TestCase):
         )
 
         def run_child(args, **kwargs):
-            if str(args[2]).endswith("text_inference.py"):
+            if len(args) > 2 and str(args[2]).endswith("text_inference.py"):
                 args = [*args[:2], "-c", self.executor_bootstrap, *args[2:]]
             return original(args, **kwargs)
 
@@ -178,6 +178,14 @@ class InferenceDispatchFixture(unittest.TestCase):
         return self.http(port, method, path, buyer, order, Host="checkout.example",
                          **{"X-Nogra-Peer": peer, **extra})
 
+    def record_payment(self, *, status="settled", amount=None):
+        terms = {"x402Version": 2, "accepts": [{"scheme": "exact", "network": "hedera:mainnet", "asset": "0.0.0",
+            "amount": amount or self.snapshot["quote"]["amount_atomic"], "payTo": RECIPIENT,
+            "extra": {"orderId": self.id, "feePayer": "0.0.9875"}}]}
+        with self.db:
+            self.db.execute("INSERT INTO payment_orders VALUES (?,?)", (self.id, json.dumps(terms)))
+            self.db.execute("INSERT INTO payment_attempts VALUES (?,?,?,?)", (self.id, "simulated-verification", TX, status))
+
 
 class InferenceDispatchTests(InferenceDispatchFixture):
     def setUp(self):
@@ -247,14 +255,6 @@ class InferenceDispatchTests(InferenceDispatchFixture):
         _, quote = self.public_request(port, "/api/quotes", order=self.order)
         self.assertEqual(quote["inference_capacity"], {"state": "too_large"})
         self.assertFalse(self.generation_calls)
-
-    def record_payment(self, *, status="settled", amount=None):
-        terms = {"x402Version": 2, "accepts": [{"scheme": "exact", "network": "hedera:mainnet", "asset": "0.0.0",
-            "amount": amount or self.snapshot["quote"]["amount_atomic"], "payTo": RECIPIENT,
-            "extra": {"orderId": self.id, "feePayer": "0.0.9875"}}]}
-        with self.db:
-            self.db.execute("INSERT INTO payment_orders VALUES (?,?)", (self.id, json.dumps(terms)))
-            self.db.execute("INSERT INTO payment_attempts VALUES (?,?,?,?)", (self.id, "simulated-verification", TX, status))
 
     def test_paid_result_is_private_and_recoverable_after_a_worker_disconnects(self):
         primary = self.start_server(quote_http.handler_for(
