@@ -343,3 +343,31 @@ a separate owner action.
 The offline fixture suite is `python3 -B -m unittest discover -s workers/local -p test_workspace_fix.py`.
 On a Linux host with the measured loopback model, set `NOGRA_AGENT_GGUF` to its configured
 file and `NOGRA_FIX_MODEL_SMOKE=1` to include the real-model owner-socket comparison.
+
+### Inspect a supervised mission's model budget
+
+`nogra-shell mission-budget ID` calls the private read-only RPC
+`{"version":1,"method":"mission.budget","mission_id":1}`. It returns `mission_id` and the
+latest observation for each attempted model stage, `mission_plan` or `summary`. Histories
+created before budget recording have an empty `stages` list until a model call is attempted.
+A retry replaces the report for the stage it rechecks. Completed child checkpoints are retained.
+
+With the configured pinned GGUF and alias, the handler takes the same exclusive loopback slot
+used by local inference. It checks the weights, live profile and memory headroom. It includes
+the exact response schema in the system message, applies the pinned chat template with thinking
+disabled and tokenizes the full rendered prompt. The schema also constrains decoding. The
+`fits` decision requires `prompt_tokens + reserved_output_tokens <= context_tokens`.
+The measured profile has 4096 context tokens and these calls reserve 256 for output.
+`usage_verified` means the returned prompt count matched the preflight and the completed
+output stayed within the reserve.
+
+An oversize request records `exceeds` and skips generation. A missing/busy profile, timeout
+or mismatched usage records `unavailable` with its reason. The RPC keeps counts, decision,
+reason and profile identity; it omits prompts, source excerpts and token IDs. Legacy
+unconfigured/custom-alias calls retain their prior behavior and report `unmeasured`.
+The manifest grants, saved attachments and exact-evidence check still govern a summary.
+The budget path does not retrieve other missions or truncate an owner's source.
+
+To run the on-host acceptance, configure the pinned model and set `NOGRA_MISSION_CONTEXT_SMOKE=1`,
+then run `python3 -B -m unittest discover -s workers/local -p test_mission_context.py`.
+The opt-in test uses private temporary state and checks real token usage and the capacity boundary.

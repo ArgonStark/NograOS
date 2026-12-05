@@ -1,12 +1,16 @@
 from contextlib import ExitStack, closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 import context_fit
+
+REAL_REQUEST = context_fit.request_json
 import extract
 import mission_rpc
 import model_context
@@ -92,6 +96,35 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(send('resume', mission_id=mid)['status'], 'completed')
         self.assertEqual(send('mission.budget', mission_id=mid)['stages'][0]['reason'], 'usage_verified')
 
+    def test_stalled_local_tokenizer_times_out_and_same_id_can_retry(self):
+        release = threading.Event()
+
+        class SilentTokenizer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                release.wait(5)
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), SilentTokenizer) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                fake = context_fit.request_json.side_effect
+                def endpoint(port, path, *args, **kwargs):
+                    if path == '/tokenize':
+                        return REAL_REQUEST(server.server_port, path, *args, timeout=.1)
+                    return fake(port, path, *args, **kwargs)
+
+                mid = send('create', goal='Inspect disk', allow_tools=['disk'])['mission_id']
+                with patch.object(context_fit, 'request_json', side_effect=endpoint):
+                    self.assertEqual(send('resume', mission_id=mid)['status'], 'failed')
+                row, = send('mission.budget', mission_id=mid)['stages']
+                self.assertEqual((row['reason'], row['prompt_tokens']), ('measurement_timeout', None))
+                self.assertEqual(send('resume', mission_id=mid)['status'], 'completed')
+            finally:
+                release.set()
+                server.shutdown()
+                thread.join()
+
     def test_legacy_and_owner_cancellation(self):
         mid = send('create', goal='PRIVATE GOAL', allow_tools=['disk'])['mission_id']
         self.after_template = lambda: send('cancel', mission_id=mid)
@@ -135,7 +168,9 @@ class RealBudgetTests(unittest.TestCase):
             with extract.model_slot(port):
                 self.assertEqual(call('resume', mission_id=mid)['status'], 'failed')
                 self.assertEqual(call('mission.budget', mission_id=mid)['stages'][0]['reason'], 'slot_reserved')
-            state = call('resume', mission_id=mid)
+            with patch.object(context_fit, 'request_json', wraps=REAL_REQUEST) as observed:
+                state = call('resume', mission_id=mid)
+            template = [args.args[2] for args in observed.call_args_list if args.args[1] == '/apply-template'][-1]
             self.assertEqual(state['status'], 'completed', state['error'])
             child, = state['agents']
             self.assertIn(child['result']['evidence'], note)
@@ -149,5 +184,32 @@ class RealBudgetTests(unittest.TestCase):
             self.assertEqual(row['decision'], 'exceeds')
             self.assertGreater(row['prompt_tokens'] + row['reserved_output_tokens'], 4096)
             self.assertIsNone(row['completion_tokens'])
+            # Calibrate fixture text on the real template and tokenizer, then exercise both sides via the RPC.
+            def source_of_size(wanted):
+                lo, hi = 0, 8000
+                while lo <= hi:
+                    n = (lo + hi) // 2
+                    doc = note + '\n' + ('a1' * 4000)[:n]
+                    messages = [template['messages'][0], {'role':'user','content':doc}]
+                    _, tokens = context_fit.prompt_tokens(port, messages, chat_template_kwargs=template['chat_template_kwargs'])
+                    if len(tokens) == wanted:
+                        return doc
+                    if len(tokens) < wanted:
+                        lo = n + 1
+                    else:
+                        hi = n - 1
+                self.fail('Could not construct an exact boundary on this tokenizer.')
+
+            edges = []
+            for target in (3840, 3841):
+                with extract.model_slot(port, exclusive=True):
+                    source = source_of_size(target)
+                edge = call('create', goal='Summarize the attached source.', document=source,
+                            allow_tools=['summary'])['mission_id']
+                edge_state = call('resume', mission_id=edge)
+                budget = call('mission.budget', mission_id=edge)['stages'][-1]
+                self.assertEqual(budget['prompt_tokens'], target)
+                self.assertEqual(budget['reason'], 'usage_verified' if target == 3840 else 'prompt_plus_reserve_exceeds_context')
+                edges.append((target, budget['reason'], edge_state['status']))
             print(json.dumps({'one_source': [(s['stage'],s['prompt_tokens'],s['completion_tokens']) for s in small['stages']],
-                              'over_budget':row, 'after_busy':state['status']}))
+                              'over_budget':row, 'after_busy':state['status'], 'edges':edges}))
