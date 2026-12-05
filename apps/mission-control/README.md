@@ -228,32 +228,42 @@ Then open `snapshot.json` with **Open snapshot…**. Do not commit the SQLite fi
 
 The shared header links the NograOS mark to the product home from Mission Control, Market,
 Agent identity and Wallet. The web mark is `public/brand/nogra-mark.svg`. The two favicon
-formats live in `public/`. Use the fixed `--nogra-midnight`, `--nogra-blue` and
-`--nogra-indigo` tokens from `src/brand.css` to share colours with other product views.
-The same stylesheet defines the light and dark semantic colours, selected through
-`prefers-color-scheme`.
+formats live in `public/`. Colours are custom properties in `src/brand.css`; the fixed
+`--nogra-midnight`, `--nogra-blue` and `--nogra-indigo` tokens are shared with the product home
+and the desktop demo.
 
-- Blue (`--accent`) is interaction: links, buttons, focus. In the light scheme it is darkened to
-  `#1D4ED8` so white button text passes; in the dark scheme it is the reference Nogra Blue
-  `#3B82F6` with Midnight text on buttons.
+**Theme.** The first visit is dark. A choice the user makes explicitly wins over everything else,
+including the operating system's colour preference: the Theme button in the header, or
+`?theme=light` / `?theme=dark` in the address, is stored in the browser (`nogra-theme`) and used
+on the next visit. The product home and the desktop demo are always dark. See `src/theme.ts`.
+
+- Blue (`--accent`) is interaction: links, buttons, focus. In the dark theme it is the reference
+  Nogra Blue `#3B82F6` with Midnight text on buttons; in the light theme it is darkened to
+  `#1D4ED8` so white button text passes.
 - Indigo marks AI capability: the Model context card (`.card-ai`). Indigo as text on dark uses
   `#818CF8`, because `#6366F1` alone is below 4.5:1 there.
 - Success, needs approval and denied (`--good`, `--wait`, `--bad`) always appear with text.
 
 `src/brand.test.tsx` reads the stylesheets and checks the WCAG contrast of every text and
-control pair in both schemes, that no rule has a hard-coded colour, that every variable used is
-defined, and that the mark and favicon are present. Use `?view=mission` for the console and
-`?order=ORDER_ID` for the launcher's direct order route.
+control pair in both themes, that no rule has a hard-coded colour, that every variable used is
+defined, and that the mark and favicon are present. `src/theme.test.tsx` covers the theme
+choice. Use `?view=mission` for the console and `?order=ORDER_ID` for the launcher's direct
+order route.
 
-To look at it in the two desktop sizes, light and dark (Chrome or Chromium needed):
+The routes are `/` (product home), `?view=desktop` (interactive desktop demo with its
+Applications launcher), `?view=mission`, `?order=ORDER_ID`, `?view=market`, `?view=wallet` and
+`?view=identity`. To capture them at 1366x768 and 1920x1080 (Chrome or Chromium needed):
 
 ```sh
 npm run build
-node scripts/capture-ui.mjs docs/brand        # 1366x768 and 1920x1080, light and dark
+node scripts/capture-ui.mjs docs/brand
 ```
 
-The browser previews are written to `docs/brand/`. The desktop identity and wallpaper tooling
-are maintained in [the desktop identity change](https://github.com/ArgonStark/NograOS/pull/71).
+The files land in `docs/brand/`: the product home, the desktop demo with a terminal window and
+with the Applications launcher open, Mission Control, Market and Wallet, dark, plus Mission
+Control and Market in the light theme. They are captures of the browser build, not of a booted
+GNOME session; see [os/branding/README.md](../../os/branding/README.md) for the desktop identity
+and how the wallpapers and icons are installed.
 
 ## Notes
 

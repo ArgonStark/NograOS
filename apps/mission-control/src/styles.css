@@ -139,3 +139,6 @@ h1 { font-size: 32px; line-height: 1.2; }
   .steps li { grid-template-columns: 28px minmax(0, 1fr); gap: 4px 8px; }
   .steps li time { grid-column: 2; }
 }
+.brand { flex-wrap: wrap; }
+.theme-toggle { font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); background: var(--card); border: 1px solid var(--field); border-radius: 99px; min-height: 44px; padding: 4px 16px; cursor: pointer; }
+.theme-toggle:hover { border-color: var(--accent); }

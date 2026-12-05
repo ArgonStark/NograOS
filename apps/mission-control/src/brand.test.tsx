@@ -21,9 +21,10 @@ function tokens(block: string, inherited: Record<string, string> = {}): Record<s
   }
   return values;
 }
-const light = tokens(palette.slice(palette.indexOf(":root {"), palette.indexOf("@media (prefers-color-scheme: dark)")));
-const darkMatch = palette.match(/@media \(prefers-color-scheme: dark\)\s*\{\s*:root\s*\{([^}]*)\}/);
-const dark = tokens(darkMatch?.[1] ?? "", light);
+const darkMatch = palette.match(/:root\s*\{([^}]*)\}/);
+const lightMatch = palette.match(/:root\[data-theme="light"\]\s*\{([^}]*)\}/);
+const dark = tokens(darkMatch?.[1] ?? "");
+const light = tokens(lightMatch?.[1] ?? "", dark);
 
 const lin = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const lum = (hex: string) => {
@@ -53,10 +54,16 @@ describe("brand palette", () => {
     });
   }
 
-  it("reads a dark scheme that differs from the light one", () => {
+  it("reads a dark theme that differs from the light one", () => {
     expect(darkMatch, "dark block not found").not.toBeNull();
+    expect(lightMatch, "light block not found").not.toBeNull();
     expect(dark.paper).not.toBe(light.paper);
     expect(dark.ink).not.toBe(light.ink);
+  });
+
+  it("does not follow the operating system's colour preference", () => {
+    expect(palette).not.toMatch(/prefers-color-scheme/);
+    expect(css).not.toMatch(/prefers-color-scheme/);
   });
 
   it("uses the reference colours for the dark theme", () => {

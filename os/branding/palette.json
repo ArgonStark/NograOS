@@ -1,0 +1,34 @@
+{
+  "name": "NograOS",
+  "dark": {
+    "midnight": "#080C20",
+    "surface": "#151B35",
+    "border": "#303B60",
+    "text": "#F1F5F9",
+    "text-muted": "#94A3B8",
+    "blue": "#3B82F6",
+    "indigo": "#6366F1",
+    "indigo-text": "#818CF8",
+    "success": "#22C55E",
+    "attention": "#F59E0B",
+    "denied": "#EF4444"
+  },
+  "light": {
+    "background": "#F1F5F9",
+    "surface": "#FFFFFF",
+    "border": "#CBD5E1",
+    "text": "#080C20",
+    "text-muted": "#475569",
+    "blue": "#1D4ED8",
+    "indigo": "#4F46E5",
+    "success": "#15803D",
+    "attention": "#B45309",
+    "denied": "#B91C1C"
+  },
+  "roles": {
+    "blue": "interaction: links, buttons, focus",
+    "indigo": "AI capability: model, agent, tools",
+    "success / attention / denied": "always shown with text or an icon, never by colour alone",
+    "indigo-text": "indigo used for words on dark surfaces; #6366F1 itself is for fills, borders and graphics"
+  }
+}
