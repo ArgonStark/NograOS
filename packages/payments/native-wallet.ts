@@ -63,7 +63,7 @@ export const walletWizardDescriptor = Object.freeze({
   keystore: Object.freeze({ kdf: 'scrypt', cipher: 'aes-256-gcm', file_mode: '0600', owner_only: true }),
   states: Object.freeze(['absent', 'local_unfunded', 'registered', 'account_mismatch', 'account_unavailable']),
   operations: Object.freeze([
-    'generate_local', 'import_encrypted', 'read_public_metadata', 'unlock', 'lock', 'verify_account',
+    'generate_local', 'import_encrypted', 'attach_hedera_ecdsa', 'read_public_metadata', 'unlock', 'lock', 'verify_account',
   ]),
   account_id: Object.freeze({ source: 'owner_supplied', verified_by: 'read_only_mirror_resolver' }),
   excluded: Object.freeze(['funding', 'signing', 'network_writes', 'key_export', 'clipboard', 'auto_unlock']),
@@ -250,6 +250,23 @@ export function createOwnerWallet(destination: string, deps: WalletDependencies)
     throw new RangeError('KDF cost must be a power of two within bounds.');
   }
 
+  async function saveLocalSecret(secret: Uint8Array, publicKey: string, passphrase: Uint8Array, context: OwnerContext) {
+    const header: Header = {
+      format: FORMAT, version: VERSION, kdf: 'scrypt', n: cost, r: SCRYPT_R, p: SCRYPT_P,
+      salt: randomBytes(32).toString('base64url'), nonce: randomBytes(12).toString('base64url'),
+      public_key: publicKey, created_at: new Date(deps.now()).toISOString(),
+    };
+    const key = await deriveKey(passphrase, Buffer.from(header.salt, 'base64url'), cost);
+    try {
+      const cipher = createCipheriv('aes-256-gcm', key, Buffer.from(header.nonce, 'base64url'), { authTagLength: 16 });
+      cipher.setAAD(aad(header));
+      const ciphertext = Buffer.concat([cipher.update(secret), cipher.final()]);
+      const file = { ...header, tag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
+      checkContext(context, deps);
+      await writeOwnerFileAtomic(path, Buffer.from(JSON.stringify(file)), context.ownerUid);
+    } finally { key.fill(0); }
+  }
+
   async function readPublic(context: OwnerContext): Promise<LocalWallet> {
     checkContext(context, deps);
     const record = parseKeystore(await readOwnerFile(path, context.ownerUid));
@@ -265,27 +282,39 @@ export function createOwnerWallet(destination: string, deps: WalletDependencies)
       const publicKey = generator.generateKeys('hex', 'compressed');
       const raw = generator.getPrivateKey();
       const secret = Buffer.alloc(32);
-      let key: Buffer | undefined;
+      raw.copy(secret, secret.length - raw.length);
       try {
-        raw.copy(secret, secret.length - raw.length);
-        const header: Header = {
-          format: FORMAT, version: VERSION, kdf: 'scrypt', n: cost, r: SCRYPT_R, p: SCRYPT_P,
-          salt: randomBytes(32).toString('base64url'), nonce: randomBytes(12).toString('base64url'),
-          public_key: publicKey, created_at: new Date(deps.now()).toISOString(),
-        };
-        key = await deriveKey(passphrase, Buffer.from(header.salt, 'base64url'), cost);
-        const cipher = createCipheriv('aes-256-gcm', key, Buffer.from(header.nonce, 'base64url'), { authTagLength: 16 });
-        cipher.setAAD(aad(header));
-        const ciphertext = Buffer.concat([cipher.update(secret), cipher.final()]);
-        const file = { ...header, tag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
-        checkContext(context, deps);
-        await writeOwnerFileAtomic(path, Buffer.from(JSON.stringify(file)), context.ownerUid);
+        await saveLocalSecret(secret, publicKey, passphrase, context);
       } finally {
-        key?.fill(0);
         raw.fill(0);
         secret.fill(0);
       }
       return local(publicKey, true);
+    },
+
+    async attachHederaEcdsa(accountId: string, secret: Uint8Array, passphrase: Uint8Array,
+      context: OwnerContext): Promise<AccountVerification> {
+      checkContext(context, deps);
+      checkPassphrase(passphrase);
+      if (!isCanonicalAccountId(accountId) || !(secret instanceof Uint8Array) || secret.length !== 32) {
+        throw new WalletError('Hedera account or key format is invalid.');
+      }
+      const raw = Buffer.from(secret);
+      try {
+        const point = createECDH('secp256k1');
+        try { point.setPrivateKey(raw); } catch { throw new WalletError('Hedera ECDSA key is invalid.'); }
+        const publicKey = point.getPublicKey('hex', 'compressed');
+        const resolved = await Promise.resolve().then(() => deps.resolver(accountId, 'hedera:mainnet')).catch(() => null);
+        checkContext(context, deps);
+        if (!resolved) return Object.freeze({ state: 'account_unavailable', accountId });
+        if (resolved.asymmetricKeyType !== 'ec' || !resolved.equals(compressedKeyObject(publicKey))) {
+          return Object.freeze({ state: 'account_mismatch', accountId });
+        }
+        await saveLocalSecret(raw, publicKey, passphrase, context);
+        return Object.freeze({
+          state: 'registered', publicKey, keyType: 'ECDSA_SECP256K1', accountId, network: 'hedera:mainnet',
+        });
+      } finally { raw.fill(0); }
     },
 
     async importEncrypted(sourcePath: string, passphrase: Uint8Array, context: OwnerContext): Promise<LocalWallet> {

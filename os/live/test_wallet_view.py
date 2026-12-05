@@ -16,6 +16,8 @@ BRIDGE = Path(__file__).resolve().parents[2] / "apps/mission-control/native-dist
 NODE = shutil.which("node")
 PASSPHRASE = b"test fixture passphrase"
 ADDRESS = "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"
+PUBLIC_KEY = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+ACCOUNT_ID = "0.0.12345"
 
 
 class WalletViewTests(unittest.TestCase):
@@ -72,6 +74,73 @@ class WalletViewTests(unittest.TestCase):
         first.set_text.assert_called_with("")
         again.set_text.assert_called_with("")
 
+    def test_import_passes_secret_on_stdin_only_and_validates_public_result(self):
+        good = {"state": "registered", "address": ADDRESS, "public_key": PUBLIC_KEY,
+                "account_id": ACCOUNT_ID, "network": "hedera:mainnet"}
+        result = Mock(returncode=0, stdout=json.dumps(good).encode())
+        secret = bytearray(PASSPHRASE)
+        with patch.object(view.subprocess, "run", return_value=result) as process:
+            self.assertEqual(view.wallet_call("import", secret, "/home/o/keys/k.json", ACCOUNT_ID), good)
+            args, kw = process.call_args
+            self.assertEqual(args[0][2:], ["import", "/home/o/keys/k.json", ACCOUNT_ID])
+            self.assertIs(kw["input"], secret)
+            self.assertNotIn(PASSPHRASE.decode(), repr(args))
+            for data in ({**good, "account_id": "0.0.99"}, {**good, "network": "hedera:testnet"},
+                         {**good, "private_key": "00"}, {"state": "account_mismatch", "account_id": "0.0.1"}):
+                result.stdout = json.dumps(data).encode()
+                self.assertEqual(view.wallet_call("import", secret, "/k.json", ACCOUNT_ID), {"state": "unavailable"})
+            for data in ({"state": "rejected"}, {"state": "exists"}, {"state": "live_session"},
+                         {"state": "account_mismatch", "account_id": ACCOUNT_ID},
+                         {"state": "account_unavailable", "account_id": ACCOUNT_ID}):
+                result.stdout = json.dumps(data).encode()
+                self.assertEqual(view.wallet_call("import", secret, "/k.json", ACCOUNT_ID), data)
+            process.reset_mock()
+            for source, account, bad in (("rel/k.json", ACCOUNT_ID, secret), ("/k.json", "0.0.0", secret),
+                                         ("/k.json", "0.0.01", secret), ("/k.json", ACCOUNT_ID, bytearray(b"short")),
+                                         ("/k\x00.json", ACCOUNT_ID, secret)):
+                with self.assertRaises(ValueError):
+                    view.wallet_call("import", bad, source, account)
+            with self.assertRaises(ValueError):
+                view.wallet_call("create", secret, "/k.json", ACCOUNT_ID)
+            process.assert_not_called()
+
+    def test_import_dialog_masks_only_passphrase_and_clears_fields(self):
+        gtk = Mock()
+        gtk.ResponseType.OK = -5
+        dialog = gtk.Dialog.return_value
+        dialog.run.return_value = gtk.ResponseType.OK
+        path, account, phrase = Mock(), Mock(), Mock()
+        path.get_text.return_value = "/home/o/keys/k.json"
+        account.get_text.return_value = ACCOUNT_ID
+        phrase.get_text.return_value = PASSPHRASE.decode()
+        gtk.Entry.side_effect = [path, account, phrase, path, account, phrase]
+        self.assertEqual(view.confirm_import(object(), gtk), ("/home/o/keys/k.json", ACCOUNT_ID, bytearray(PASSPHRASE)))
+        masks = [c.kwargs["visibility"] for c in gtk.Entry.call_args_list]
+        self.assertEqual(masks, [True, True, False])
+        account.get_text.return_value = "0.0.x"
+        with self.assertRaisesRegex(ValueError, "canonical"):
+            view.confirm_import(object(), gtk)
+        for entry in (path, account, phrase):
+            entry.set_text.assert_called_with("")
+
+
+    def test_attach_dialog_masks_key_and_both_passphrases(self):
+        gtk = Mock()
+        gtk.ResponseType.OK = -5
+        gtk.Dialog.return_value.run.return_value = gtk.ResponseType.OK
+        key, account, phrase, repeat = Mock(), Mock(), Mock(), Mock()
+        synthetic = "0" * 63 + "1"
+        key.get_text.return_value = "0x" + synthetic
+        account.get_text.return_value = ACCOUNT_ID
+        phrase.get_text.return_value = repeat.get_text.return_value = PASSPHRASE.decode()
+        gtk.Entry.side_effect = [key, account, phrase, repeat]
+        self.assertEqual(view.confirm_import(object(), gtk, raw_key=True),
+                         (None, ACCOUNT_ID, bytearray(synthetic.encode() + PASSPHRASE)))
+        self.assertEqual([call.kwargs["visibility"] for call in gtk.Entry.call_args_list],
+                         [False, True, False, False])
+        for entry in (key, account, phrase, repeat):
+            entry.set_text.assert_called_with("")
+
 
 @unittest.skipUnless(NODE and BRIDGE.is_file(), "build the native Wallet bundle and make Node available")
 class BundledWalletTests(unittest.TestCase):
@@ -124,6 +193,53 @@ class BundledWalletTests(unittest.TestCase):
         self.assertEqual(view.wallet_call("inspect"), {"state": "unavailable"})
         self.assertEqual(view.wallet_call("create", bytearray(PASSPHRASE)), {"state": "unavailable"})
         self.assertEqual(list(other.iterdir()), [])
+
+    def test_import_refuses_wrong_passphrase_without_writing(self):
+        view.wallet_call("create", bytearray(PASSPHRASE))
+        keys = self.root / "keys"
+        keys.mkdir(mode=0o700)
+        source = keys / "k.json"
+        source.write_bytes(self.store.read_bytes())
+        source.chmod(0o600)
+        before = self.store.read_bytes()
+        self.assertEqual(view.wallet_call("import", bytearray(b"wrong synthetic passphrase"), str(source), ACCOUNT_ID),
+                         {"state": "rejected"})
+        self.assertEqual(before, self.store.read_bytes())
+        self.assertEqual(list(self.store.parent.iterdir()), [self.store])
+
+    def test_raw_attachment_persists_without_replacing_evm_vault(self):
+        created = view.wallet_call("create", bytearray(PASSPHRASE))
+        self.assertTrue(created["authenticated"])
+        before = self.store.read_bytes()
+        fixture = self.root / "mirror.mjs"
+        fixture.write_text(f"""
+globalThis.fetch = async (request) => {{
+  const expected = '/api/v1/accounts/{ACCOUNT_ID}?transactions=false';
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.pathname + url.search !== expected) return new Response(null, {{status: 400}});
+  return Response.json({{
+    account: '{ACCOUNT_ID}', deleted: false, key: {{_type: 'ECDSA_SECP256K1', key: '{PUBLIC_KEY}'}}
+  }});
+}};
+""")
+        synthetic = b"0" * 63 + b"1"
+        def attach(raw):
+            return json.loads(subprocess.run(
+                [NODE, "--import", str(fixture), str(BRIDGE), "attach", ACCOUNT_ID],
+                input=raw + PASSPHRASE, capture_output=True, check=True, timeout=15,
+                env={"HOME": str(self.root), "XDG_STATE_HOME": str(self.state)}).stdout)
+
+        self.assertEqual(attach(b"0" * 63 + b"2"), {"state": "account_mismatch", "account_id": ACCOUNT_ID})
+        self.assertEqual(list(self.store.parent.iterdir()), [self.store])
+        registered = attach(synthetic)
+        self.assertEqual(registered, {"state": "registered", "address": ADDRESS, "public_key": PUBLIC_KEY,
+                                      "account_id": ACCOUNT_ID, "network": "hedera:mainnet"})
+        self.assertEqual(view.wallet_call("inspect"), {**registered, "state": "attached_locked"})
+        attached = self.store.parent / f"hedera-{ACCOUNT_ID}.encrypted.json"
+        self.assertEqual(stat.S_IMODE(attached.stat().st_mode), 0o600)
+        self.assertNotIn(synthetic, attached.read_bytes())
+        self.assertEqual(self.store.read_bytes(), before)
+        self.assertEqual(attach(synthetic), {"state": "exists"})
 
 
 if __name__ == "__main__":

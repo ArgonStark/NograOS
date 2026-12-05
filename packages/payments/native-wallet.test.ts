@@ -198,3 +198,25 @@ test('expired owner context blocks every operation and auto-locks sessions', asy
   await assert.rejects(wallet.generateLocal(passphrase, context), /expired/);
   await assert.rejects(wallet.verifyAccount('0.0.1234', context, session), /expired/);
 });
+
+
+test('attaches an existing ECDSA account only after the public key matches', async () => {
+  const disposable = Buffer.alloc(32);
+  disposable[31] = 1;
+  const publicKey = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  let resolved = generateKeyPairSync('ed25519').publicKey;
+  const { wallet, path } = await fixture({ resolver: async () => resolved });
+  const accountId = '0.0.900001';
+  assert.deepEqual(await wallet.attachHederaEcdsa(accountId, disposable, passphrase, context),
+    { state: 'account_mismatch', accountId });
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  resolved = keyObject(publicKey);
+  const attached = await wallet.attachHederaEcdsa(accountId, disposable, passphrase, context);
+  assert.deepEqual(attached, { state: 'registered', publicKey, keyType: 'ECDSA_SECP256K1',
+    accountId, network: 'hedera:mainnet' });
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal((await readFile(path)).includes(disposable), false);
+  await assert.rejects(wallet.attachHederaEcdsa(accountId, disposable, passphrase, context), /already exists/);
+  const session = await wallet.unlock(passphrase, context);
+  assert.deepEqual(await wallet.verifyAccount(accountId, context, session), attached);
+});
