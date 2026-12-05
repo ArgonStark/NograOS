@@ -11,7 +11,7 @@ font-name='Inter 11'
 
 [org.gnome.shell]
 enabled-extensions=['dash-to-dock@micxgx.gmail.com', 'nogra-shell@nograos.com']
-favorite-apps=['nogra-mission-view.desktop', 'org.gnome.Nautilus.desktop', 'nogra-agent-terminal.desktop', 'firefox-esr.desktop']
+favorite-apps=['nogra-mission-view.desktop', 'nogra-agent-terminal.desktop', 'org.nograos.Wallet.desktop', 'nogra-market.desktop', 'org.gnome.Nautilus.desktop', 'firefox-esr.desktop']
 
 [org.gnome.shell.extensions.dash-to-dock]
 dock-position='LEFT'

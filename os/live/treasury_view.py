@@ -78,19 +78,24 @@ def report_text(report):
         lines.append(f"Hedera Mainnet block {block['number']}")
     for option in report["options"]:
         name = option["option"]
-        if name == "saucerswap_v1_hbar_to_usdc":
-            name = f"SaucerSwap · {decimal_amount(option['amount_in_tinybar'], 8)} HBAR → USDC"
+        if name in ("saucerswap_v1_hbar_to_usdc", "saucerswap_v2_hbar_to_usdc"):
+            version = "V1" if name == "saucerswap_v1_hbar_to_usdc" else "V2"
+            name = f"SaucerSwap {version} · {decimal_amount(option['amount_in_tinybar'], 8)} HBAR → USDC"
         elif name == "bonzo_supply_hbar":
             name = "Bonzo Lend · HBAR supply"
-        else:
+        elif name == "hold":
             name = "Hold HBAR"
         reasons = ", ".join(reason.replace("_", " ") for reason in option["reasons"])
         lines.append(f"{name} · {option['status'].replace('_', ' ')}")
         lines.append(reasons)
-        if estimate := option.get("estimate"):
+        estimate = option.get("estimate")
+        if estimate and "minimum_out_usdc_atomic" in estimate:
             minimum = decimal_amount(estimate["minimum_out_usdc_atomic"], 6)
-            debit = decimal_amount(estimate["maximum_total_debit_tinybar"], 8)
-            lines.append(f"Minimum output {minimum} USDC · Maximum debit {debit} HBAR")
+            limits = f"Minimum output {minimum} USDC"
+            if "maximum_total_debit_tinybar" in estimate:
+                debit = decimal_amount(estimate["maximum_total_debit_tinybar"], 8)
+                limits += f" · Maximum debit {debit} HBAR"
+            lines.append(limits)
     return "\n".join(lines)
 
 

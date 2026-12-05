@@ -105,7 +105,9 @@ def graph_connectors(start, branches, end):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mission-id", type=int, help="open the exact mission ID returned by nogra-shell")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--mission-id", type=int, help="open the exact mission ID returned by nogra-shell")
+    target.add_argument("--wallet", action="store_true", help="open the native Wallet")
     args = parser.parse_args(argv)
     if args.mission_id is not None and not mission_id_valid(args.mission_id):
         parser.error("invalid mission ID")
@@ -119,13 +121,19 @@ def main(argv=None):
     from gi.repository import Gio, GLib, Gtk, Pango
     from model_memory_view import model_memory_window
 
-    reader = MissionController()
-    app = Gtk.Application(application_id="org.nograos.MissionViewer", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    if args.wallet:
+        app = Gtk.Application(application_id="org.nograos.Wallet")
+    else:
+        app = Gtk.Application(application_id="org.nograos.MissionViewer", flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def activate(application):
         if application.get_active_window():
             application.get_active_window().present()
             return
+        if args.wallet:
+            open_route("wallet", None, Gtk, Gio, GLib, application=application)
+            return
+        reader = MissionController()
         window = Gtk.ApplicationWindow(application=application, title="NograOS Mission Control")
         window.set_default_size(1100, 720)
         window.set_size_request(760, 500)

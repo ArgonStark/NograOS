@@ -63,6 +63,17 @@ class NativeRoutesTest(unittest.TestCase):
                 self.gio.AppInfo.launch_default_for_uri.assert_not_called()
         self.gio.DesktopAppInfo.new.assert_not_called()
 
+    def test_wallet_launcher_owns_a_nonmodal_application_window(self):
+        app = Mock()
+        with patch.object(routes, "read_object", return_value={}), patch.object(routes, "brand_mark"), \
+                patch.object(routes, "style_window"), patch.object(routes, "add_local_wallet"):
+            routes.open_route("wallet", None, self.gtk, self.gio, self.glib, application=app)
+        options = self.gtk.Dialog.call_args.kwargs
+        self.assertIsNone(options["transient_for"])
+        self.assertFalse(options["modal"])
+        app.add_window.assert_called_once_with(self.gtk.Dialog.return_value)
+        self.gio.AppInfo.launch_default_for_uri.assert_not_called()
+
     def test_wallet_distinguishes_testnet_metadata_from_verified_balance(self):
         self.assertEqual(routes.wallet_details({})[:2], ("Wallet account unavailable", []))
         profile = {"schema": "nogra.public-profile.v1", "wallet": {"network": "testnet", "account_id": "0.0.1234"}}

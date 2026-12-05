@@ -49,3 +49,7 @@
     color: #e5e7eb;
     background-color: rgba(59, 130, 246, 0.21);
 }
+
+#panel .nogra-panel-brand-icon {
+    icon-size: 21px;
+}

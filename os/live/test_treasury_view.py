@@ -29,6 +29,19 @@ EVIDENCE = {
 
 
 class TreasuryViewTests(unittest.TestCase):
+    def test_venue_labels_distinguish_v1_v2_hold_and_unrecognized_options(self):
+        names = ["saucerswap_v1_hbar_to_usdc", "saucerswap_v2_hbar_to_usdc", "hold", "another_protocol"]
+        rows = [dict(option=name, amount_in_tinybar="100000000", status="available", reasons=[])
+                for name in names]
+        rows[0]["estimate"] = {"minimum_out_usdc_atomic": "1200000", "maximum_total_debit_tinybar": "100001000"}
+        rows[1]["estimate"] = {"minimum_out_usdc_atomic": "1300000", "network_fee_tinybar": "1000"}
+        text = view.report_text({"decision": "hold", "options": rows})
+        for label in ("SaucerSwap V1 · 1 HBAR", "SaucerSwap V2 · 1 HBAR", "another_protocol · available"):
+            self.assertIn(label, text)
+        self.assertEqual(text.count("Hold HBAR"), 1)
+        self.assertIn("Minimum output 1.3 USDC", text)
+        self.assertEqual(text.count("Maximum debit"), 1)
+
     def test_owner_consent_exact_and_local(self):
         gtk = Mock()
         gtk.ResponseType.OK = -5

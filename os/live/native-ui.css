@@ -379,6 +379,10 @@
   padding: 7px 10px;
 }
 
+.nogra-native .nogra-section-nav row label {
+  color: @nogra_text;
+}
+
 .nogra-native .nogra-section-nav row:selected {
   color: @nogra_text;
   background-image: linear-gradient(110deg, #203b6a, #302a62);

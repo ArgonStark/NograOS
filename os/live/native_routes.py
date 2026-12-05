@@ -102,7 +102,7 @@ def launch_market(Gio, GLib):
         return False
 
 
-def open_route(route, parent, Gtk, Gio, GLib):
+def open_route(route, parent, Gtk, Gio, GLib, *, application=None):
     if route == "market":
         if launch_market(Gio, GLib):
             return
@@ -117,7 +117,10 @@ def open_route(route, parent, Gtk, Gio, GLib):
     else:
         return
 
-    dialog = Gtk.Dialog(title=f"NograOS {title}", transient_for=parent, modal=True, destroy_with_parent=True)
+    dialog = Gtk.Dialog(title=f"NograOS {title}", transient_for=parent, modal=parent is not None,
+                        destroy_with_parent=parent is not None)
+    if application is not None:
+        application.add_window(dialog)
     dialog.set_default_size(800, 570)
     dialog.set_size_request(570, 360)
     style_window(dialog, Gtk)
