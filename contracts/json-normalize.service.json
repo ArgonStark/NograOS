@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "json-normalize",
+      "description": "Validate one UTF-8 JSON document and return its deterministic compact encoding and SHA-256.",
+      "status": "local",
+      "public_invoke_enabled": false,
+      "purchase_enabled": false,
+      "local_requirements": ["Python 3.9+ on Linux", "libseccomp.so.2"],
+      "worker": {
+        "command": ["python3", "-B", "-m", "workers.local.json_normalize"],
+        "input": "stdin",
+        "output": "stdout",
+        "max_seconds": 1,
+        "max_memory_bytes": 134217728,
+        "network": false,
+        "input_file_access": false
+      },
+      "input": {
+        "media_type": "application/json",
+        "encoding": "utf-8",
+        "bom": "reject",
+        "duplicate_keys": "reject decoded duplicates at every depth",
+        "limits": {
+          "max_input_bytes": 16384,
+          "max_canonical_bytes": 16384,
+          "max_depth": 32,
+          "max_values": 2048,
+          "max_number_token_bytes": 96,
+          "max_coefficient_digits": 64,
+          "max_abs_decimal_exponent": 308
+        }
+      },
+      "output": {
+        "media_type": "application/json",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "required": ["version", "service_id", "valid"],
+          "additionalProperties": false,
+          "properties": {
+            "version": { "const": 1 },
+            "service_id": { "const": "json-normalize" },
+            "valid": { "type": "boolean" },
+            "canonical_json": { "type": "string", "minLength": 1, "maxLength": 16384 },
+            "canonical_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "error": {
+              "enum": ["input_too_large", "invalid_utf8", "duplicate_key", "invalid_json", "depth_limit",
+                       "value_limit", "invalid_unicode", "number_limit", "canonical_too_large"]
+            }
+          },
+          "if": { "properties": { "valid": { "const": true } } },
+          "then": { "required": ["canonical_json", "canonical_sha256"], "not": { "required": ["error"] } },
+          "else": {
+            "required": ["error"],
+            "not": { "anyOf": [{ "required": ["canonical_json"] }, { "required": ["canonical_sha256"] }] }
+          }
+        }
+      },
+      "sample_input": "examples/json-normalize.json"
+    }
+  ]
+}
