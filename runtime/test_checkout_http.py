@@ -11,7 +11,9 @@ import select
 import secrets
 import sqlite3
 import subprocess
+import sys
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
@@ -262,6 +264,169 @@ class CheckoutHttpTests(CapacityFixture):
                                                           "reason": "provider_transport_unavailable"}))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM fixture_calls").fetchone()[0], 0)
         self.assertIsNone(self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='fixture_mirror_reads'").fetchone())
+
+    def test_one_order_quote_mirror_recovery_seller_projection_and_supplier_decision(self):
+        order = json.loads((ROOT / "contracts/examples/order.json").read_text())
+        order["delivery_window_secs"] = 180
+        order_id = order["order_id"]
+        pay_path = f"/api/orders/{order_id}/payment"
+        result_path = f"/api/orders/{order_id}/result"
+        subprocess.run(["cargo", "build", "--quiet", "--offline", "--locked", "-p", "nogra-intake"],
+                       check=True, cwd=ROOT)
+        metadata = subprocess.check_output(["cargo", "metadata", "--offline", "--locked", "--no-deps",
+                                            "--format-version", "1"], cwd=ROOT)
+        intake = Path(json.loads(metadata)["target_directory"]) / "debug/nogra-intake"
+        api_token = "testOnlyLocalQuoteApproval1234567890"
+        buyer_token = "b" * 64
+        buyer_api = quote_http.handler_for(self.file, intake, api_token, buyer_results=True)
+
+        def seller_view(expected):
+            before = self.file.read_bytes()
+            raw = subprocess.check_output([sys.executable, "-B", "runtime/delivery.py", str(self.file), "status", order_id],
+                                          cwd=ROOT)
+            self.assertEqual(self.file.read_bytes(), before)
+            view = json.loads(raw)
+            self.assertEqual(view["stage"], expected)
+            self.assertFalse(view["economics"]["sale_recognized"])
+            self.assertIsNone(view["economics"]["realized_profit_atomic"])
+            for private in (api_token, buyer_token, order["question"], order["documents"][0]["text"]):
+                self.assertNotIn(private, raw.decode())
+            return view
+
+        def read_result(port, token):
+            req = Request(f"http://127.0.0.1:{port}" + result_path,
+                          headers={"Authorization": "Bearer " + token})
+            try:
+                with urlopen(req, timeout=5) as response:
+                    return json.load(response)
+            except HTTPError as error:
+                error.close()
+                raise
+
+        with loopback_server(buyer_api) as port:
+            req = Request(f"http://127.0.0.1:{port}/api/quotes", data=json.dumps(order).encode(),
+                          headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_token,
+                                   "Nogra-Result-Token": buyer_token})
+            with urlopen(req, timeout=5) as response:
+                admitted = json.load(response)
+                self.assertEqual(response.getheader("Link"), f'<{result_path}>; rel="result"')
+            self.assertEqual(admitted["quote"]["amount_atomic"], "6600")
+            seller_view("quote_only")
+        self.measure(self.db, order_id)
+        self.offer()
+
+        # The test transport verifies a synthetic envelope. No key is created
+        # and no cryptographic transaction signature or provider call is made.
+        challenge_only = FIXTURE.replace("db, undefined, false, readSettlement",
+                                         "db, undefined, true, readSettlement")
+        self.assertNotEqual(challenge_only, FIXTURE)
+        with self.listening(fixture=challenge_only) as port:
+            status, _, body = self.send(port, pay_path)
+            self.assertEqual(status, 402)
+            quote = json.loads(body)
+            envelope = {"x402Version": 2, "resource": quote["resource"],
+                        "accepted": quote["accepts"][0], "payload": {}}
+
+            def envelope_header(value):
+                return [("Payment-Signature", base64.b64encode(json.dumps(value).encode()).decode())]
+
+            saved = envelope_header(envelope)
+            changed = envelope_header(dict(envelope, payload={"retry": "changed bytes"}))
+            status, _, body = self.send(port, pay_path, headers=saved)
+            self.assertEqual((status, json.loads(body)), (503, {"error": "payments_disabled"}))
+        held = seller_view("reserved")
+        self.assertEqual((held["reservation"]["slot"], held["admission_binding"]), ("reserved", "exact"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM payment_attempts").fetchone()[0], 0)
+
+        with self.listening(FIXTURE_MIRROR_MODE="unindexed") as port:
+            status, headers, body = self.send(port, pay_path, headers=saved)
+            self.assertEqual(status, 202)
+            self.assertNotIn("payment-response", headers)
+            tx = json.loads(body)["transaction_id"]
+        seller_view("settlement_pending")
+        with loopback_server(buyer_api) as port, self.assertRaises(HTTPError) as pending:
+            read_result(port, buyer_token)
+        self.assertEqual(pending.exception.code, 404)
+        with self.listening(FIXTURE_DISABLE_PROVIDER="1", FIXTURE_MIRROR_MODE="wrong") as port:
+            self.assertEqual(self.send(port, pay_path, headers=saved)[0], 202)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM fixture_mirror_reads").fetchone()[0], 2)
+
+        with self.listening(FIXTURE_DISABLE_PROVIDER="1", FIXTURE_MIRROR_MODE="match") as port:
+            self.assertEqual(self.send(port, pay_path, headers=changed)[0], 409)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM fixture_mirror_reads").fetchone()[0], 2)
+            status, headers, body = self.send(port, pay_path, headers=saved)
+            self.assertEqual((status, json.loads(body)["transaction_id"]), (200, tx))
+            self.assertIn("payment-response", headers)
+            self.assertEqual(self.send(port, pay_path, headers=saved)[2], body)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM fixture_mirror_reads").fetchone()[0], 3)
+        settled = seller_view("settled_awaiting_queue")
+        self.assertEqual((settled["settlement"]["transaction_id"], settled["settlement"]["evidence"]), (tx, "mirror_recorded"))
+
+        expected = json.loads((ROOT / "contracts/examples/result.json").read_text())
+        outputs = [{key: row[key] for key in ("answer", "evidence")} for row in expected["rows"]]
+        self.exercise_worker_claim(order, "0.0.10", intake, outputs)
+        with loopback_server(buyer_api) as port:
+            self.assertEqual(read_result(port, buyer_token), expected)
+            with self.assertRaises(HTTPError) as wrong:
+                read_result(port, "c" * 64)
+            self.assertEqual(wrong.exception.code, 404)
+        delivered = seller_view("delivered")
+        self.assertEqual(delivered["delivery"]["receipt_binding"], "matched")
+        raw_result, = self.db.execute("SELECT result_json FROM deliveries WHERE order_id=?", (order_id,)).fetchone()
+        self.assertEqual(delivered["delivery"]["output_sha256"], hashlib.sha256(raw_result.encode()).hexdigest())
+        self.assertEqual(delivered["delivery"]["consumption"], {"documents": len(outputs)})
+        self.assertEqual(delivered["recovery"], "none")
+        self.assertEqual(self.db.execute("SELECT operation FROM fixture_calls ORDER BY rowid").fetchall(),
+                         [("verify",), ("settle",)])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM paid_deliveries").fetchone()[0], 1)
+
+        # The exact same admission also drives the existing price planner. A
+        # request for confidential inputs must keep execution on the local route.
+        exported = subprocess.check_output(["node", "packages/payments/quote-economics-export.ts", self.file, order_id],
+                                           cwd=ROOT)
+        digest = hashlib.sha256(exported).hexdigest()
+        observed = int(time.time())
+        cost = {"minimum_margin_bps": 1500, "costs": {"inference": "3800", "compute": "900", "fees": "300"}}
+        offer = {"version": 1, "basis": "fixture", "provider": "hol", "supplier": "uaid:aid:fixture-seller",
+                 "purpose": "public_extraction_rubric", "data_scope": "confidential",
+                 "admission_sha256": digest, "network": "hedera:mainnet", "asset": "0.0.0",
+                 "amount_atomic": "400", "buyer_fee_atomic": "3", "offered_at_unix_s": observed,
+                 "expires_at_unix_s": observed + 20, "delivery_seconds": 5,
+                 "recipient": "0.0.92", "fee_payer": "0.0.93", "source_url": "https://supplier.invalid/quote",
+                 "pricing": {"units": 4, "capacity_units": 4, "unit_price_atomic": "100", "fee_bps": 1, "fixed_fee_atomic": "2"}}
+        policy = {"version": 1, "scope": "fixture", "admission_sha256": digest,
+                  "units": 4, "max_age_seconds": 20, "supplier_budget_atomic": "403",
+                  "local": {"basis": "fixture", "observed_at_unix_s": observed,
+                            "valid_until_unix_s": observed + 30, "delivery_seconds": 10,
+                            "capacity_units": 4, "unit_cost_atomic": "150"}}
+        directory = self.file.parent
+        paths = [directory / (name + ".json") for name in ("admission", "costs", "supplier-policy", "supplier-offer")]
+        paths[0].write_bytes(exported)
+        paths[1].write_text(json.dumps(cost))
+
+        def compare():
+            document = json.dumps(offer)
+            policy["approvals"] = [{"provider": "hol", "offer_sha256": hashlib.sha256(document.encode()).hexdigest(),
+                                    "valid_until_unix_s": observed + 20, "purchase_allowed": True,
+                                    "data_scope": "public_only", "data_consent_ref": "https://supplier.invalid/consent",
+                                    "commercial_use_allowed": True, "commercial_terms_url": "https://supplier.invalid/terms",
+                                    "native_hbar_accepted": True, "hbar_acceptance_url": "https://supplier.invalid/hbar"}]
+            paths[2].write_text(json.dumps(policy))
+            paths[3].write_text(document)
+            before = self.file.read_bytes()
+            command = ["node", "packages/payments/supplier-input-cli.ts", "decide", *paths]
+            report = json.loads(subprocess.check_output(command, cwd=ROOT))
+            self.assertEqual(self.file.read_bytes(), before)
+            self.assertEqual((report["spend_authorized"], report["realized_profit_atomic"]), (False, None))
+            self.assertNotIn(order["documents"][0]["text"], json.dumps(report))
+            return report
+
+        self.assertEqual(compare()["selected"], "local")
+        offer["data_scope"] = "public_only"
+        comparison = compare()
+        self.assertEqual(comparison["selected"], "hol")
+        estimate = comparison["candidates"][1]["estimate"]
+        self.assertEqual((estimate["input_cost_atomic"], estimate["estimated_contribution_atomic"]), ("403", "1197"))
 
     def exercise_signed_delivery(self, *, worker_claim, mirror_recovery=False, inline_mirror=False):
         order = json.loads((ROOT / "contracts/examples/order.json").read_text())
