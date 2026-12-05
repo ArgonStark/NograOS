@@ -27,19 +27,38 @@ const abi = parseAbi([
 export interface Reader { readContract(args: any): Promise<unknown> }
 type Value<T> = { state: 'present'; value: T } | { state: 'unreadable' };
 
+type Status = 'owned' | 'unowned' | 'unknown';
+interface Decision { status: Status; source: 'ensv2' | 'ensv1' | 'none'; reason: string }
+
 /**
- * `owned` only when the controlling source was read completely. `unowned` when every essential read worked and
- * no source names a live owner. Anything else is `unknown`: an unreadable call is never turned into an answer.
+ * `owned` only when the controlling source was read completely and has not expired at the block's own time.
+ * `unowned` when every essential read worked and no source names a live owner, or the owner's term has ended.
+ * Anything else is `unknown`: an unreadable call is never turned into an answer. In particular an unreadable
+ * ENSv2 read is not "ENSv2 has no owner", so the legacy ENSv1 owner is not consulted then.
  */
-function ownershipStatus(r: { tokenId: Value<bigint>; v2Owner: Value<string>; v2Expiry: Value<bigint>; v2Resolver: Value<string>;
-  registryOwner: Value<string>; source: string; live: (v: Value<string>) => boolean }): 'owned' | 'unowned' | 'unknown' {
+function decide(r: { tokenId: Value<bigint>; v2Owner: Value<string>; v2Expiry: Value<bigint>; v2Resolver: Value<string>;
+  registryOwner: Value<string>; wrapped: boolean; wrapperOwner: Value<string> | null; v1Expiry: Value<bigint>;
+  live: (v: Value<string>) => boolean; at: bigint }): Decision {
+  const unknown = (reason: string): Decision => ({ status: 'unknown', source: 'none', reason });
   const v2Complete = [r.tokenId, r.v2Owner, r.v2Expiry, r.v2Resolver].every(v => v.state === 'present');
-  if (r.source === 'ensv2') return v2Complete ? 'owned' : 'unknown';
-  if (r.source === 'ensv1') return 'owned';
-  return v2Complete && r.registryOwner.state === 'present' ? 'unowned' : 'unknown';
+  if (!v2Complete) return unknown('an ENSv2 read is unreadable');
+  if (r.live(r.v2Owner)) {
+    return (r.v2Expiry as { value: bigint }).value > r.at
+      ? { status: 'owned', source: 'ensv2', reason: 'ENSv2 owner, term not ended at the block time' }
+      : { status: 'unowned', source: 'none', reason: 'ENSv2 term ended before the block time' };
+  }
+  // ENSv2 was read completely and has no owner: only now is the legacy ENSv1 state consulted.
+  if (r.registryOwner.state !== 'present') return unknown('the ENSv1 registry read is unreadable');
+  const controller = r.wrapped ? r.wrapperOwner! : r.registryOwner;
+  if (r.wrapped && controller.state !== 'present') return unknown('the NameWrapper read is unreadable');
+  if (!r.live(controller)) return { status: 'unowned', source: 'none', reason: 'no owner in ENSv2 or ENSv1' };
+  if (r.v1Expiry.state !== 'present') return unknown('the ENSv1 registrar expiry is unreadable');
+  return r.v1Expiry.value > r.at
+    ? { status: 'owned', source: 'ensv1', reason: 'ENSv1 owner, term not ended at the block time' }
+    : { status: 'unowned', source: 'none', reason: 'ENSv1 term ended before the block time' };
 }
 
-export async function readOwnership(client: Reader, name: string, blockNumber: bigint) {
+export async function readOwnership(client: Reader, name: string, blockNumber: bigint, blockTimestamp: bigint) {
   const match = /^([a-z0-9-]+)\.eth$/.exec(name);
   if (!match) throw new RangeError('name must be a second-level .eth name');
   const node = namehash(name);
@@ -64,7 +83,8 @@ export async function readOwnership(client: Reader, name: string, blockNumber: b
   const expires = await read<bigint>(contracts.baseRegistrar, 'nameExpires', label);
   const utc = (v: Value<bigint>) => v.state === 'present' && v.value > 0n ? new Date(Number(v.value) * 1000).toISOString() : null;
   const legacyController = wrapped ? wrapperOwner! : registryOwner;
-  const source = live(v2Owner) ? 'ensv2' : live(legacyController) ? 'ensv1' : 'none';
+  const decision = decide({ tokenId, v2Owner, v2Expiry, v2Resolver, registryOwner, wrapped, wrapperOwner, v1Expiry: expires, live, at: blockTimestamp });
+  const source = decision.source;
   return {
     name, node, block: blockNumber.toString(),
     ensv2: { eth_registry: contracts.ethRegistryV2, owner: v2Owner, expires_utc: utc(v2Expiry), resolver: v2Resolver },
@@ -77,7 +97,9 @@ export async function readOwnership(client: Reader, name: string, blockNumber: b
     // The controlling account comes from ENSv2 when it holds the name, else from the legacy sources.
     controller_source: source,
     controller: source === 'ensv2' ? v2Owner : source === 'ensv1' ? legacyController : { state: 'unreadable' } as Value<string>,
-    status: ownershipStatus({ tokenId, v2Owner, v2Expiry, v2Resolver, registryOwner, source, live }),
+    status: decision.status,
+    reason: decision.reason,
+    block_timestamp_unix_s: Number(blockTimestamp),
   };
 }
 
@@ -94,7 +116,7 @@ if (import.meta.main) {
       if (await client.getChainId() !== 1) throw new Error('wrong chain');
       const number = blockFlag === undefined ? await client.getBlockNumber() : BigInt(blockFlag);
       const block = await client.getBlock({ blockNumber: number });
-      const report = await readOwnership(client as unknown as Reader, name, number);
+      const report = await readOwnership(client as unknown as Reader, name, number, block.timestamp);
       const again = await client.getBlock({ blockNumber: number });
       const stable = again.hash === block.hash;
       const status = stable ? report.status : 'unknown';
