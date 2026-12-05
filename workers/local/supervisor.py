@@ -13,6 +13,7 @@ import hol_search
 import mission_context
 import mission_memory
 import model_context
+import wikipedia_search
 import workspace_change
 import workspace_suggest
 import workspace_unittest
@@ -75,6 +76,12 @@ TOOLS = {t["id"]: t for t in (
                "explicit_public_query", "hol_registry", ("query",), helper_timeout_s=hol_search.HELPER_TIMEOUT_S,
                query_utf16_units=hol_search.QUERY_UTF16_UNITS, rows=hol_search.LIMIT,
                helper_report_bytes=hol_search.MAX_REPORT_BYTES),
+    descriptor("research.wikipedia", "owner", "read", "Search English Wikipedia with the owner's explicit query.",
+               "public-encyclopedia-query", {"query": "string"}, {"source": "string",
+               "status": "listed|empty|unavailable", "results": "object[]|null", "reason?": "string",
+               "http_status?": "integer"}, "explicit_public_query", wikipedia_search.HOST, ("query",),
+               wall_timeout_s=wikipedia_search.WALL_TIMEOUT_S, query_bytes=wikipedia_search.QUERY_BYTES,
+               rows=wikipedia_search.LIMIT, response_bytes=wikipedia_search.MAX_RESPONSE_BYTES),
 )}
 ROLES = {tool: entry["role"] for tool, entry in TOOLS.items() if entry["scope"] == "mission"}
 
@@ -464,6 +471,8 @@ def dispatch(request):
         return deepcopy(list(TOOLS.values()))
     if method == "service.discover":
         return hol_search.discover(request.get("query"))
+    if method == "research.wikipedia":
+        return wikipedia_search.search(request.get("query"))
     if method == "workspace.inspect":
         return inspect_workspace(request.get("path"))
     if method == "workspace.suggest":

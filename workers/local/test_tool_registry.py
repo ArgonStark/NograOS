@@ -68,12 +68,19 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual({k for k, t in tools.items() if t['scope'] == 'mission'}, {'disk', 'memory', 'summary'})
             for entry in tools.values():
                 self.assertEqual(entry['version'], 1)
-                self.assertIsNone(entry['limits']['wall_timeout_s'])
+                timeout = supervisor.wikipedia_search.WALL_TIMEOUT_S if entry['id'] == 'research.wikipedia' else None
+                self.assertEqual(entry['limits']['wall_timeout_s'], timeout)
                 self.assertIsInstance(entry['input_fields'], dict)
                 self.assertTrue(entry['output_fields'])
             self.assertEqual(tools['summary']['limits']['model_io_timeout_s'], supervisor.terminal.MODEL_IO_TIMEOUT_S)
             self.assertEqual(tools['workspace.test']['limits']['child_timeout_s'], supervisor.workspace_unittest.TIMEOUT)
             self.assertEqual(tools['service.discover']['data_boundary']['sent_fields'], ['query'])
+            self.assertEqual(tools['research.wikipedia']['data_boundary'], {
+                'class': 'explicit_public_query', 'destination': 'en.wikipedia.org', 'sent_fields': ['query'],
+            })
+            with patch.object(supervisor.wikipedia_search, 'search', return_value={'status': 'empty', 'results': []}) as wiki:
+                self.assertEqual(call('research.wikipedia', query='GNOME')['status'], 'empty')
+            wiki.assert_called_once_with('GNOME')
             created = call('create', goal='Inspect disk', allow_tools=['disk', 'summary'], document='PRIVATE note')
             mid = created['mission_id']
             with patch.object(supervisor, 'structured_reply', return_value={'tasks': ['disk']}) as model, patch.object(

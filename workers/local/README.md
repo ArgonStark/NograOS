@@ -165,6 +165,16 @@ The `service.discover` socket method accepts one `query` field. The installed No
 
 A `listed` report labels the shortlist `registry_advertised`. Capabilities, protocol endpoints and payment metadata are the listings’ claims; endpoint reachability, service availability and pricing require separate evidence. An `empty` report carries an empty list. An `unavailable` report has a null shortlist, a reason and CLI exit 1. Only the explicit query is sent; mission history, goals, documents and wallet data are outside this method. The tool list identifies this read as owner-scoped. [HOL search API](https://hol.org/docs/registry-broker/search/)
 
+### Find Wikipedia sources
+
+In the owner’s session, send a public search term from Nogra Shell.
+
+```sh
+nogra-shell search-wikipedia 'GNOME desktop environment'
+```
+
+The owner socket accepts one explicit query up to 200 UTF-8 bytes. The helper sends it in one anonymous HTTPS GET to English Wikipedia, rejects redirects and limits the response to 64 KiB with an eight-second process deadline. A `listed` report gives up to five article titles and page-ID links. An `empty` report has no matches. An `unavailable` report gives a reason and exits with status 1. The command searches on demand and returns links for the owner to open. Only the query is sent. [MediaWiki Search API](https://www.mediawiki.org/wiki/API:Search) · [Wikimedia User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:User-Agent_policy)
+
 ### Remember a local model for the installed desktop
 
 In the owner's login session, supply the existing GGUF path **as passed to llama-server**,

@@ -72,6 +72,7 @@ def cli(argv=None):
         sub.add_argument("--lifetime", type=int, default=900)
     actions.add_parser("list")
     actions.add_parser("discover-service", help="send your explicit query to the public HOL registry").add_argument("query")
+    actions.add_parser("search-wikipedia", help="send your explicit query to English Wikipedia").add_argument("query")
     actions.add_parser("tools", help="list available local tools")
     actions.add_parser("workspace-inspect", help="inspect project markers in a workspace").add_argument(
         "directory", type=Path)
@@ -141,6 +142,8 @@ def cli(argv=None):
         result = call("list")
     elif args.action == "discover-service":
         result = call("service.discover", query=args.query)
+    elif args.action == "search-wikipedia":
+        result = call("research.wikipedia", query=args.query)
     elif args.action == "tools":
         result = call("tools.list")
     elif args.action == "workspace-fix":
@@ -163,7 +166,7 @@ def cli(argv=None):
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if args.action == "model-status":
         return int(result["status"] != "ready")
-    if args.action == "discover-service":
+    if args.action in {"discover-service", "search-wikipedia"}:
         return int(result["status"] == "unavailable")
     if args.action == "workspace-test":
         return result["exit"]
