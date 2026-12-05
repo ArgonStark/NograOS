@@ -311,6 +311,39 @@ class InferenceDispatchTests(InferenceDispatchFixture):
             self.assertEqual(self.public_request(port, f"/api/orders/{self.id}/payment")[0], 503)
             self.assertEqual(checkout, [])
 
+    def test_worker_timing_feeds_the_offline_v2_contribution_preview(self):
+        self.assertEqual(worker_channel.reserve_inference(self.worker, TOKEN, self.id, self.model), "reserved")
+        self.record_payment()
+        # Pin the fixture clock while exercising the ordinary worker and checkpoint.
+        with patch.object(worker_channel, "time", wraps=worker_channel.time) as clock:
+            clock.monotonic.side_effect = [10.0, 11.25]
+            self.assertEqual(worker_channel.work_inference_once(self.worker, TOKEN, self.model), "checkpointed")
+        self.assertEqual(self.db.execute("SELECT order_id,inference_ms FROM delivery_rows").fetchall(),
+                         [(self.id, 1250)])
+        elapsed_ms, = self.db.execute("SELECT inference_ms FROM delivery_rows WHERE order_id=?", (self.id,)).fetchone()
+        inference_rate = 901  # Synthetic tinybar per second.
+        inferred_cost = (elapsed_ms * inference_rate + 999) // 1000
+        admission = self.path.with_name("estimate-admission.json")
+        costs = self.path.with_name("estimate-costs.json")
+        before = self.path.read_bytes()
+        admission.write_bytes(subprocess.check_output(
+            ["node", "packages/payments/quote-economics-export.ts", self.path, self.id], cwd=ROOT, timeout=10))
+        costs.write_text(json.dumps({"minimum_margin_bps": 1500, "costs": {
+            "inference": str(inferred_cost), "compute": "700", "fees": "100", "supplier": "0",
+        }}), encoding="utf-8")
+        preview = json.loads(subprocess.check_output(
+            ["node", "packages/payments/contribution-quote-preview.ts", admission, costs], cwd=ROOT, timeout=10))
+        self.assertEqual(preview["order_id"], self.id)
+        self.assertEqual(preview["estimated_total_cost_atomic"], "1927")
+        self.assertEqual(preview["estimated_contribution_atomic"], "3473")
+        self.assertEqual(preview["deadline_unix_s"], self.snapshot["quote"]["deadline_unix_s"])
+        self.assertNotIn(self.order["prompt"], admission.read_text())
+        self.assertEqual(self.path.read_bytes(), before)
+        print(json.dumps({"scope": "fixture_cost_estimate", "order_id": self.id, "worker_elapsed_ms": elapsed_ms,
+                          "rate_tinybar_per_second": inference_rate, "inference_tinybar": str(inferred_cost),
+                          "estimated_total_cost_tinybar": preview["estimated_total_cost_atomic"],
+                          "estimated_contribution_tinybar": preview["estimated_contribution_atomic"]}), flush=True)
+
     def test_expired_capacity_or_incorrect_settlement_cannot_start_execution(self):
         _, candidate = self.post("inference/candidate", {"order_id": self.id})
         proof = {key: candidate[key] for key in ("order_id", "request_sha256", "snapshot_sha256")}

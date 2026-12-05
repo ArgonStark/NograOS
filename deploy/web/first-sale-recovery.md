@@ -18,6 +18,14 @@ The harness closes the loopback verifier connection before returning its first c
 
 The summary prints the disposable order ID, gate codes, original deadline, **one** reservation, **one** mock settle and **one** delivery. The Rust snapshot quotes **6600 tinybar** and estimates **5500 tinybar** in cost. The replayed fixture receipt leaves realized profit null. The finance report checks the actual fixture databases used by the gateway and worker.
 
+## Check v2 cost estimation offline
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s runtime -p test_inference_dispatch.py -v
+```
+
+The fixture runs the real worker checkpoint against a controlled clock, reads 1250 elapsed milliseconds for the same order, and applies an illustrative 901 tinybar per second. It rounds the inference estimate up to 1127 tinybar. The existing contribution preview uses the saved Rust v2 quote and reports 1927 tinybar estimated total cost and 3473 tinybar estimated contribution. This is a fixture rate and timing sample. The v2 gateway tests still require 503 for checkout, including with a payment signature.
+
 ## Inspect public readiness
 
 These are public reads. The two 405 responses expose the checkout-mode header without admitting an order.
