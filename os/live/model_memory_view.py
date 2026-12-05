@@ -25,6 +25,9 @@ def matches_text(matches):
         created = datetime.fromtimestamp(match["created_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         lines.append(f"{source} #{match['mission_id']}  ·  {match['status'].replace('_', ' ').capitalize()}  ·  {created}")
         lines.append(match["goal"])
+        scope = match.get("memory_scope")
+        if scope is not None:
+            lines.append("Saved memory scope  " + ("Task-scoped" if scope == "task" else "Private"))
         checkpoint = match["checkpoint"]
         if checkpoint.get("last_event_seq") is not None:
             lines.append(f"Last recorded event  {checkpoint['last_event_seq']}")
@@ -51,8 +54,8 @@ def model_memory_window(parent, Gtk, GLib):
     layout.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
     controls = Gtk.Box(spacing=8)
-    query = Gtk.SearchEntry(placeholder_text="Search private mission goals")
-    query.get_accessible().set_name("Search private mission goals")
+    query = Gtk.SearchEntry(placeholder_text="Search owner mission goals")
+    query.get_accessible().set_name("Search owner mission goals")
     controls.pack_start(query, True, True, 0)
     search = Gtk.Button.new_with_label("Search")
     controls.pack_start(search, False, False, 0)

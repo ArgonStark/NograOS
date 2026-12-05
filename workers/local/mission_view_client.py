@@ -233,7 +233,8 @@ class OwnerInformation:
         for match in matches:
             if (not isinstance(match, dict) or match.get("source") not in ("supervisor", "agent_terminal")
                     or not mission_id_valid(match.get("mission_id")) or not timestamp_valid(match.get("created_at"))
-                    or not all(isinstance(match.get(key), str) for key in ("goal", "status"))):
+                    or not all(isinstance(match.get(key), str) for key in ("goal", "status"))
+                    or ("memory_scope" in match and match["memory_scope"] not in ("private", "task"))):
                 raise ValueError("Invalid memory match.")
             checkpoint = match.get("checkpoint")
             if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("children"), list):

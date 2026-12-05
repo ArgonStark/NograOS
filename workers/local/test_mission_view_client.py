@@ -95,12 +95,25 @@ class MissionViewClientTests(unittest.TestCase):
         matches = owner.memory_search("  maintenance  ")
         self.assertIn(f"Supervisor #{mission}", owner_view.matches_text(matches))
         self.assertIn("Review the maintenance log.", owner_view.matches_text(matches))
+        self.assertIn("Saved memory scope  Private", owner_view.matches_text(matches))
         self.assertEqual(owner_view.matches_text(owner.memory_search("absent")), "No saved missions match this search.")
         self.assertEqual(before, (history.read_bytes(), history.stat().st_mtime_ns))
         self.assertEqual(self.requests, [
             {"version": 1, "method": "model.status"},
             {"version": 1, "method": "memory.search", "query": "maintenance"},
             {"version": 1, "method": "memory.search", "query": "absent"},
+        ])
+
+    def test_owner_search_preserves_scoped_persian_checkpoint_text(self):
+        goal = "بررسي نگهداري سخت‌افزار"
+        mission = self.create(goal=goal, memory_scope="task", allow_tools=[])
+        owner = OwnerInformation(self.read_fixture)
+        match, = owner.memory_search("بررسی نگهداری سخت افزار")
+        self.assertEqual((match["mission_id"], match["goal"], match["memory_scope"], match["match_reason"]),
+                         (mission, goal, "task", "normalized_literal"))
+        self.assertIn("Saved memory scope  Task-scoped", owner_view.matches_text([match]))
+        self.assertEqual(self.requests, [
+            {"version": 1, "method": "memory.search", "query": "بررسی نگهداری سخت افزار"},
         ])
 
     def test_ready_model_shows_observed_context_and_rejects_malformed_budget(self):
