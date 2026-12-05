@@ -89,3 +89,9 @@ unit. On a first installation with the routes rolled back, disable and stop only
 `nogra-a2a-directory` unit.
 
 The [buyer gateway rollout](buyer-gateway.md) describes the separately enabled buyer pilot, public routes, durable quota and rollback.
+
+## Native GNOME demo recording
+
+`?view=desktop` opens the interactive walkthrough when `apps/mission-control/src/nativeDemoCapture.json` is `null`. After the [native recording check](../../os/live/README.md#record-the-installed-gnome-demo), inspect both checkpoints and verify their SHA-256 against the generated manifest. Copy the two named PNGs into `apps/mission-control/src/media/native-demo/` and copy the generated manifest over `apps/mission-control/src/nativeDemoCapture.json`. Commit the PNG pair and manifest together. Include only screenshots of the disposable GNOME guest and keep the raw serial and local build paths private.
+
+The web build checks both PNG hashes against the manifest. Before publishing, verify that the recording and download configuration refer to the same release, source commit, and ISO checksum. The desktop view opens the walkthrough when the recording and download differ. Build the web app, open `?view=desktop` and verify that the two recording checkpoints load. Check the source link, ISO SHA-256, local test planner disclosure and keyboard access. Open the interactive walkthrough from the recording and return with **View GNOME recording**. The download listing and boot report have independent release evidence.
