@@ -6,29 +6,45 @@ The agent never holds a key in a file, in Git or in a message. The owner signs o
 
 ## What it decides
 
-The objective is USDC working capital for market operations, paid for with surplus HBAR above a reserve floor. The agent evaluates these options at the same Mirror block:
+The objective is USDC working capital for market operations, paid for with surplus HBAR above a reserve floor. At one Mirror block the agent observes:
+
+- the treasury balance and its USDC link;
+- both SaucerSwap venues for every candidate size;
+- the Bonzo reserve.
+
+It then compares these options:
 
 | Option | How it is evaluated | Typical blocker |
 | --- | --- | --- |
-| Hold | Always available. It spends nothing and leaves no USDC. | — |
-| SaucerSwap V1 HBAR → USDC, up to 4 sizes | Pinned `getAmountsOut` quote, pool reserves and the treasury balance, checked against the owner policy | `net_below_floor`, `price_impact_limit`, `spend_limit`, `hbar_reserve_floor`, `usdc_not_associated` |
+| Hold | Always available. It spends nothing. | It is the decision when the USDC target is already met. |
+| SaucerSwap V1 HBAR → USDC | Pinned `getAmountsOut` quote, checked against the constant-product reserves | `net_below_floor`, `price_impact_limit`, `spend_limit`, `hbar_reserve_floor`, `usdc_not_associated` |
+| SaucerSwap V2 HBAR → USDC (0.15% pool) | The V2 router itself, simulated from the treasury account at the same block: `multicall(exactInput, refundETH)` with no minimum. The public Mirror throttles QuoterV2. | Same as V1, plus `venue_price_divergence` |
 | Bonzo Lend HBAR supply | `getReserveConfigurationData` for WHBAR on the Bonzo data provider | `reserve_frozen` (current state); otherwise `objective_requires_usdc` |
 
-It selects the smallest swap size that meets every limit. That size reaches the USDC floor while committing the least HBAR and the least price impact. If no size qualifies, the decision is `hold` and the report lists every reason. [treasury-paths-assessment.md](treasury-paths-assessment.md) records why SaucerSwap V1 is the live path, why Bonzo is blocked, and why the first-sale recovery path is not a DeFi action.
+The agent reasons in three steps:
+
+1. **How much.** With `--target-usdc`, it computes the shortfall from the live USDC balance. It then works out the HBAR that V1 needs to guarantee that output after slippage (`getAmountsIn`, rounded up to a whole HBAR), and quotes that size on both venues at the same block. When the balance already meets the target, it holds with `usdc_target_met`. Without a target, it compares the sizes the operator lists.
+2. **Where.** For each size it compares the guaranteed output (`minimum_out`) on V1 and V2 and picks the better venue. It reports the gain over the other venue as `best_execution`. If the two venues disagree by more than 150 bps for the same size, it treats both quotes as suspect and blocks that size (`venue_price_divergence`), which guards against a manipulated or broken pool.
+3. **Whether.** Each venue and size must pass every owner limit below. It selects the smallest eligible size that covers the shortfall, or the smallest eligible size when there is no target. If nothing qualifies, it holds and lists every reason.
+
+[treasury-paths-assessment.md](treasury-paths-assessment.md) records why SaucerSwap is the live path, why Bonzo is blocked, and why the first-sale recovery path is not a DeFi action.
 
 ## Decision logic
 
-For each size `a` (tinybar), with pool reserves `R_hbar` and `R_usdc` read at block `B`:
+For each size `a` (tinybar), with V1 reserves `R_hbar` and `R_usdc` read at block `B`:
 
 ```
-a_fee      = a × (10000 − 30)                         SaucerSwap V1 fee, 30 bps
-quote      = a_fee × R_usdc / (R_hbar × 10000 + a_fee)  must equal the router's getAmountsOut
-impact_bps = ceil(a_fee × 10000 / (R_hbar × 10000 + a_fee))
-min_out    = ceil(quote × (10000 − max_slippage_bps) / 10000)
-fee_usdc   = ceil(max_network_fee × R_usdc / R_hbar)
-net        = min_out − fee_usdc
+mid        = a × R_usdc / R_hbar                        reference price, V1 reserves
+out_v1     = a(1−0.003) × R_usdc / (R_hbar + a(1−0.003))  must equal the router's getAmountsOut
+out_v2     = simulated V2 router output at block B
+cost_bps   = ceil((mid − out) × 10000 / mid)            venue fee included
+impact_bps = cost_bps − venue fee bps (30 on V1, 15 on V2)
+min_out    = ceil(out × (10000 − max_slippage_bps) / 10000)
+net        = min_out − ceil(max_network_fee × R_usdc / R_hbar)
+divergence = |out_v1 − out_v2| × 10000 / max(out_v1, out_v2)
 eligible   ⇔ net ≥ min_net_usdc
             ∧ impact_bps ≤ max_price_impact_bps
+            ∧ divergence ≤ 150
             ∧ a + max_network_fee ≤ max_total_debit
             ∧ balance − (a + max_network_fee) ≥ reserve_floor
             ∧ pool reserves ≥ policy minimums
@@ -36,17 +52,29 @@ eligible   ⇔ net ≥ min_net_usdc
             ∧ the treasury account can receive USDC
 ```
 
-The quote must match the constant-product formula, or the agent holds with `quote_reserve_mismatch`. The intent deadline is the earlier of `quote time + max_quote_age_seconds` and `now + intent_ttl_seconds`.
+The intent deadline is the earlier of `quote time + max_quote_age_seconds` and `now + intent_ttl_seconds`.
 
-Observed on 2026-12-05 at block `103162634` with [the example policy](examples/treasury-agent-policy.example.json) and sizes 10, 20 and 40 HBAR:
+Observed on 2026-12-05 with [the example policy](examples/treasury-agent-policy.example.json), a public USDC-linked account (read-only) and `--target-usdc 1500000`:
 
-| Option | Status | Reason | Minimum out | Net at limits |
-| --- | --- | --- | --- | --- |
-| Hold | available | no_spend | — | — |
-| Swap 10 HBAR | blocked | net_below_floor | 0.440585 USDC | 0.396171 USDC |
-| Swap 20 HBAR | **selected** | policy_limits_met | 0.881168 USDC | 0.836754 USDC |
-| Swap 40 HBAR | eligible | policy_limits_met | 1.762327 USDC | 1.717913 USDC |
-| Bonzo supply | blocked | reserve_frozen | — | — |
+```
+Target 1.500000 USDC · shortfall 1.500000 · needs about 35 HBAR
+
+Option                         Size HBAR   Min USDC     Net USDC   Cost bps  Status    Reasons
+  hold                                  —          —            —         —  available no_spend
+  saucerswap_v1_hbar_to_usdc           10   0.438197     0.394024        31  blocked   net_below_floor
+  saucerswap_v2_hbar_to_usdc           10   0.438164     0.393991        31  blocked   net_below_floor
+  saucerswap_v1_hbar_to_usdc           20   0.876391     0.832218        31  eligible  policy_limits_met
+  saucerswap_v2_hbar_to_usdc           20   0.876327     0.832154        31  eligible  policy_limits_met
+▶ saucerswap_v1_hbar_to_usdc *         35   1.533679     1.489506        31  SELECTED  policy_limits_met
+  saucerswap_v2_hbar_to_usdc *         35   1.533572     1.489399        31  eligible  policy_limits_met
+  saucerswap_v1_hbar_to_usdc           40   1.752774     1.708601        31  eligible  policy_limits_met
+  saucerswap_v2_hbar_to_usdc           40   1.752653     1.708480        31  eligible  policy_limits_met
+  bonzo_supply_hbar                     —          —            —         —  blocked   reserve_frozen
+
+Decision: swap 35 HBAR on saucerswap-v1 for at least 1.533679 USDC (covers_usdc_shortfall, best_execution_across_venues, owner_approval_required).
+```
+
+The best venue changes with the market. A few minutes later, for 20 HBAR, the exact V2 transaction simulated to 0.886215 USDC against 0.880794 on V1, and the agent would choose V2.
 
 ## Architecture
 
@@ -78,15 +106,16 @@ Observed on 2026-12-05 at block `103162634` with [the example policy](examples/t
 | File | Role |
 | --- | --- |
 | `treasury-mirror.ts` | Pins the factory, pair, reserves and router quotes to one Mirror block |
-| `treasury-observer.ts` | Adds the treasury account, its USDC relationship and the Bonzo WHBAR reserve flag |
+| `treasury-observer.ts` | Adds the treasury account, its USDC relationship, the shortfall size and the Bonzo WHBAR reserve flag |
+| `treasury-venues.ts` | SaucerSwap V2: `multicall(exactInput, refundETH)` encoding, result decoding and simulated quotes |
 | `treasury-decision.ts`, `treasury-mandate.ts` | Constant-product check and policy limits for one size, and the size comparison |
-| `treasury-agent.ts` | Option table, selection and evidence hashes. CLI `decide` |
+| `treasury-agent.ts` | Option table across venues and sizes, selection and evidence hashes. CLI `decide`, `explain`, `watch` |
 | `treasury-executor.ts` | `approve`, `prepare`, `submit`, `execute`, simulation, signature gate and journal |
 | `treasury-reconcile.ts` | Panel-ready reconciliation report with a HashScan link |
 
 ### Safety properties
 
-- **Owner approval binds bounds, not a stale quote.** The approval fixes the payer, recipient, router, size, approved minimum output and maximum debit. Each of these must equal the intent in the hashed evidence, and the approval may live 30 to 900 seconds. Execution re-quotes, and the new quote may only tighten those bounds (`price_below_approval`, `spend_above_approval`, `route_changed`).
+- **Owner approval binds bounds, not a stale quote.** The approval fixes the payer, recipient, venue and router, size, approved minimum output and maximum debit. Execution re-decides on the approved venue only, so a later price change never moves the swap to another router. Each of these must equal the intent in the hashed evidence, and the approval may live 30 to 900 seconds. Execution re-quotes, and the new quote may only tighten those bounds (`price_below_approval`, `spend_above_approval`, `route_changed`).
 - **Authenticated approval.**
   - A recomputed hash alone does not authenticate an approval.
   - **Automatic signing:** `execute` signs automatically with the owner key. It therefore requires an `owner_signature`: the payer key signing the approval hash, checked against the key published on Mirror. `approve` adds it when `HEDERA_TREASURY_KEY` is set in the owner's shell.
@@ -122,7 +151,11 @@ Some networks receive `403` from `mainnet-public.mirrornode.hedera.com`. The age
 ```sh
 # 1. Observe and decide (read-only). Exit 0 = proposal, 1 = hold.
 node treasury-agent.ts decide examples/treasury-agent-policy.example.json 0.0.ACCOUNT \
-  1000000000 2000000000 4000000000 > evidence.json
+  --target-usdc 1500000 1000000000 2000000000 > evidence.json
+node treasury-agent.ts explain evidence.json          # option table and reasons
+#    Or keep watching the market and stop at the first proposal (the owner still approves):
+node treasury-agent.ts watch examples/treasury-agent-policy.example.json 0.0.ACCOUNT \
+  --every 30 --out evidence.json --target-usdc 1500000
 
 # 2. Owner reviews the option table and approves by typing the intent prefix (TTL 30–900 s).
 #    With HEDERA_TREASURY_KEY set, the approval also carries the owner signature that execute requires.
