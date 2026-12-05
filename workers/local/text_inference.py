@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import re
 import signal
 import sys
 import time
@@ -18,6 +19,7 @@ MODEL = "nogra-local"
 MAX_PROMPT_BYTES = 8192
 MAX_REQUEST_BYTES = 65536
 MAX_SECONDS = 60
+EMPTY_THINKING_PREFIX = re.compile(r"\A[ \t\r\n]*<think>[ \t\r\n]*</think>(?:\r?\n){0,2}")
 
 
 def digest(raw):
@@ -57,6 +59,20 @@ def measure(request, port):
         return {"profile_sha256": profile, "prompt_tokens": count}
 
 
+def final_answer(message):
+    text = message.get("content")
+    if message.get("role") != "assistant" or not isinstance(text, str):
+        raise ValueError("invalid text completion")
+    if not isinstance(message.get("reasoning_content"), str):
+        # Older servers can leave an empty reasoning envelope in the final answer.
+        text = EMPTY_THINKING_PREFIX.sub("", text, count=1)
+        if text.lstrip().startswith(("<think>", "</think>")):
+            raise ValueError("unseparated reasoning in inference response")
+    if not text.strip():
+        raise ValueError("inference response has no final answer")
+    return text
+
+
 def run(request, port, *, expected_profile=None, expected_prompt_tokens=None):
     if not 1 <= port <= 65535:
         raise ValueError("invalid loopback model port")
@@ -69,17 +85,16 @@ def run(request, port, *, expected_profile=None, expected_prompt_tokens=None):
                 or (expected_prompt_tokens is not None and prompt_count != expected_prompt_tokens)):
             raise ValueError("model profile or prompt size changed since reservation")
         limit = request["max_output_tokens"]
-        payload = {"model": MODEL, "messages": messages, "max_tokens": limit, "temperature": 0, "stream": False}
+        payload = {"model": MODEL, "messages": messages, "max_tokens": limit, "temperature": 0, "stream": False,
+                   "reasoning_format": "deepseek"}
         data = context_fit.request_json(port, "/v1/chat/completions", payload, timeout=MAX_SECONDS,
                                         max_bytes=MAX_REQUEST_BYTES)
         if data.get("model") != MODEL or not isinstance(data.get("choices"), list) or len(data["choices"]) != 1:
             raise ValueError("unexpected inference response")
         choice = data["choices"][0]
-        message = choice["message"]
-        text = message["content"]
-        if (message.get("role") != "assistant" or not isinstance(text, str) or not text.strip()
-                or choice["finish_reason"] not in ("stop", "length")):
+        if choice["finish_reason"] not in ("stop", "length"):
             raise ValueError("invalid text completion")
+        text = final_answer(choice["message"])
         usage = data["usage"]
         counts = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
         if (not all(type(n) is int for n in counts.values()) or counts["prompt_tokens"] != prompt_count
