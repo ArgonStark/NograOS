@@ -201,3 +201,19 @@ it("clears an expired heartbeat before the next refresh and stops polling extern
     "/contracts/services.json", "/api/inference/availability",
   ]);
 });
+
+it("honors the gateway Retry-After countdown without blocking the quote form", async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn(async (url: string) => url === "/contracts/services.json" ? reply(dedicatedCatalog())
+    : new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<InferenceMarket />); });
+  expect(screen.getByText(/Worker checks are paused/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Check worker" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Get price and capacity" })).toBeEnabled();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(59999); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});

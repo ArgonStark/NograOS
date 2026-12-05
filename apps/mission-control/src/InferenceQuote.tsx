@@ -111,11 +111,12 @@ function stamp(seconds: number) {
 function WorkerObservation({ alias }: { alias: string }) {
   const { heartbeat, checking, refresh } = useWorkerHeartbeat(alias);
   return <section className="inference-actions" aria-label="Worker heartbeat">
-    <button type="button" onClick={refresh} disabled={checking}>Check worker</button>
+    <button type="button" onClick={refresh} disabled={checking || heartbeat.state === "rate_limited"}>Check worker</button>
     <p role="status">{heartbeat.state === "recent"
       ? `Worker observed until ${stamp(heartbeat.validUntil)}. The prompt quote checks fit and capacity.`
       : checking ? "Checking worker…" : heartbeat.state === "unavailable"
-      ? "Worker reported unavailable." : "No fresh worker observation."}</p>
+      ? "Worker reported unavailable." : heartbeat.state === "rate_limited"
+      ? "Worker checks are paused until the server allows a retry." : "No fresh worker observation."}</p>
   </section>;
 }
 

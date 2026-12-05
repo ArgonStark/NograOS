@@ -4,10 +4,12 @@ import { boundedJson, positiveInteger, record } from "./inferenceMarketData";
 const POLL_INTERVAL_MS = 8000;
 const REQUEST_TIMEOUT_MS = 3000;
 const MAX_FRESHNESS_SECS = 15;
+const DEFAULT_RETRY_MS = 60000;
 
 type WorkerHeartbeat =
   | { state: "unknown" }
   | { state: "unavailable" }
+  | { state: "rate_limited" }
   | { state: "recent"; validUntil: number };
 
 const UNKNOWN: WorkerHeartbeat = { state: "unknown" };
@@ -46,6 +48,7 @@ export function useWorkerHeartbeat(alias: string | null) {
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     let requestTimer: ReturnType<typeof setTimeout> | undefined;
     let lastStarted = 0;
+    let retryAt = 0;
 
     function apply(next: WorkerHeartbeat) {
       clearTimeout(expiryTimer);
@@ -56,7 +59,7 @@ export function useWorkerHeartbeat(alias: string | null) {
     }
 
     async function check() {
-      if (stopped || controller) return;
+      if (stopped || controller || Date.now() < retryAt) return;
       clearTimeout(pollTimer);
       const started = Date.now();
       lastStarted = started;
@@ -68,7 +71,15 @@ export function useWorkerHeartbeat(alias: string | null) {
       try {
         const response = await fetch("/api/inference/availability", { method: "GET", signal: current.signal, mode: "same-origin",
           credentials: "omit", cache: "no-store", redirect: "error" });
-        next = readAvailability(await boundedJson(response, 512), expected, Math.floor(Date.now() / 1000));
+        if (response.status === 429) {
+          const retryAfter = Number(response.headers.get("Retry-After"));
+          const cooldown = Number.isSafeInteger(retryAfter) && retryAfter > 0 && retryAfter <= 3600
+            ? retryAfter * 1000 : DEFAULT_RETRY_MS;
+          retryAt = Date.now() + cooldown;
+          next = { state: "rate_limited" };
+        } else {
+          next = readAvailability(await boundedJson(response, 512), expected, Math.floor(Date.now() / 1000));
+        }
       } catch {
         next = UNKNOWN;
       } finally {
@@ -78,7 +89,7 @@ export function useWorkerHeartbeat(alias: string | null) {
       if (stopped) return;
       setChecking(false);
       apply(current.signal.aborted ? UNKNOWN : next);
-      pollTimer = setTimeout(() => void check(), Math.max(0, started + POLL_INTERVAL_MS - Date.now()));
+      pollTimer = setTimeout(() => void check(), Math.max(0, Math.max(retryAt, started + POLL_INTERVAL_MS) - Date.now()));
     }
 
     refresh.current = () => {
