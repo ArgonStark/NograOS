@@ -62,11 +62,15 @@ def unique_object(pairs):
     return result
 
 
-def model_json(instructions, request, schema, name, model, port):
-    payload = {"model": model, "temperature": 0, "max_tokens": MODEL_OUTPUT_TOKENS, "stream": False,
+def structured_payload(instructions, request, schema, name, model):
+    return {"model": model, "temperature": 0, "max_tokens": MODEL_OUTPUT_TOKENS, "stream": False,
                "chat_template_kwargs": {"enable_thinking": False},
                "response_format": {"type": "json_schema", "json_schema": {"name": name, "schema": schema}},
                "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request}]}
+
+
+def model_json(instructions, request, schema, name, model, port):
+    payload = structured_payload(instructions, request, schema, name, model)
     try:
         with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=MODEL_IO_TIMEOUT_S)) as connection:
             connection.request("POST", "/v1/chat/completions", json.dumps(payload).encode(),
