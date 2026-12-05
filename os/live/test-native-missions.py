@@ -177,10 +177,10 @@ def systems(*args):
 
 
 def run():
-    from mission_view_client import MissionReader
+    from mission_view_client import MissionController
 
     assert os.environ.get("NOGRA_DISPOSABLE_DEBIAN_QA") == "1", "Run in a disposable Debian QA user session"
-    reader = MissionReader()
+    reader = MissionController()
     with TemporaryDirectory(prefix="nogra-gnome-qa-") as temporary, ThreadingHTTPServer(
             ("127.0.0.1", 0), PlannerFixture) as model:
         work = Path(temporary)
@@ -264,6 +264,7 @@ def run():
             model.shutdown()
             worker.join()
             systems("unset-environment", "XDG_STATE_HOME", "NOGRA_AGENT_MODEL", "NOGRA_AGENT_MODEL_PORT")
+    witness("acceptance", status="passed")
 
 
 if __name__ == "__main__":
