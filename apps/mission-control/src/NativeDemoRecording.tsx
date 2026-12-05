@@ -1,11 +1,12 @@
 import { useState } from "react";
 import manifest from "./nativeDemoCapture.json";
+import { publishedIso, usableIso, type IsoDownload } from "./releaseStatus";
 
 const images = import.meta.glob<string>("./media/native-demo/*.png", { eager: true, import: "default", query: "?url" });
 const scenes = ["running", "completed"] as const;
 const hex = /^[0-9a-f]{64}$/;
 const sourcePattern = /^[0-9a-f]{40}$/;
-const versionPattern = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,31}$/;
+const publishedPath = /^\/downloads\/NograOS-(RC[1-9][0-9]*)-([0-9a-f]{7})-amd64\.iso$/;
 const descriptions = {
   running: { label: "Mission running", details: "Mission Control shows the two agents and their recorded tool grants." },
   completed: { label: "Mission completed", details: "Mission Control reopens the completed mission and shows the document reader’s recorded result." },
@@ -15,12 +16,15 @@ type Scene = typeof scenes[number];
 type Frame = { scene: Scene; src: string; width: number; height: number };
 export type Capture = { version: string; source: string; isoSha256: string; mission: number; frames: Frame[] };
 
-export function verifiedNativeRecording(value: unknown, assets: Readonly<Record<string, string>>): Capture | null {
+export function verifiedNativeRecording(value: unknown, assets: Readonly<Record<string, string>>, download: IsoDownload): Capture | null {
   if (!value || typeof value !== "object") return null;
   const { version, source, isoSha256, mission, frames } = value as Record<string, unknown>;
-  if (typeof version !== "string" || !versionPattern.test(version) || typeof source !== "string" || !sourcePattern.test(source) ||
+  if (typeof version !== "string" || typeof source !== "string" || !sourcePattern.test(source) ||
       typeof isoSha256 !== "string" || !hex.test(isoSha256) || typeof mission !== "number" || !Number.isSafeInteger(mission) || mission <= 0 ||
       !Array.isArray(frames) || frames.length !== scenes.length) return null;
+  const available = usableIso(download);
+  const artifact = available && publishedPath.exec(new URL(available.url).pathname);
+  if (!artifact || version !== artifact[1] || !source.startsWith(artifact[2]) || isoSha256 !== available.sha256) return null;
   const verifiedFrames: Frame[] = [];
   for (const [index, scene] of scenes.entries()) {
     const frame = frames[index];
@@ -35,7 +39,7 @@ export function verifiedNativeRecording(value: unknown, assets: Readonly<Record<
   return { version, source, isoSha256, mission, frames: verifiedFrames };
 }
 
-export const nativeRecording = verifiedNativeRecording(manifest, images);
+export const nativeRecording = verifiedNativeRecording(manifest, images, publishedIso);
 
 export default function NativeDemoRecording({ recording, openWalkthrough }: { recording: Capture; openWalkthrough: () => void }) {
   const [selected, setSelected] = useState<Scene>("completed");
