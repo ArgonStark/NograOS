@@ -2,6 +2,7 @@
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createPaymentEndpoint, storedPaymentReplay, type Facilitator } from '../packages/payments/adapter.ts';
+import { invokedDirectly } from './node-entrypoint.ts';
 
 type Route = { orderId: string; resourceUrl: string; recipient: string; feePayer: string; expectedProfileSha256: string };
 export type NewCheckoutGate = (orderId: string) => Promise<{ ready: boolean; reason: string }>;
@@ -33,7 +34,7 @@ export function createReservedPaymentEndpoint(route: Route, facilitator: Facilit
 }
 
 // Standalone command prints an unsigned local challenge using the same gate.
-if (import.meta.main) {
+if (invokedDirectly(import.meta)) {
   const [file, orderId, resourceUrl, recipient, feePayer] = process.argv.slice(2);
   if (process.argv.length !== 7) {
     console.error('Usage: NOGRA_WORKER_PROFILE_SHA256=<pin> node runtime/reserved-payment.ts DATABASE ORDER_ID RESOURCE_URL RECIPIENT FEE_PAYER');

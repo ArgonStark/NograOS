@@ -1,13 +1,13 @@
 // HTTP transport for the reserved checkout. Payment terms and replay live in reserved-payment.ts.
-import { realpathSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { createMainnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
 import type { Facilitator } from '../packages/payments/adapter.ts';
 import { amntFeePayer } from '../packages/payments/facilitator-discovery.ts';
 import { createAmntFacilitator, createBlocky402Facilitator } from '../packages/payments/hosted-facilitator.ts';
 import { inspectExtractionReadiness, type Provider } from './extraction-readiness.ts';
+import { invokedDirectly } from './node-entrypoint.ts';
 import { createReservedPaymentEndpoint, type NewCheckoutGate } from './reserved-payment.ts';
 
 export function checkoutConfig(env: NodeJS.ProcessEnv) {
@@ -91,13 +91,7 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
   return server;
 }
 
-function invokedDirectly() {
-  if (import.meta.main !== undefined) return import.meta.main;
-  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
-  catch { return false; }
-}
-
-if (invokedDirectly()) {
+if (invokedDirectly(import.meta)) {
   const [file, port, optIn, flag, gateFile] = process.argv.slice(2);
   const validGate = process.argv.length === 5 || (process.argv.length === 7 && flag === '--readiness' && !!gateFile);
   if (!validGate || !file || !/^(0|[1-9]\d{0,4})$/.test(port) || Number(port) > 65535 ||
