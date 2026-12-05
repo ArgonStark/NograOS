@@ -7,8 +7,10 @@ import socket
 import stat
 
 TIMELINE_TYPES = {"created", "started", "planned", "child_started", "child_completed", "child_failed",
-                  "completed", "recovery_started", "unsupported", "failed", "cancelled"}
-TIMELINE_REASONS = {None, "invalid_capability", "execution_error", "owner_revoked", "deadline_expired"}
+                  "completed", "recovery_started", "unsupported", "failed", "cancelled",
+                  "resource_deferred", "resources_available"}
+TIMELINE_REASONS = {None, "invalid_capability", "execution_error", "owner_revoked", "deadline_expired",
+                    "insufficient_cgroup_memory", "insufficient_host_memory", "model_slot_busy"}
 
 
 class SupervisorUnavailable(Exception):

@@ -11,6 +11,7 @@ import time
 import agent_terminal as terminal
 import hol_search
 import mission_context
+import mission_governor
 import mission_memory
 import model_context
 import wikipedia_search
@@ -350,6 +351,32 @@ def budgets(mission):
         return {"mission_id": mission, "stages": [{"stage": stage, **json.loads(report)} for stage, report in rows]}
 
 
+def wait_for_resources(db, mission, wait_deadline):
+    while True:
+        reason = mission_governor.wait_reason()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if not active(db, mission):
+                return False
+            previous, = db.execute("SELECT status FROM supervisor_goals WHERE id=?", (mission,)).fetchone()
+            if reason is None:
+                if previous == "deferred":
+                    db.execute("UPDATE supervisor_goals SET status='running',error='' WHERE id=?", (mission,))
+                    record_event(db, mission, "resources_available")
+                return True
+            if previous != "deferred":
+                db.execute("UPDATE supervisor_goals SET status='deferred',error=? WHERE id=?",
+                           ("Waiting for local resources.", mission))
+                record_event(db, mission, "resource_deferred", reason=reason)
+        remaining = wait_deadline - time.monotonic()
+        if remaining <= 0:
+            with db:
+                db.execute("UPDATE supervisor_goals SET error=? WHERE id=? AND status='deferred'",
+                           ("Local resources stayed busy. Resume before the mission deadline.", mission))
+            return False
+        time.sleep(min(remaining, mission_governor.POLL_SECONDS))
+
+
 def resume(db, mission):
     def record(stage, report):
         with db:
@@ -365,19 +392,23 @@ def resume(db, mission):
         advance(db, mission)
         return snapshot(db, mission)
     with execution_lock(db, mission):
+        resource_deadline = time.monotonic() + mission_governor.WAIT_SECONDS
         with db:
             db.execute("BEGIN IMMEDIATE")
             if not active(db, mission):
                 return snapshot(db, mission)
             state = snapshot(db, mission)
             document, = db.execute("SELECT document FROM supervisor_goals WHERE id=?", (mission,)).fetchone()
-            db.execute("UPDATE supervisor_goals SET status='running',error='' WHERE id=?", (mission,))
-            record_event(db, mission, "started" if state["status"] == "new" else "recovery_started")
+            if state["status"] != "deferred":
+                db.execute("UPDATE supervisor_goals SET status='running',error='' WHERE id=?", (mission,))
+                record_event(db, mission, "started" if state["status"] == "new" else "recovery_started")
         try:
             check_grants(state["capabilities"], document)
             if state["agents"]:
                 check_tasks([agent["capabilities"][0] for agent in state["agents"]], state["capabilities"])
             else:
+                if state["capabilities"] and not wait_for_resources(db, mission, resource_deadline):
+                    return snapshot(db, mission)
                 tasks = plan(bounded_text(state["goal"], 2048), state["capabilities"], record=record)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
@@ -391,6 +422,8 @@ def resume(db, mission):
                             db.execute("UPDATE supervisor_goals SET document=NULL WHERE id=?", (mission,))
             for pos, tool in db.execute("SELECT ordinal,tool FROM supervisor_agents WHERE mission=? "
                                        "AND state != 'completed' ORDER BY ordinal", (mission,)).fetchall():
+                if tool == "summary" and not wait_for_resources(db, mission, resource_deadline):
+                    return snapshot(db, mission)
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if not active(db, mission):
