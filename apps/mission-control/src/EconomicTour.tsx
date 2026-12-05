@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import PhysicalDemoRun from "./PhysicalDemoRun";
 import { publishedIso } from "./releaseStatus";
 import recordedCompute from "./recordedComputeExecution.json";
 import recordedTreasury from "./recordedTreasuryDecision.json";
@@ -90,6 +91,7 @@ export default function EconomicTour({ openWalkthrough }: Props) {
             <div><dt>Swap fee ceiling</dt><dd>{hbar(swapFeeLimitHbar)}</dd></div>
           </dl>
           <p className="nd-tour-verdict" role="status" data-ok={verdict.ok}>{verdict.reason}</p>
+          <PhysicalDemoRun key={offer.id} offer={offer.id} />
           <details className="nd-recording-proof">
             <summary>Recorded Mainnet Treasury decision</summary>
             <p>A separate read-only run evaluated {recordedTreasury.source_count} live market, status and chain sources.</p>
