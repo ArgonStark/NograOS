@@ -45,7 +45,7 @@ const object = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
 
-function signedPayment(signature: string, resourceUrl: string, requirements: Requirements): JsonObject | null {
+export function signedPayment(signature: string, resourceUrl: string, requirements: Requirements): JsonObject | null {
   if (signature.length > 65_536) return null;
   let payment: unknown;
   try {

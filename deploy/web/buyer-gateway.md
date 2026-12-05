@@ -16,6 +16,8 @@ Private operator APIs and worker endpoints remain on loopback. The gateway const
 
 The intake option `--buyer-results --text-inference` also accepts version 2 inference requests on the existing quote route. The public response exposes a short-lived capacity observation when the worker has measured that request and published an eligible offer. Keep the quote-only worker listener separate from payment configuration. The gateway blocks checkout for typed inference bindings. [Buyer contract](../../contracts/order-v1.md#text-inference-quotes) · [Inference rollout, smoke and rollback](inference-quote-rollout.md)
 
+The [first Mainnet extraction order runbook](extraction-mainnet-readiness.md) covers the optional read-only readiness report, one-order checkout gate and rollback with receipt replay.
+
 The gateway permits 3 quotes, 12 payment attempts and 60 result reads per client per minute, with corresponding process-wide caps of 12, 48 and 240. Caddy supplies the immediate peer address. Fixed windows reset each minute; a 429 provides `Retry-After`. A separate persistent quota limits admitted IDs across restarts. A definitive schema rejection or ID conflict releases a newly reserved slot. A timeout or lost admission response keeps its original binding so that the buyer can retry safely. A previously registered order can retry at the cap. The gateway ledger contains IDs, hashed capabilities and approval flags. Customer documents remain in the private admission and delivery store. Preserve the ledger alongside the associated admission database when upgrading or restoring.
 
 ## Operator rollout
