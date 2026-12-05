@@ -159,6 +159,7 @@ class FirstBootTests(unittest.TestCase):
                     for route, status in (
                         ("/", 200), ("/api/orders/public/snapshot", 200), ("/first_boot.py", 404),
                         ("/api/first-boot", 404), ("/api/supervisor/missions/1", 404),
+                        ("/api/research/wikipedia", 404), ("/wikipedia_search.py", 404),
                         ("/api/orders/1/snapshot", 404), ("/mission-history.sqlite3", 404),
                     ):
                         with self.subTest(route=route):

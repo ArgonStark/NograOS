@@ -46,7 +46,8 @@ class SupervisorTests(unittest.TestCase):
     def test_tool_discovery_does_not_read_mission_history(self):
         with patch.object(supervisor.terminal, "open_history", side_effect=AssertionError):
             tools = {item["id"]: item for item in self.send("tools.list")}
-        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect", "workspace.test", "workspace.suggest", "service.discover"})
+        self.assertEqual(set(tools), {"memory", "disk", "summary", "workspace.inspect", "workspace.test",
+                                     "workspace.suggest", "service.discover", "research.wikipedia"})
         self.assertEqual(tools["summary"]["input"], "attached-document")
         self.assertEqual(tools["workspace.inspect"]["effect"], "read")
 
@@ -78,7 +79,7 @@ class SupervisorTests(unittest.TestCase):
 
     def test_create_rejects_malformed_or_unavailable_grants_without_creating_a_mission(self):
         for grants in (None, "disk", {}, 1, ["disk", "disk"], [["disk"]], [True], ["unknown"],
-                       ["summary"], ["workspace.test"], ["service.discover"]):
+                       ["summary"], ["workspace.test"], ["service.discover"], ["research.wikipedia"]):
             with self.subTest(grants=grants), self.assertRaises(ValueError):
                 self.send("create", goal="test grants", allow_tools=grants)
         self.assertEqual(self.send("list"), [])
