@@ -71,6 +71,14 @@ node packages/payments/market-buyer.ts inquire "$STAGING_BUYER_ORIGIN" "$session
 
 ## Accept the web and A2A catalog pair
 
+Run the disposable acceptance rehearsal from the repository root with Node 24, the locked A2A and payments packages installed, and the locked Rust dependencies cached.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/rehearse-inference-catalog.py
+```
+
+The rehearsal serves two staged copies of the same catalog on loopback. It verifies the default pair, requires the live-worker and lost-checkout fixtures to pass before staging opt-in, checks the served web bytes and SDK reply, detects a stale reference, and restores and rechecks the default pair. Capture the three stage records and their SHA-256 values with the tested Git SHA. A mismatch or failed buyer gate exits nonzero and blocks promotion.
+
 Use the [web and A2A release layout](README.md) with fresh staging directories and staging origins. Save the pre-rollout catalog bytes with the current release pointers. Set `STAGED_WEB_DIST` and `STAGED_A2A_RELEASE` to the staging directories. In the rehearsal, set `STAGING_WEB_ORIGIN` and `STAGING_A2A_ORIGIN` to the loopback listeners. Stage the default catalog first, after the web build.
 
 ```sh
@@ -106,6 +114,8 @@ smoke_catalog "$catalog_dir/opt-in.json" &&
 ```
 
 The stale-reference command must exit 1 with `A2A catalog differs from the staged Mission Control catalog`. Record the reviewed Git SHA, both catalog hashes, the served web byte comparison, the SDK results and the exact stale error. Promote the reviewed pair only after these checks pass. Verify the served web bytes and A2A reply again on the promoted pair before opening the buyer pilot.
+
+Monitor status codes and latency by route, along with the sampler's last heartbeat and deadline. Exclude order IDs, request text, headers and result bodies from health records. A v2 payment status other than 503 or a catalog mismatch blocks the opt-in. Distinguish an unavailable v2 capacity observation from a quote transport 503 and a rate limit 429. If a heartbeat stops, confirm the next quote reports `unavailable` at its original price and deadline. Remove the opt-in catalog on a persistent readiness failure and preserve the intake data and buyer ledger for recovery.
 
 ## Restore the previous configuration
 
