@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { CATALOG, readServices } from "./marketCatalog";
 import { boundedJson, describeLocal, EXTERNAL_LISTINGS, LOCAL_BENCHMARK,
   RHIZO_SOURCE, type LocalListing, type MarketListing } from "./inferenceMarketData";
+import { OpenRouterCatalog } from "./OpenRouterCatalog";
 import { InferenceQuote } from "./InferenceQuote";
 import "./inferenceMarket.css";
 
@@ -140,15 +141,17 @@ export function InferenceMarket() {
       <header className="inference-hero">
         <div>
           <h1>Inference Market</h1>
-          <p>Compare a NograOS worker with publicly advertised models by workload, context and pricing.</p>
+          <p>Browse live OpenRouter pricing, the NograOS local worker and third-party Rhizo listings.</p>
         </div>
         <dl className="inference-hero-facts">
           <div><dt>NograOS runtime</dt><dd>{local?.quote ? "Public quote pilot"
             : local ? "Local execution" : "Catalog unconfirmed"}</dd></div>
-          <div><dt>Public purchase</dt><dd>Disabled</dd></div>
-          <div><dt>External listings</dt><dd>{EXTERNAL_LISTINGS.length} advertised</dd></div>
+          <div><dt>Local Qwen purchase</dt><dd>Disabled</dd></div>
+          <div><dt>Rhizo snapshot</dt><dd>{EXTERNAL_LISTINGS.length} advertised</dd></div>
         </dl>
       </header>
+      <OpenRouterCatalog />
+      <h2 className="inference-local-heading">NograOS worker and Rhizo snapshot</h2>
       {catalogState === "loading" && <p className="inference-catalog-note" role="status">Reading the NograOS catalog…</p>}
       {catalogState === "missing" && <p className="inference-catalog-note" role="status">The NograOS catalog has no inference entry.</p>}
       {catalogState === "error" && <div className="inference-catalog-note" role="status">
@@ -218,7 +221,7 @@ export function InferenceMarket() {
         </div>
       </div>
       <footer className="inference-source">
-        External advertisements observed {RHIZO_SOURCE.observedAt.slice(0, 10)} at {RHIZO_SOURCE.observedAt.slice(11, 16)} UTC.
+        Third-party Rhizo advertisements observed {RHIZO_SOURCE.observedAt.slice(0, 10)} at {RHIZO_SOURCE.observedAt.slice(11, 16)} UTC.
         {" "}<a href={RHIZO_SOURCE.url} rel="noreferrer">Source catalog JSON</a>
       </footer>
     </div>
