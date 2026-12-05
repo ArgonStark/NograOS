@@ -8,7 +8,6 @@ import tempfile
 import agent_terminal
 import supervisor
 import workspace_change as edits
-from workspace_info import inspect_workspace
 import workspace_suggest
 import workspace_unittest as runner
 
@@ -55,14 +54,14 @@ def compare(db, mid, project, filename, proposal, replacement, report):
         try:
             if not checkpoint(db, mid, 'workspace_snapshot_applied', 'running', report, replacement=replacement):
                 return
-            report['baseline'] = runner.run(baseline)
+            report['baseline'] = supervisor.dispatch({'version': 1, 'method': 'workspace.test', 'path': str(baseline)})
             if report['baseline']['outcome'] not in ('passed', 'failed'):
                 report['reason'] = 'baseline_' + report['baseline']['outcome']
                 checkpoint(db, mid, 'workspace_test_blocked', 'failed', report, replacement=replacement)
                 return
             if not checkpoint(db, mid, 'workspace_baseline_tested', 'running', report, replacement=replacement):
                 return
-            report['candidate'] = runner.run(candidate)
+            report['candidate'] = supervisor.dispatch({'version': 1, 'method': 'workspace.test', 'path': str(candidate)})
             outcome = report['candidate']['outcome']
             if outcome not in ('passed', 'failed'):
                 report['reason'] = 'candidate_' + outcome
@@ -106,9 +105,11 @@ def advance(db, mid, approval=None):
                     runner.snapshot(Path(project), Path(tmp))
                     edits.lines((Path(tmp) / filename).read_bytes())
                     sources = edits.source_manifest(Path(tmp))
-                report['inspection'] = inspect_workspace(project)
+                report['inspection'] = supervisor.dispatch({'version': 1, 'method': 'workspace.inspect', 'path': project})
                 if checkpoint(db, mid, 'workspace_inspected', 'running', report):
                     reason = 'suggestion_unavailable'
+                    entry = supervisor.require_tool('workspace.suggest', 'owner')
+                    supervisor.check_fields(entry, {'path': project, 'filename': filename, 'goal': goal})
                     suggestion = workspace_suggest.suggest(project, filename, goal, expected_sources=sources)
                     replacement = suggestion.pop('replacement')
                     report['proposal'] = suggestion

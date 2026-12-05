@@ -99,7 +99,8 @@ class CodingTests(unittest.TestCase):
             run.assert_called_once()
         copies = []
 
-        def observe(path):
+        def observe(directory):
+            path = Path(directory)
             copies.append(path)
             self.assertNotEqual(path, self.root)
             self.assertEqual((path/'test_project.py').read_text(), TEST)
@@ -121,6 +122,16 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(page['events'][-1]['type'], 'failed')
         for private in (GOAL, 'project.py', 'private', 'sum(values)', str(self.root), token):
             self.assertNotIn(private, json.dumps(page))
+
+    def test_registered_tools_are_owner_pinned_on_prepare_and_approval(self):
+        mid = self.create()
+        with patch.dict(supervisor.TOOLS['workspace.suggest'], version=2), patch.object(
+                fix.workspace_suggest, 'generate', side_effect=AssertionError):
+            self.assertEqual(self.send('workspace.fix.resume', mission_id=mid)['reason'], 'suggestion_unavailable')
+        token = self.prepare(mid)
+        with patch.dict(supervisor.TOOLS['workspace.test'], scope='mission'), patch.object(
+                runner, 'run', side_effect=AssertionError):
+            self.assertEqual(self.send('workspace.fix.resume', mission_id=mid, approve=token)['status'], 'failed')
 
     def test_bad_path_file_links_missing_model_and_revoke(self):
         with self.assertRaises(ValueError):
