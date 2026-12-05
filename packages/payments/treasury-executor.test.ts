@@ -172,7 +172,7 @@ test('exact-calldata simulation gates submission on the router result and its re
   const word = (value: string | number) => BigInt(value).toString(16).padStart(64, '0');
   const answer = (status: number, body: unknown) => async (request: Request) => {
     assert.deepEqual(await request.json(), { from: fixtureEvm, to: '0x00000000000000000000000000000000002e7a5d',
-      value: 10_000_000_000, gas: 300_000, data: '0x' + prepared.calldata, estimate: false, block: 'latest' });
+      value: 10_000_000_000, gas: 260_000, data: '0x' + prepared.calldata, estimate: false, block: 'latest' });
     return typeof body === 'string' ? new Response(body, { status }) : Response.json(body, { status });
   };
   const result = (out: string) => ({ result: '0x' + [32, 2, '10000000000', out].map(word).join('') });
@@ -266,7 +266,7 @@ test('a V2 decision executes on the V2 router only, with its own calldata, gas a
   assert.equal(fresh.intent.router, '0.0.3949434');
   const { tx, prepared } = buildSwap(fresh.intent, approval_sha256, fixtureNow - 5000);
   assert.equal(prepared.contract, '0.0.3949434');
-  assert.equal(prepared.gas, 400_000);
+  assert.equal(prepared.gas, 260_000);
   assert.equal(prepared.calldata, v2SwapCalldata(fresh.intent));
   assert.ok(matchesPrepared(Transaction.fromBytes(tx.toBytes()), prepared));
 

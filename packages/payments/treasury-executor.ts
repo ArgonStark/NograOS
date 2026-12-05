@@ -337,7 +337,8 @@ if (import.meta.main) {
         prepared = log.prepared(approval_sha256) ?? fail('not_prepared');
         tx = Transaction.fromBytes(Buffer.from(readFileSync(bytesPath, 'utf8').trim(), 'base64'));
       } else {
-        const observation = await observeTreasury(approval.payer_account, [approval.amount_in_tinybar]);
+        const observation = await observeTreasury(approval.payer_account, [approval.amount_in_tinybar], undefined, fetch,
+          8_000, { maxNetworkFeeTinybar: approval.maximum_network_fee_tinybar });
         const now = Date.now();
         const { intent } = freshIntent(approval, evidence, observation, now);
         ({ tx, prepared } = buildSwap(intent, approval_sha256, now - 5_000));

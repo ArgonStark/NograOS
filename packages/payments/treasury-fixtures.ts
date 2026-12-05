@@ -31,6 +31,8 @@ export type MirrorFixture = {
   hbar?: number; usdc?: number | null; slots?: number; frozenReserve?: boolean; deleted?: boolean;
   key?: { _type: string; key: string };
   v2?: Record<string, string> | 'fail';
+  gasPrice?: number;
+  v1?: Record<string, string>;
   status?: (path: string) => number | undefined;
 };
 
@@ -45,6 +47,9 @@ export function fixtureMirror(options: MirrorFixture = {}) {
     if (status) return Response.json({ _status: { messages: [{ message: 'fixture failure' }] } }, { status });
     if (path === '/api/v1/blocks?limit=1&order=desc') return Response.json({ blocks: [fixtureBlock] });
     if (path === `/api/v1/blocks/${fixtureBlock.number}`) return Response.json(fixtureBlock);
+    if (path === '/api/v1/network/fees' && options.gasPrice) {
+      return Response.json({ fees: [{ gas: options.gasPrice, transaction_type: 'ContractCall' }] });
+    }
     if (url.pathname === `/api/v1/accounts/${fixtureAccount}`) {
       return Response.json({
         account: fixtureAccount, deleted, evm_address: fixtureEvm, max_automatic_token_associations: slots,
@@ -60,6 +65,8 @@ export function fixtureMirror(options: MirrorFixture = {}) {
     if (path !== '/api/v1/contracts/call' || request.method !== 'POST') return new Response('not found', { status: 404 });
     const { data, value } = await request.json();
     const selector = data.slice(0, 10);
+    // V2 slot0 with sqrtPriceX96 = sqrt(1000) × 2^96: the same mid price as the fixture V1 pool.
+    if (selector === '0x3850c7bd') return Response.json({ result: '0x' + words(2505414483750479311864138015696n, 0, 0, 0, 0, 1500, 1) });
     if (selector === '0x1698ee82' || selector === '0xac9650d8') {
       if (options.v2 === 'fail') return Response.json({ _status: { messages: [{ message: 'Too Many Requests' }] } }, { status: 429 });
       if (selector === '0x1698ee82') return Response.json({ result: '0x' + words('0xc5b707348da504e9be1bd4e21525459830e7b11d') });
@@ -76,7 +83,7 @@ export function fixtureMirror(options: MirrorFixture = {}) {
     if (result) return Response.json({ result: '0x' + result });
     if (selector === '0xd06ca61f') {
       const amount = BigInt('0x' + data.slice(10, 74)).toString();
-      return Response.json({ result: '0x' + words(32, 2, amount, fixtureQuotes[amount]) });
+      return Response.json({ result: '0x' + words(32, 2, amount, (options.v1 ?? fixtureQuotes)[amount]) });
     }
     return new Response('not found', { status: 404 });
   };

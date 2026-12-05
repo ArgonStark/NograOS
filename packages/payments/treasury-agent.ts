@@ -7,7 +7,7 @@ import { chooseTreasuryAction } from './treasury-mandate.ts';
 import { bonzo, observeTreasury } from './treasury-observer.ts';
 import type { TreasuryObservation } from './treasury-observer.ts';
 import { positiveTinybar } from './tinybar.ts';
-import { VENUES } from './treasury-venues.ts';
+import { v2Mid, VENUES } from './treasury-venues.ts';
 import type { Venue } from './treasury-venues.ts';
 
 type Policy = ReturnType<typeof readPolicy>;
@@ -21,7 +21,8 @@ function accountBlockers(policy: Policy, observation: TreasuryObservation) {
   if (typeof state === 'string') return [state === 'provider_timeout' ? 'account_timeout' : 'account_unavailable'];
   const reasons = [];
   if (policy.recipient !== null && policy.recipient !== state.account) reasons.push('recipient_not_treasury_account');
-  if (!state.usdc_associated && state.auto_association_slots === 0) reasons.push('usdc_not_associated');
+  // Auto-association inside the swap needs about four times the gas, so the link must exist beforehand.
+  if (!state.usdc_associated) reasons.push('usdc_not_associated');
   if (state.usdc_frozen) reasons.push('usdc_frozen_for_account');
   return reasons;
 }
@@ -39,9 +40,8 @@ function bonzoOption(observation: TreasuryObservation) {
 
 // Venues for one size may disagree by at most this much before the agent distrusts both quotes.
 export const MAX_VENUE_DIVERGENCE_BPS = 150n;
-// Reasons that belong to the size or the account, not to one venue's quote.
-const SIZE_REASONS = new Set(['spend_limit', 'hbar_reserve_floor', 'treasury_balance_unavailable', 'stale_quote',
-  'invalid_block_time', 'insufficient_pool_liquidity']);
+// V1 quote checks from the constant-product guard; size, account and economics are judged below per venue.
+const V1_QUOTE_REASONS = new Set(['quote_input_mismatch', 'quote_reserve_mismatch']);
 
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
@@ -72,19 +72,31 @@ export function decideTreasury(
     return (byQuote < byTtl ? byQuote : byTtl) / 1_000_000_000n;
   })());
   const fee = BigInt(policy.max_network_fee_tinybar);
-  const feeUsdc = quote ? ceilDiv(fee * reserveUsdc, reserveHbar) : 0n;
+  const toUsdc = (tinybar: bigint) => quote ? ceilDiv(tinybar * reserveUsdc, reserveHbar) : 0n;
+  const gasPrice = observation.gas_price_tinybar ?? null;
   const slip = BigInt(policy.max_slippage_bps);
   const deficit = need ? BigInt(need.deficit_usdc_atomic) : null;
+  const v2 = typeof observation.v2 === 'object' ? observation.v2 : null;
+  const nowNs = BigInt(nowMs) * 1_000_000n;
 
   const options = mandate.candidates.flatMap(candidate => {
     const amount = BigInt(candidate.amount_in_tinybar);
-    const mid = quote ? amount * reserveUsdc / reserveHbar : 0n;
-    const sizeReasons = candidate.reasons.filter(reason => SIZE_REASONS.has(reason) ||
-      reason.startsWith('provider_'));
+    // Size and account limits are checked here, independently of whether the V1 quote itself is valid.
+    const sizeReasons: string[] = candidate.reasons.filter(reason => reason.startsWith('provider_'));
+    if (blockTime !== null && blockTime > nowNs) sizeReasons.push('invalid_block_time');
+    else if (deadline === null || BigInt(deadline) * 1_000_000_000n <= nowNs) sizeReasons.push('stale_quote');
+    if (amount + fee > BigInt(policy.max_total_debit_tinybar)) sizeReasons.push('spend_limit');
+    if (!state) sizeReasons.push('treasury_balance_unavailable');
+    else if (BigInt(state.hbar_tinybar) - amount - fee < BigInt(policy.reserve_floor_tinybar)) {
+      sizeReasons.push('hbar_reserve_floor');
+    }
+    if (quote && (reserveHbar < BigInt(policy.min_whbar_reserve_tinybar) ||
+        reserveUsdc < BigInt(policy.min_usdc_reserve_atomic))) sizeReasons.push('insufficient_pool_liquidity');
+
     const v1Out = quote && typeof observation.quotes !== 'string'
       ? BigInt(observation.quotes.find(q => q.quoted_in_tinybar === candidate.amount_in_tinybar)!.quoted_out_usdc_atomic)
       : null;
-    const v2Raw = typeof observation.v2 === 'object' ? observation.v2[candidate.amount_in_tinybar] : undefined;
+    const v2Raw = v2?.quotes[candidate.amount_in_tinybar];
     const v2Out = v2Raw === undefined ? null : BigInt(v2Raw);
     const divergence = v1Out !== null && v2Out !== null && v1Out > 0n && v2Out > 0n
       ? ceilDiv((v1Out > v2Out ? v1Out - v2Out : v2Out - v1Out) * 10_000n, v1Out > v2Out ? v1Out : v2Out) : null;
@@ -92,28 +104,31 @@ export function decideTreasury(
     return venues.map(venue => {
       const out = venue === 'saucerswap-v1' ? v1Out : v2Out;
       const venueReasons: string[] = venue === 'saucerswap-v1'
-        ? candidate.reasons.filter(reason => !SIZE_REASONS.has(reason) && reason !== 'policy_limits_met' &&
-          reason !== 'owner_approval_required')
-        : out === null ? [typeof observation.v2 === 'string' ? observation.v2 : 'venue_not_observed'] : [];
+        ? candidate.reasons.filter(reason => V1_QUOTE_REASONS.has(reason))
+        : out === null ? [typeof observation.v2 === 'string' ? observation.v2 : 'venue_quote_unavailable'] : [];
+      // Expected network fee for this venue's gas limit; without a gas price, the policy cap is assumed.
+      const gasFee = gasPrice === null ? fee : BigInt(VENUES[venue].gas) * BigInt(gasPrice);
+      if (gasFee > fee) venueReasons.push('network_fee_cap');
       let estimate = null;
       if (out !== null && quote) {
         const minOut = ceilDiv(out * (10_000n - slip), 10_000n);
-        const net = minOut - feeUsdc;
-        // Cost against the V1 mid price, venue fee included; impact is that cost minus the venue fee.
+        const net = minOut - toUsdc(gasFee);
+        // Cost against the venue's own mid price, its fee included; impact is that cost minus the fee.
+        const mid = venue === 'saucerswap-v2' && v2 ? v2Mid(amount, BigInt(v2.sqrt_price_x96))
+          : amount * reserveUsdc / reserveHbar;
         const costBps = mid > out ? ceilDiv((mid - out) * 10_000n, mid) : 0n;
         const impactBps = costBps > BigInt(VENUES[venue].fee_bps) ? costBps - BigInt(VENUES[venue].fee_bps) : 0n;
         estimate = {
           quoted_out_usdc_atomic: out.toString(),
           minimum_out_usdc_atomic: minOut.toString(),
+          network_fee_tinybar: gasFee.toString(),
           net_at_limits_usdc_atomic: net.toString(),
           cost_vs_mid_bps: Number(costBps),
           price_impact_bps: Number(impactBps),
           venue_divergence_bps: divergence === null ? null : Number(divergence),
         };
-        if (venue === 'saucerswap-v2') {
-          if (out === 0n || net < BigInt(policy.min_net_usdc_atomic)) venueReasons.push('net_below_floor');
-          if (impactBps > BigInt(policy.max_price_impact_bps)) venueReasons.push('price_impact_limit');
-        }
+        if (out === 0n || net < BigInt(policy.min_net_usdc_atomic)) venueReasons.push('net_below_floor');
+        if (impactBps > BigInt(policy.max_price_impact_bps)) venueReasons.push('price_impact_limit');
       }
       if (divergence !== null && divergence > MAX_VENUE_DIVERGENCE_BPS) venueReasons.push('venue_price_divergence');
       if (deficit !== null && deficit <= 0n) venueReasons.push('usdc_target_met');
@@ -140,10 +155,10 @@ export function decideTreasury(
   const smallest = pool.reduce<bigint | null>((min, option) =>
     min === null || BigInt(option.amount_in_tinybar) < min ? BigInt(option.amount_in_tinybar) : min, null);
   const contenders = pool.filter(option => smallest !== null && BigInt(option.amount_in_tinybar) === smallest)
-    .sort((a, b) => Number(BigInt(b.estimate!.minimum_out_usdc_atomic) - BigInt(a.estimate!.minimum_out_usdc_atomic)));
+    .sort((a, b) => Number(BigInt(b.estimate!.net_at_limits_usdc_atomic) - BigInt(a.estimate!.net_at_limits_usdc_atomic)));
   const chosen = contenders[0];
-  const runnerUp = chosen && options.find(option => option !== chosen &&
-    option.amount_in_tinybar === chosen.amount_in_tinybar && option.estimate);
+  // Best execution compares guaranteed output net of each venue's own network fee, among eligible venues only.
+  const runnerUp = contenders[1];
 
   const intent = chosen && deadline !== null && state && quote ? {
     scope: source,
@@ -185,8 +200,8 @@ export function decideTreasury(
     reasons: intent ? why : [...new Set(options.flatMap(option => option.reasons))].sort(),
     best_execution: intent && runnerUp ? {
       chosen: chosen!.venue, alternative: runnerUp.venue,
-      gain_usdc_atomic: (BigInt(chosen!.estimate!.minimum_out_usdc_atomic) -
-        BigInt(runnerUp.estimate!.minimum_out_usdc_atomic)).toString(),
+      gain_usdc_atomic: (BigInt(chosen!.estimate!.net_at_limits_usdc_atomic) -
+        BigInt(runnerUp.estimate!.net_at_limits_usdc_atomic)).toString(),
     } : null,
     options: [
       { option: 'hold', status: 'available', reasons: deficit !== null && deficit <= 0n ? ['usdc_target_met'] : ['no_spend'],
@@ -279,7 +294,7 @@ function parseArgs(args: string[]) {
 
 async function decideLive(policy: Policy, account: string, amounts: string[], target?: string) {
   const observation = await observeTreasury(account, amounts, undefined, fetch, 8_000,
-    { targetUsdcAtomic: target, slippageBps: policy.max_slippage_bps });
+    { targetUsdcAtomic: target, slippageBps: policy.max_slippage_bps, maxNetworkFeeTinybar: policy.max_network_fee_tinybar });
   return decideTreasury(policy, account, amounts, observation, 'mainnet_read_only', Date.now());
 }
 

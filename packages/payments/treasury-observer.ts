@@ -6,6 +6,8 @@ import { blockTimeNs, route } from './treasury-decision.ts';
 import type { Observation, ProviderFailure } from './treasury-decision.ts';
 import { readMainnetTreasuryQuotes } from './treasury-mirror.ts';
 import { readV2Quotes } from './treasury-venues.ts';
+import type { V2Observation } from './treasury-venues.ts';
+import { positiveTinybar } from './tinybar.ts';
 
 // Bonzo Lend Mainnet, from https://docs.bonzo.finance/hub/developer/bonzo-lend/lend-contracts
 export const bonzo = {
@@ -36,17 +38,36 @@ export type TreasuryObservation = {
   quotes: Observation[] | ProviderFailure;
   account: AccountState | ProviderFailure;
   bonzo: BonzoReserve | ProviderFailure;
-  v2?: Record<string, string> | ProviderFailure;
+  v2?: V2Observation | ProviderFailure;
   need?: Need | null;
+  gas_price_tinybar?: number | null;
 };
 
-export type ObserveOptions = { targetUsdcAtomic?: string; slippageBps?: number; v2?: boolean };
+export type ObserveOptions = { targetUsdcAtomic?: string; slippageBps?: number; v2?: boolean; maxNetworkFeeTinybar?: string };
 
 // HBAR that V1 needs to deliver `outNeeded` USDC (getAmountsIn), rounded up to a whole HBAR.
 export function hbarForUsdc(outNeeded: bigint, reserveHbar: bigint, reserveUsdc: bigint) {
   if (outNeeded <= 0n || outNeeded >= reserveUsdc) return null;
   const exact = reserveHbar * outNeeded * 10_000n / ((reserveUsdc - outNeeded) * BigInt(10_000 - route.swap_fee_bps)) + 1n;
-  return (exact + 99_999_999n) / 100_000_000n * 100_000_000n;
+  const size = (exact + 99_999_999n) / 100_000_000n * 100_000_000n;
+  return positiveTinybar(size.toString()) ? size : null;
+}
+
+// Current network gas price for contract calls, in tinybar per gas; null when Mirror does not say.
+export async function readGasPrice(read: MirrorNodeReader = fetch, timeoutMs = 8_000) {
+  try {
+    const response = await read(new Request(mainnetMirror + '/api/v1/network/fees', { method: 'GET',
+      credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(timeoutMs) }));
+    const rows = (await readJsonFields(response, 16 * 1024))?.get('fees');
+    for (const row of rows?.type === 'array' ? rows.children ?? [] : []) {
+      const entry = fields(row);
+      const gas = entry?.get('gas')?.value;
+      if (entry?.get('transaction_type')?.value === 'ContractCall' && Number.isSafeInteger(gas) && gas > 0 && gas < 1e6) {
+        return gas as number;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 class InvalidMirrorResponse extends Error {}
@@ -173,13 +194,14 @@ export async function observeTreasury(
   }
   const block = typeof quotes === 'string' ? undefined : quotes[0];
   const sizes = typeof quotes === 'string' ? [] : quotes.map(quote => quote.quoted_in_tinybar);
-  const [reserve, v2Quotes] = await Promise.all([
+  const [reserve, v2Quotes, gasPrice] = await Promise.all([
     block === undefined ? Promise.resolve<ProviderFailure>(quotes as ProviderFailure)
       : readBonzoReserve(block.block_number, read, timeoutMs),
     options.v2 === false ? Promise.resolve(undefined)
       : block === undefined || typeof state === 'string' ? Promise.resolve<ProviderFailure>('provider_unavailable')
-      : readV2Quotes(sizes, state.evm_address, block.block_number,
-        Number(block.block_timestamp.split('.')[0]), read, timeoutMs),
+      : readV2Quotes(sizes, state.evm_address, block.block_number, Number(block.block_timestamp.split('.')[0]),
+        BigInt(state.hbar_tinybar) - BigInt(options.maxNetworkFeeTinybar ?? '0'), read, timeoutMs),
+    readGasPrice(read, timeoutMs),
   ]);
-  return { quotes, account: state, bonzo: reserve, v2: v2Quotes, need };
+  return { quotes, account: state, bonzo: reserve, v2: v2Quotes, need, gas_price_tinybar: gasPrice };
 }

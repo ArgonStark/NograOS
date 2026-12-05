@@ -17,9 +17,10 @@ export const v2 = {
 } as const;
 
 export const VENUES = {
-  'saucerswap-v1': { router: route.router, pool: route.pool, fee_bps: route.swap_fee_bps, gas: 300_000 },
-  // A single-hop exactInput + refundETH multicall estimates at about 204k gas.
-  'saucerswap-v2': { router: v2.router, pool: v2.pool, fee_bps: v2.fee_bps, gas: 400_000 },
+  // Measured into an associated USDC account: V1 swapExactETHForTokens about 163k gas,
+  // V2 exactInput + refundETH about 205k. Hedera charges at least 80% of the limit.
+  'saucerswap-v1': { router: route.router, pool: route.pool, fee_bps: route.swap_fee_bps, gas: 260_000 },
+  'saucerswap-v2': { router: v2.router, pool: v2.pool, fee_bps: v2.fee_bps, gas: 260_000 },
 } as const;
 export type Venue = keyof typeof VENUES;
 
@@ -53,12 +54,15 @@ export function v2AmountOut(result: string) {
 
 class InvalidMirrorResponse extends Error {}
 
+export type V2Observation = { sqrt_price_x96: string; quotes: Record<string, string> };
+
 // The public Mirror throttles QuoterV2, so the V2 quote is the router itself, simulated at the quote block
-// from the treasury account with no minimum. Nothing is signed or sent.
+// from the treasury account with no minimum. Nothing is signed or sent. A size the treasury cannot pay for,
+// or one failed simulation, leaves only that size unquoted.
 export async function readV2Quotes(
-  amounts: readonly string[], fromEvm: string, blockNumber: number, blockTimeS: number,
+  amounts: readonly string[], fromEvm: string, blockNumber: number, blockTimeS: number, affordableTinybar: bigint,
   read: MirrorNodeReader = fetch, timeoutMs = 8_000,
-): Promise<Record<string, string> | ProviderFailure> {
+): Promise<V2Observation | ProviderFailure> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const call = async (payload: object) => {
@@ -79,21 +83,35 @@ export async function readV2Quotes(
     const pool = await call({ to: v2.factory_evm, data: '0x1698ee82' + word('0x' + entity(route.token_path[0])) +
       word('0x' + entity(route.token_path[1])) + word(v2.fee_tier) });
     if (pool.toLowerCase() !== '0x' + word(v2.pool)) throw new InvalidMirrorResponse();
+    // slot0().sqrtPriceX96; token0 is USDC (0.0.456858 sorts before WHBAR).
+    const slot0 = await call({ to: v2.pool, data: '0x3850c7bd' });
+    if (!/^0x[0-9a-f]{448}$/i.test(slot0)) throw new InvalidMirrorResponse();
+    const sqrtPrice = BigInt('0x' + slot0.slice(2, 66));
+    if (sqrtPrice === 0n || sqrtPrice >= 1n << 160n) throw new InvalidMirrorResponse();
     const quotes: Record<string, string> = {};
     // Sequential calls stay under the public Mirror rate limit.
     for (const amount of amounts) {
+      if (BigInt(amount) > affordableTinybar) continue;
       const data = v2SwapCalldata({ amount_in_tinybar: amount, minimum_out_usdc_atomic: '0', recipient_evm: fromEvm,
         deadline_unix_s: blockTimeS + 600 });
-      const out = v2AmountOut(await call({ from: fromEvm, to: v2.router_evm, value: Number(amount),
-        gas: VENUES['saucerswap-v2'].gas, data: '0x' + data }));
-      if (out === null || out >= 1n << 112n) throw new InvalidMirrorResponse();
-      quotes[amount] = out.toString();
+      try {
+        const out = v2AmountOut(await call({ from: fromEvm, to: v2.router_evm, value: Number(amount),
+          gas: VENUES['saucerswap-v2'].gas, data: '0x' + data }));
+        if (out !== null && out > 0n && out < 1n << 112n) quotes[amount] = out.toString();
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+      }
     }
-    return quotes;
+    return { sqrt_price_x96: sqrtPrice.toString(), quotes };
   } catch (error) {
     if (controller.signal.aborted) return 'provider_timeout';
     return error instanceof InvalidMirrorResponse ? 'provider_inconsistent' : 'provider_unavailable';
   } finally {
     clearTimeout(timer);
   }
+}
+
+// USDC (atomic) that `amount` tinybar is worth at the V2 pool mid price: amount × 2^192 / sqrtPriceX96².
+export function v2Mid(amount: bigint, sqrtPriceX96: bigint) {
+  return (amount << 192n) / (sqrtPriceX96 * sqrtPriceX96);
 }

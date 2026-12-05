@@ -32,7 +32,9 @@ test('observer reads account, USDC link, V1 quotes, V2 router simulation and Bon
     usdc_frozen: false, auto_association_slots: 0,
   });
   assert.deepEqual(observation.bonzo, { reserve: '0.0.1456986', active: true, frozen: false, block_number: 125 });
-  assert.deepEqual(observation.v2, { '5000000000': '4983000', '10000000000': '9968000', '20000000000': '19940000' });
+  assert.deepEqual(observation.v2, { sqrt_price_x96: '2505414483750479311864138015696',
+    quotes: { '5000000000': '4983000', '10000000000': '9968000', '20000000000': '19940000' } });
+  assert.equal(observation.gas_price_tinybar, null);
   assert.equal(hits.filter(hit => hit.startsWith('GET /api/v1/blocks')).length, 1);
 });
 
@@ -103,7 +105,10 @@ test('account blockers hold every swap and keep their reasons visible', async ()
   const unassociated = await decide({ usdc: null });
   assert.equal(unassociated.report.decision, 'hold');
   assert.deepEqual(option(unassociated.report, V1, '10000000000').reasons, ['usdc_not_associated']);
-  assert.equal((await decide({ usdc: null, slots: -1 })).report.decision, 'proposal');
+  // Auto-association inside the swap needs about four times the gas, so a free slot is not enough.
+  const slots = await decide({ usdc: null, slots: -1 });
+  assert.equal(slots.report.decision, 'hold');
+  assert.ok(slots.report.reasons.includes('usdc_not_associated'));
   const poor = await decide({ hbar: 15_000_000_000 });
   assert.equal(poor.report.decision, 'hold');
   assert.ok(poor.report.reasons.includes('hbar_reserve_floor'));
@@ -150,4 +155,36 @@ test('CLI rejects malformed arguments before any network read', () => {
     assert.equal(result.status, 2);
     assert.match(result.stderr, /^Usage:\n  node treasury-agent\.ts decide/);
   }
+});
+
+test('size and account limits hold every venue even when the V1 quote itself is rejected', async () => {
+  const { fixtureQuotes } = await import('./treasury-fixtures.ts');
+  const v1 = { ...fixtureQuotes, '20000000000': '19936023' };
+  const { report } = await decide({ v1, v2: { '5000000000': '4983000', '10000000000': '9968000', '20000000000': '19990000' } });
+  assert.deepEqual(option(report, V1, '20000000000').reasons, ['spend_limit', 'quote_reserve_mismatch']);
+  assert.deepEqual(option(report, V2, '20000000000').reasons, ['spend_limit']);
+  assert.notEqual(report.selected, `${V2}:20000000000`);
+});
+
+test('venues are compared net of their own network fee, and only against an eligible alternative', async () => {
+  const priced = await decide({ gasPrice: 191 });
+  const v1 = (priced.report.options as { option: string; amount_in_tinybar?: string; estimate?: Record<string, unknown> }[])
+    .find(item => item.option === V1 && item.amount_in_tinybar === '10000000000')!;
+  assert.equal(v1.estimate?.network_fee_tinybar, '49660000');
+  assert.equal(v1.estimate?.net_at_limits_usdc_atomic, String(9_919_161 - 49_660));
+  const capped = await decide({ gasPrice: 1000 });
+  assert.ok(option(capped.report, V1, '10000000000').reasons.includes('network_fee_cap'));
+
+  const strict = await decide({ v2: { '5000000000': '4983000', '10000000000': '9972000', '20000000000': '19940000' } },
+    { max_price_impact_bps: 10 });
+  assert.equal(strict.report.selected, `${V1}:10000000000`);
+  assert.equal(strict.report.best_execution, null);
+  assert.ok(strict.report.reasons.includes('only_eligible_venue'));
+});
+
+test('one size V2 cannot quote leaves the other sizes quoted, and an impossible shortfall is not sized', async () => {
+  const partial = await decide({ v2: { '10000000000': '9968000' } });
+  assert.deepEqual(option(partial.report, V2, '5000000000').reasons.slice(0, 1), ['venue_quote_unavailable']);
+  assert.equal(option(partial.report, V2, '10000000000').status, 'eligible');
+  assert.equal(hbarForUsdc(99_999_999_999n, 100_000_000_000_000n, 100_000_000_000n), null);
 });
