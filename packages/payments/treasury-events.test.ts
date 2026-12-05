@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { decideTreasury, explain, sha256, verifyEvidence } from './treasury-agent.ts';
 import { readPolicy } from './treasury-decision.ts';
 import {
@@ -203,7 +204,7 @@ test('submission avoids nodes the status page reports degraded', () => {
 });
 
 test('operator calendar: a known event within a day asks to act before it; malformed entries are dropped', () => {
-  const signals = readCalendar(new URL('./examples/treasury-events-calendar.example.json', import.meta.url).pathname, now);
+  const signals = readCalendar(fileURLToPath(new URL('./examples/treasury-events-calendar.example.json', import.meta.url)), now);
   assert.deepEqual(signals.map(s => [s.severity, s.rule, s.starts_at]),
     [['elevated', 'calendar_event_upcoming', '2027-01-15T14:00:00.000Z']]);
   assert.deepEqual(assessPosture(signals, [], now).execute_before, { signal: signals[0].id, starts_at: '2027-01-15T14:00:00.000Z' });
