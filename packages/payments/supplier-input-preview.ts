@@ -49,7 +49,7 @@ export function fixtureOfferDigest(offer: SupplierOffer) {
   return createHash('sha256').update(JSON.stringify(offer)).digest('hex');
 }
 
-function estimateSupplierPrice(price: string, budget: string, costText: string, supplier: string | {
+export function estimateSupplierPrice(price: string, budget: string, costText: string, supplier: string | {
   asset: string; amount_atomic: string; tinybar_per_atomic: { numerator: string; denominator: string };
 }) {
   const policy = estimateFields(parseEstimateJson(costText), ['minimum_margin_bps', 'costs'], 'cost policy');
