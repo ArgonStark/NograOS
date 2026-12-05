@@ -2,6 +2,8 @@
 
 Use the reviewed [market rehearsal](https://github.com/ArgonStark/NograOS/pull/129) for the buyer gateway, web and A2A release. The first-order gate applies to one existing, approved v1 extraction order. The v2 lane remains quote-only. The ordinary challenge-only pilot continues to use its existing configuration.
 
+The [first-sale recovery rehearsal](first-sale-recovery.md) runs A2A discovery, buyer CLI inquiry, lost verification and receipt responses, and private worker delivery on loopback.
+
 ## Read-only readiness check
 
 Use the checkout's existing public origin, recipient, fee payer and worker profile settings. The command opens the original intake SQLite read-only and performs bounded public GETs for `/healthz` and `/contracts/services.json`. It reads the local release marker, checks the approved Rust quote, and tests the live worker heartbeat, correctly bound sizing lease and slot availability without reserving it. It then uses the provider report interface from [PR #94](https://github.com/ArgonStark/NograOS/pull/94) with this order's original terms. A ready observation is time-limited. The adapter checks capacity again at challenge and settlement claim.
