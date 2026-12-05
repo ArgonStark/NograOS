@@ -127,7 +127,28 @@ nogra-shell tools
 nogra-shell workspace-inspect .
 ```
 
-`tools.list` describes the current tools and their inputs. `workspace.inspect` accepts
+The version 1 `tools.list` RPC returns the same array used by `nogra-shell tools`.
+Each descriptor carries its ID, integer version, role, scope, effect, description and legacy
+`input` label. `input_fields` lists the exact required fields of its JSON input object.
+`output_fields` describes the JSON result object (a trailing `?` marks an optional field).
+`data_boundary` identifies the data class, execution destination and data sent there.
+Mission planning sends the goal to the loopback planner. A child only gets its own inputs;
+the attached document goes to the loopback model for summary. Child results live in the
+owner's private SQLite history. Direct owner-tool results return over the owner socket.
+
+`limits.wall_timeout_s: null` means the backend has no enforced end-to-end wall deadline.
+For example, the sandbox reports a five-second **child** deadline and summary reports the
+model socket's I/O timeout and requested output budget. A mission lifetime is checked at
+state transitions. A listed tool can still report an unavailable backend at invocation.
+
+Send `{"version":1,"method":"tools.list"}` to discover descriptors. Direct owner calls
+can pin a descriptor version, e.g.
+`{"version":1,"method":"workspace.inspect","tool_version":1,"path":"/tmp/project"}`.
+RPC-v1 mission grants and unversioned direct calls refer to descriptor v1. The guard checks
+the mission scope and owner grant before planning and on resumed children. Owner-only IDs,
+unrecognized versions and extra tool arguments are rejected.
+
+`workspace.inspect` accepts
 an explicit absolute path to the project root and returns its top-level project markers,
 ecosystems and whether Git metadata is present. It checks fixed filenames without reading
 file contents or following marker symlinks. It grants no permissions to child agents.

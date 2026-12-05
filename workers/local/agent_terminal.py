@@ -17,6 +17,10 @@ import unicodedata
 from capacity import host_memory
 
 
+MODEL_OUTPUT_TOKENS = 256
+MODEL_RESPONSE_BYTES = 65536
+MODEL_IO_TIMEOUT_S = 30
+
 PROMPT = """Select only the local readings the user requests. Return one JSON object with a tasks array.
 Disk space, storage and filesystem capacity all mean "disk". RAM means "memory".
 Choose two readings only for an explicit request for both. Examples:
@@ -59,20 +63,20 @@ def unique_object(pairs):
 
 
 def model_json(instructions, request, schema, name, model, port):
-    payload = {"model": model, "temperature": 0, "max_tokens": 256, "stream": False,
+    payload = {"model": model, "temperature": 0, "max_tokens": MODEL_OUTPUT_TOKENS, "stream": False,
                "chat_template_kwargs": {"enable_thinking": False},
                "response_format": {"type": "json_schema", "json_schema": {"name": name, "schema": schema}},
                "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": request}]}
     try:
-        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=MODEL_IO_TIMEOUT_S)) as connection:
             connection.request("POST", "/v1/chat/completions", json.dumps(payload).encode(),
                          {"Content-Type": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
                 raise PlanError(f"Local planner returned HTTP {response.status}. Check model alias "
                                     f"{json.dumps(model, ensure_ascii=False)} on 127.0.0.1:{port}, then retry.")
-            raw = response.read(65537)
-        if len(raw) > 65536:
+            raw = response.read(MODEL_RESPONSE_BYTES + 1)
+        if len(raw) > MODEL_RESPONSE_BYTES:
             raise PlanError("Planner response exceeded the size limit.")
         choice, = json.loads(raw, object_pairs_hook=unique_object)["choices"]
         if choice["finish_reason"] != "stop":

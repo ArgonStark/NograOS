@@ -25,13 +25,17 @@ from test_settled_dispatch import loopback_server
 
 class QuoteSmokeFixture(InferenceDispatchFixture):
     @contextmanager
-    def gateway_at(self, *, enabled, path=None):
-        # Reuse the fixture buyer ledger while selecting the intake database.
-        handler = quote_http.handler_for(path or self.path, self.intake, INTAKE,
+    def gateway_at(self, *, enabled, inference_path=None):
+        handler = quote_http.handler_for(self.path, self.intake, INTAKE,
                                          buyer_results=True, request_context_check=True, text_inference=enabled)
-        with loopback_server(handler) as intake_port:
-            with self.running_gateway(intake_port) as gateway:
-                yield gateway
+        with ExitStack() as stack:
+            intake_port = stack.enter_context(loopback_server(handler))
+            inference_port = None
+            if inference_path is not None:
+                typed = quote_http.handler_for(inference_path, self.intake, INTAKE, buyer_results=True,
+                                               text_inference=True)
+                inference_port = stack.enter_context(loopback_server(typed))
+            yield stack.enter_context(self.running_gateway(intake_port, inference_intake_port=inference_port))
 
     @contextmanager
     def watch(self, worker_port):
@@ -116,7 +120,8 @@ class InferenceQuoteRolloutSmoke(QuoteSmokeFixture):
     def assert_v2_disabled(self, port, order, *, had_quote=False):
         self.assertEqual(self.public_request(port, "/api/quotes", order=order), (400, {"error": "invalid_order"}))
         prefix = f"/api/orders/{order['order_id']}"
-        self.assertEqual(self.public_request(port, prefix + "/payment"), (404, None))
+        payment = (503, {"error": "payments_disabled"}) if had_quote else (404, None)
+        self.assertEqual(self.public_request(port, prefix + "/payment"), payment)
         # A buyer binding survives rollback. Intake still withholds the private result.
         missing_result = {"error": "result_unavailable"} if had_quote else None
         self.assertEqual(self.public_request(port, prefix + "/result", method="GET"), (404, missing_result))
@@ -249,14 +254,14 @@ class ParallelModelSlotSmoke(QuoteSmokeFixture):
                 db.executescript(delivery.SCHEMA)
             inference_worker = self.start_server(worker_channel.handler_for(path, TOKEN, text_inference=True,
                 capacity_window=120, capacity_profile=self.profile))
-            v2_gateway, checkout = stack.enter_context(self.gateway_at(enabled=True, path=path))
-            v1_gateway = stack.enter_context(self.gateway_at(enabled=False))[0] if isolated else v2_gateway
+            gateway, checkout = stack.enter_context(self.gateway_at(enabled=not isolated,
+                                                                    inference_path=path if isolated else None))
 
             def v1_quote():
-                return self.public_request(v1_gateway, "/api/quotes", order=extraction, buyer=buyer, peer="192.0.2.2")
+                return self.public_request(gateway, "/api/quotes", order=extraction, buyer=buyer, peer="192.0.2.2")
 
             def v2_quote():
-                return self.public_request(v2_gateway, "/api/quotes", order=inference_order)
+                return self.public_request(gateway, "/api/quotes", order=inference_order)
 
             status, original_v1 = v1_quote()
             self.assertEqual((status, original_v1["status"]), (200, "quoted"))
@@ -290,7 +295,7 @@ class ParallelModelSlotSmoke(QuoteSmokeFixture):
                 concurrent_state = concurrent["inference_capacity"]["state"]
                 self.assertEqual(concurrent_state, "available" if isolated else "unavailable")
                 self.assertEqual(v1_quote(), (200, original_v1))
-                self.assertEqual(self.public_request(v2_gateway, payment), (503, {"error": "payments_disabled"}))
+                self.assertEqual(self.public_request(gateway, payment), (503, {"error": "payments_disabled"}))
 
                 if not isolated:
                     release.set()
@@ -314,19 +319,32 @@ class ParallelModelSlotSmoke(QuoteSmokeFixture):
                 self.assertEqual((status, expired["quote"], expired["inference_capacity"]),
                                  (200, original_v2["quote"], {"state": "unavailable"}))
             self.assertEqual(v1_quote(), (200, original_v1))
-            self.assertEqual(self.public_request(v1_gateway, v1_result, method="GET", buyer=buyer), (200, expected))
-            self.assertEqual(self.public_request(v1_gateway, v1_result, method="GET"), (404, None))
-            self.assertEqual(self.public_request(v2_gateway, payment), (503, {"error": "payments_disabled"}))
+            self.assertEqual(self.public_request(gateway, v1_result, method="GET", buyer=buyer), (200, expected))
+            self.assertEqual(self.public_request(gateway, v1_result, method="GET"), (404, None))
+            self.assertEqual(self.public_request(gateway, payment), (503, {"error": "payments_disabled"}))
             self.assertEqual(checkout, [])
             self.assertIsNone(self.db.execute("SELECT 1 FROM payment_attempts").fetchone())
             self.assertFalse(self.generation_calls)
-            print(json.dumps({
-                "queue_layout": "separate" if isolated else "shared", "v1_active_lease": True,
-                "v2_capacity_during_v1_work": concurrent_state,
-                "v2_capacity_after_heartbeat": "unavailable" if isolated else None,
-                "v2_capacity_after_v1_delivery": "available" if not isolated else None,
-                "v1_quote_and_result_preserved": True, "v2_checkout_http_status": 503,
-            }), flush=True)
+
+        if isolated:
+            with self.gateway_at(enabled=False) as (gateway, checkout):
+                self.assertEqual(v2_quote(), (503, None))
+                self.assertEqual(self.public_request(gateway, payment), (503, {"error": "payments_disabled"}))
+                self.assertEqual(v1_quote(), (200, original_v1))
+                self.assertEqual(self.public_request(gateway, v1_result, method="GET", buyer=buyer), (200, expected))
+                self.assertEqual(checkout, [])
+            with self.gateway_at(enabled=False, inference_path=path) as (gateway, checkout):
+                self.assertEqual(v2_quote(), (200, expired))
+                self.assertEqual(self.public_request(gateway, payment), (503, {"error": "payments_disabled"}))
+                self.assertEqual(checkout, [])
+        print(json.dumps({
+            "gateway_listeners": 1, "queue_layout": "separate" if isolated else "shared", "v1_active_lease": True,
+            "v2_capacity_during_v1_work": concurrent_state,
+            "v2_capacity_after_heartbeat": "unavailable" if isolated else None,
+            "v2_capacity_after_v1_delivery": "available" if not isolated else None,
+            "v1_quote_and_result_preserved": True, "v2_checkout_http_status": 503,
+            "gateway_restart_and_port_rollback_verified": isolated,
+        }), flush=True)
 
     def test_a_shared_queue_blocks_capacity_despite_two_model_ports(self):
         self.exercise_layout(isolated=False)

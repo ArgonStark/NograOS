@@ -22,7 +22,20 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/smoke-inference-quotes.py -v Par
 
 Both cases hold a v1 extraction open with a real worker lease while a v2 sampler measures a prompt on a different loopback model port. The v1 result uses a synthetic paid-delivery link in the disposable SQLite database. With one queue database, the v2 quote keeps its original price and deadline but stays `unavailable` until v1 completes because capacity and worker leases are checked against the shared slot. With separate queue databases, v2 is `available` during the v1 lease and becomes `unavailable` when its heartbeat expires, even while the prompt measurement is fresh. In both cases the original v1 quote and authorized result remain readable, a different buyer receives 404 for the result, and v2 payment returns 503 before checkout.
 
-The separate-queue test uses two loopback gateway listeners with a common buyer ledger. The gateway currently has one intake upstream per listener. To run both lanes behind one public ingress, route new v2 quotes to a dedicated quote-only intake and worker database with a separate model port. Keep subsequent requests for each order on its original lane and preserve the existing v1 database and buyer bindings. Until that routing is available, use the shared-slot handoff below.
+The worker concurrency smoke uses one loopback gateway in each case. With separate queues it restarts the gateway with the v2 port removed, verifies that the pinned v2 quote returns 503 while the v1 result remains readable, and restores the v2 port to recover the original quote. The gateway integration suite also withholds the response of an offline settled checkout until the buyer times out. After a restart it recovers the same receipt and private v1 result with one mock settlement and one delivery.
+
+## Stage a separate v2 intake
+
+Leave `NOGRA_BUYER_INFERENCE_INTAKE_PORT` unset for the existing shared-intake behavior. In staging, prepare a second `runtime/quote_http.py` listener on a distinct loopback port with `--buyer-results --text-inference`, its own admission and worker database, and the same dedicated intake credential. Point its quote sampler at that database's worker listener and use a separate model port. Set `NOGRA_BUYER_INFERENCE_INTAKE_PORT` to the new intake port and restart the gateway against its existing buyer ledger. Keep checkout in `challenge` mode. The same buyer API paths serve both lanes.
+
+The ledger adds a routing enum beside the bearer digest and approval flag. Upgrading keeps existing rows on their original intake. New v1 orders use the primary intake. New v2 `text-inference` orders use the dedicated intake when configured, or the primary intake when it already accepts v2. Each order's retries and result reads use its saved lane across gateway restarts. An existing order cannot switch type by resubmitting its ID. A different bearer receives the existing quote conflict or result 404. V2 checkout returns 503 in either lane before contacting the checkout service.
+
+Run the one-listener loopback checks with Node 24 and the locked Rust dependencies and payment packages cached.
+
+```sh
+node --test runtime/buyer-gateway.test.mjs
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s runtime -p test_buyer_gateway.py -v
+```
 
 ## Stage the opt-in
 
@@ -56,7 +69,29 @@ node packages/payments/market-buyer.ts inquire "$STAGING_BUYER_ORIGIN" "$session
 2. Once the worker has measured the request, repeat it. Expect `available` and a future `valid_until_unix_s`. Stop the quote sampler and repeat after that offer expires, within the original quote deadline. Expect `unavailable` and the same price and deadline. Avoid extra polling within the reader's three-quote-per-minute window.
 3. Confirm an empty v2 payment request returns 503 in the staging gateway. Use the offline smoke to check rejection of a fixture signature. Replay an existing v1 quote with its original capability and verify retrieval of a staged v1 result with the correct bearer and 404 with another bearer. Confirm any v1 unsigned challenge that was available at baseline behaves as expected after worker handoff.
 
+## Trace quote economics to the delivered order
+
+Run the [read-only quote export and contribution preview](../../packages/payments/README.md#preview-the-contribution-of-a-saved-guard-quote) against the order's original intake database while the quote remains actionable. Keep the buyer ceiling and deadline from the saved Guard snapshot. Use a reviewed cost file and record its provenance separately. An `accept` or `reprice` recommendation leaves the stored quote and capacity decision intact.
+
+```sh
+node packages/payments/quote-economics-export.ts "$ORDERS_DB" "$ORDER_ID" > "$PRIVATE_DIR/admission.json" &&
+  node packages/payments/contribution-quote-preview.ts "$PRIVATE_DIR/admission.json" "$COSTS_JSON"
+python3 -B packages/payments/realized-revenue.py "$ORDERS_DB" --evidence "$SALES_EVIDENCE_JSON"
+```
+
+For a delivered v1 order, the report matches the exact order ID, settled transaction, receipt and completed result. Independent revenue requires independent buyer and settlement evidence. In the rehearsal, costs are estimates from the sample file and the matching receipt is classified as `fixture`. Its realized gross and net profit are null. The v2 preview can recommend a price while its payment gate remains 503. It contributes no sale.
+
+The operator handoff contains the tested SHA, the catalog hashes, stage results and rollback settings. Keep the private ledger on the intake host and omit buyer text, capabilities and signed payloads from shared evidence. Keep the staging checkout at `challenge` while the owner reviews production credentials, verifier configuration and real settlement evidence. The test-only signed v1 path uses disposable keys and an injected facilitator on loopback.
+
 ## Accept the web and A2A catalog pair
+
+Run the disposable acceptance rehearsal from the repository root with Node 24, the locked A2A and payments packages installed, and the locked Rust dependencies cached.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B deploy/web/rehearse-inference-catalog.py
+```
+
+For a release candidate, add `--web-dist apps/mission-control/dist` after the [web build](README.md). The rehearsal works on a disposable copy of that build. It verifies the default pair, requires the live-worker and lost-checkout fixtures to pass before staging opt-in, checks the served web bytes and SDK reply, detects a stale reference, and restores and rechecks the default pair. Capture the three stage records and their SHA-256 values with the tested Git SHA. A mismatch or failed buyer gate exits nonzero and blocks promotion.
 
 Use the [web and A2A release layout](README.md) with fresh staging directories and staging origins. Save the pre-rollout catalog bytes with the current release pointers. Set `STAGED_WEB_DIST` and `STAGED_A2A_RELEASE` to the staging directories. In the rehearsal, set `STAGING_WEB_ORIGIN` and `STAGING_A2A_ORIGIN` to the loopback listeners. Stage the default catalog first, after the web build.
 
@@ -94,6 +129,8 @@ smoke_catalog "$catalog_dir/opt-in.json" &&
 
 The stale-reference command must exit 1 with `A2A catalog differs from the staged Mission Control catalog`. Record the reviewed Git SHA, both catalog hashes, the served web byte comparison, the SDK results and the exact stale error. Promote the reviewed pair only after these checks pass. Verify the served web bytes and A2A reply again on the promoted pair before opening the buyer pilot.
 
+Monitor status codes and latency by route, along with the sampler's last heartbeat and deadline. Exclude order IDs, request text, headers and result bodies from health records. A v2 payment status other than 503 or a catalog mismatch blocks the opt-in. Distinguish an unavailable v2 capacity observation from a quote transport 503 and a rate limit 429. If a heartbeat stops, confirm the next quote reports `unavailable` at its original price and deadline. Remove the opt-in catalog on a persistent readiness failure and preserve the intake data and buyer ledger for recovery.
+
 ## Restore the previous configuration
 
 Restore the previous web and A2A release pointers as a pair and restart the directory. Verify the served catalogs against the saved pre-rollout bytes. For a disposable rehearsal, restore the default catalog with the following commands.
@@ -109,6 +146,8 @@ Restart the staged directory and repeat `smoke_catalog "$catalog_dir/default.jso
 Stop the inference quote sampler and wait through its last offer, up to 15 seconds. Restore the saved intake and worker arguments and release pointers, and restart the previous v1 worker publisher as applicable. Restore the previous gateway settings if they changed. No Caddy route change is required for this feature.
 
 Keep both SQLite databases, the existing result-reader bindings and any delivery history. Removing the intake opt-in disables v2 requests and v2 result reads until it is restored, so check for any outstanding separately settled v2 deliveries before removing it. Leave v1 buyer results enabled. Verify the v2 quote now rejects, the same v1 quote and result still load with the original capability, and the worker endpoints remain private. Retain the original release and recorded settings until these checks pass.
+
+For a separate v2 intake, preserve its database and keep using a lane-aware gateway while any bound order still needs a result. Removing `NOGRA_BUYER_INFERENCE_INTAKE_PORT` makes authorized quotes and result reads on the dedicated lane return 503 until the port is restored. The saved lane remains pinned. To withdraw capacity while preserving result reads, stop the quote sampler and keep the gateway and dedicated intake connected until existing orders are accounted for.
 
 ## Loopback rehearsal record
 

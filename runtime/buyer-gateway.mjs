@@ -1,14 +1,27 @@
 // A loopback-only gateway for the three buyer operations. Upstreams are fixed local roles.
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { isIP } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const ORDER = /^[A-Za-z0-9_-]{1,64}$/;
 const ROUTE = /^\/api\/orders\/([A-Za-z0-9_-]{1,64})\/(payment|result)$/;
 const MAX_BODY = 256 * 1024;
 const MAX_RESPONSE = 512 * 1024;
+const GATEWAY_PORT = 18769;
 const LIMITS = { quote: [3, 12], payment: [12, 48], result: [60, 240] };
+const PAYMENTS_DISABLED = Buffer.from('{"error":"payments_disabled"}');
+const LANE_COLUMN = "lane TEXT NOT NULL DEFAULT 'legacy' CHECK(lane IN ('legacy','primary','primary-inference','inference'))";
+
+function isInferenceLane(lane) {
+  return lane === 'inference' || lane === 'primary-inference';
+}
+
+function isInferenceOrder(order) {
+  return order?.version === 2 && order.service_id === 'text-inference';
+}
 
 function reply(res, status, data = Buffer.alloc(0), headers = {}) {
   res.writeHead(status, { ...headers, 'content-type': 'application/json', 'content-length': data.length,
@@ -37,18 +50,27 @@ export function buyerLedger(file, capacity) {
   if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 10000) throw Error('Invalid order capacity');
   const db = new DatabaseSync(file);
   db.exec(`CREATE TABLE IF NOT EXISTS buyers (id TEXT PRIMARY KEY, digest BLOB NOT NULL,
-    approved INTEGER NOT NULL DEFAULT 0)`);
-  const lookup = db.prepare('SELECT digest, approved FROM buyers WHERE id=?');
-  const insert = db.prepare('INSERT INTO buyers(id,digest) SELECT ?,? WHERE (SELECT COUNT(*) FROM buyers) < ?');
+    approved INTEGER NOT NULL DEFAULT 0, ${LANE_COLUMN})`);
+  if (!db.prepare('PRAGMA table_info(buyers)').all().some(column => column.name === 'lane')) {
+    db.exec(`ALTER TABLE buyers ADD COLUMN ${LANE_COLUMN}`);
+  }
+  const lookup = db.prepare('SELECT digest, approved, lane FROM buyers WHERE id=?');
+  const insert = db.prepare('INSERT INTO buyers(id,digest,lane) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM buyers) < ?');
   const release = db.prepare('DELETE FROM buyers WHERE id=? AND digest=? AND approved=0');
   const approve = db.prepare('UPDATE buyers SET approved=1 WHERE id=? AND digest=?');
   return {
-    access(id, digest, quote) {
+    access(id, digest, quoteLane) {
       const row = lookup.get(id);
-      if (row && timingSafeEqual(row.digest, digest)) return quote || row.approved ? 200 : 404;
-      if (!quote) return 404;
-      if (row) return 409;
-      return insert.run(id, digest, capacity).changes ? 201 : 503;
+      if (row) {
+        if (!timingSafeEqual(row.digest, digest)) return { status: quoteLane ? 409 : 404 };
+        // Pre-migration IDs always use primary intake, which checks its saved request on replay.
+        if (quoteLane && row.lane !== 'legacy' && isInferenceLane(row.lane) !== isInferenceLane(quoteLane)) {
+          return { status: 409 };
+        }
+        return { status: quoteLane || row.approved ? 200 : 404, lane: row.lane };
+      }
+      if (!quoteLane) return { status: 404 };
+      return insert.run(id, digest, quoteLane, capacity).changes ? { status: 201, lane: quoteLane } : { status: 503 };
     },
     release: (id, digest) => release.run(id, digest),
     approve: (id, digest) => approve.run(id, digest), close: () => db.close(),
@@ -76,9 +98,15 @@ async function upstream(port, path, method, headers, body) {
   } finally { clearTimeout(timer); req?.destroy(); }
 }
 
-export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 18768, checkout = 'disabled', ledger }) {
+export function buyerGateway({ host, token, intakePort = 18767, inferenceIntakePort, checkoutPort = 18768,
+  checkout = 'disabled', ledger }) {
   if (!['disabled', 'challenge', 'enabled'].includes(checkout) || typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host) || !/^[A-Za-z0-9]{32,}$/.test(token) || intakePort === checkoutPort) throw Error('Invalid settings');
+  if (inferenceIntakePort !== undefined && (!Number.isInteger(inferenceIntakePort) || inferenceIntakePort < 1 ||
+      inferenceIntakePort > 65535 || [intakePort, checkoutPort, GATEWAY_PORT].includes(inferenceIntakePort))) {
+    throw Error('Invalid inference intake port');
+  }
   const permit = rateWindow();
+  const newInferenceLane = inferenceIntakePort === undefined ? 'primary-inference' : 'inference';
   const quoteLocks = new Map();
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000,
     connectionsCheckingInterval: 1000, maxHeaderSize: 73728 }, async (req, res) => {
@@ -103,7 +131,8 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
       if (!permit(kind, client)) return reply(res, 429, undefined, { 'retry-after': '60' });
       let id = match?.[1];
       let body;
-      let port = intakePort;
+      let quoteLane;
+      let signature;
       let headers = {};
       if (kind === 'quote') {
         if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(h['content-type'] ?? '')) return reply(res, 415);
@@ -117,23 +146,21 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
         }
         if (bytes !== length) return reply(res, 400);
         body = Buffer.concat(chunks);
-        try { id = JSON.parse(body)?.order_id; } catch { return reply(res, 400); }
+        let order;
+        try { order = JSON.parse(body); } catch { return reply(res, 400); }
+        id = order?.order_id;
         if (typeof id !== 'string' || !ORDER.test(id)) return reply(res, 400);
+        quoteLane = isInferenceOrder(order) ? newInferenceLane : 'primary';
         headers = { authorization: `Bearer ${token}`, 'nogra-result-token': reader,
           'content-type': 'application/json', 'content-length': String(length) };
       } else if (kind === 'result') {
         headers = { authorization: `Bearer ${reader}` };
       } else {
         if (checkout === 'disabled' || (checkout === 'challenge' && h['payment-signature'] !== undefined)) {
-          return reply(res, 503, Buffer.from('{"error":"payments_disabled"}'));
+          return reply(res, 503, PAYMENTS_DISABLED);
         }
-        port = checkoutPort;
         headers = { host, 'content-length': '0' };
-        const signature = h['payment-signature'];
-        if (signature !== undefined) {
-          if (signature.length > 65536 || !/^[A-Za-z0-9+/]+={0,2}$/.test(signature)) return reply(res, 400);
-          headers['payment-signature'] = signature;
-        }
+        signature = h['payment-signature'];
       }
       if (kind === 'quote') {
         // Serialize admission and cleanup per ID; a valid concurrent retry cannot lose its claim.
@@ -146,17 +173,25 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
         };
         await previous;
       }
-      const access = ledger.access(id, digest, kind === 'quote');
+      const { status: access, lane } = ledger.access(id, digest, quoteLane);
+      if (kind === 'payment' && isInferenceLane(lane)) return reply(res, 503, PAYMENTS_DISABLED);
+      if (signature !== undefined) {
+        if (signature.length > 65536 || !/^[A-Za-z0-9+/]+={0,2}$/.test(signature)) return reply(res, 400);
+        headers['payment-signature'] = signature;
+      }
       if (access !== 200 && access !== 201) return reply(res, access);
+      let port = lane === 'inference' ? inferenceIntakePort : intakePort;
+      if (port === undefined) return reply(res, 503);
       if (kind === 'payment') {
         // A queue restored independently from this ledger can revoke or change a binding.
-        const binding = await upstream(intakePort, `/api/orders/${id}/result-binding`, 'HEAD', { authorization: `Bearer ${reader}` });
+        const binding = await upstream(port, `/api/orders/${id}/result-binding`, 'HEAD', { authorization: `Bearer ${reader}` });
         if (binding.status !== 204) return reply(res, binding.status === 404 ? 404 : 503);
         // The text-inference pilot offers only quote, capacity and private result reads.
         // Treat every typed binding as gated until checkout supports that contract.
         if (binding.headers['nogra-order-service'] !== undefined) {
-          return reply(res, 503, Buffer.from('{"error":"payments_disabled"}'));
+          return reply(res, 503, PAYMENTS_DISABLED);
         }
+        port = checkoutPort;
       }
       const result = await upstream(port, req.url, method, headers, body);
       if (kind === 'quote' && access === 201 && [400, 409, 413, 415].includes(result.status)) {
@@ -165,7 +200,8 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
       const out = {};
       if (kind === 'quote' && result.status === 200) {
         const snapshot = JSON.parse(result.body);
-        if (snapshot.order_id !== id || !['quoted', 'rejected'].includes(snapshot.status)) return reply(res, 502);
+        if (snapshot.order_id !== id || !['quoted', 'rejected'].includes(snapshot.status) ||
+            isInferenceOrder(snapshot) !== isInferenceLane(quoteLane)) return reply(res, 502);
         if (snapshot.status === 'quoted') {
           const link = `</api/orders/${id}/result>; rel="result"`;
           if (result.headers.link !== link) return reply(res, 503);
@@ -187,12 +223,21 @@ export function buyerGateway({ host, token, intakePort = 18767, checkoutPort = 1
   return server;
 }
 
-if (import.meta.main) {
+function invokedDirectly() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  // Node 24.1 lacks import.meta.main. The service uses a symlinked release path.
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (invokedDirectly()) {
   const [file] = process.argv.slice(2);
   if (!file || process.argv.length !== 3) throw Error('Usage: node runtime/buyer-gateway.mjs LEDGER');
   const ledger = buyerLedger(file, Number(process.env.NOGRA_BUYER_ORDER_LIMIT));
+  const inferencePort = process.env.NOGRA_BUYER_INFERENCE_INTAKE_PORT;
   const server = buyerGateway({ host: process.env.NOGRA_BUYER_HOST, token: process.env.NOGRA_INTAKE_TOKEN ?? '',
+    inferenceIntakePort: inferencePort === undefined ? undefined : Number(inferencePort),
     checkout: process.env.NOGRA_BUYER_CHECKOUT ?? 'disabled', ledger });
-  server.listen(18769, '127.0.0.1');
+  server.listen(GATEWAY_PORT, '127.0.0.1');
   process.once('SIGTERM', () => server.close(() => ledger.close()));
 }
