@@ -225,3 +225,14 @@
 .market-network .market-purchase strong { font-weight: 670; }
 .market-network-note { color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; font-size: 12px; }
 .market-network .market-results-heading a { color: var(--accent); font-size: 13px; font-weight: 650; }
+.market-buyer-guide { display: grid; gap: 28px; }
+.market-buyer-guide p, .market-buyer-guide li { font-size: 14px; line-height: 1.55; }
+.market-buyer-guide ol { margin: 0; padding-inline-start: 20px; }
+.market-buyer-guide li + li { margin-top: 6px; }
+.market-buyer-guide time { color: var(--muted); font-size: 13px; }
+.market-buyer-guide .market-results-heading { flex-wrap: wrap; margin-bottom: 4px; }
+.market-receipt-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 14px; margin: 0; }
+.market-receipt-totals dt { font-size: 13px; color: var(--muted); }
+.market-receipt-totals dd { font-size: 22px; font-weight: 650; margin: 3px 0 0; }
+.market-buyer-prompt { border-top: 1px solid var(--line); padding-top: 12px; }
+.market-buyer-prompt pre { font-size: 13px; line-height: 1.5; }

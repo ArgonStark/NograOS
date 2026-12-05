@@ -52,7 +52,7 @@ async function getJson(path: string, signal: AbortSignal) {
 }
 
 const networkLabel = (network: Network) => network === "hedera:mainnet" ? "Hedera Mainnet" : "Hedera Testnet";
-function hbar(tinybar: string) {
+export function hbar(tinybar: string) {
   const digits = tinybar.padStart(9, "0");
   const decimal = digits.slice(-8).replace(/0+$/, "");
   return `${digits.slice(0, -8)}${decimal ? "." + decimal : ""} HBAR`;

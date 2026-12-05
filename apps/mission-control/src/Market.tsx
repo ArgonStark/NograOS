@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { CATALOG, cliExample, contractPath, publicInferenceQuote, readServices, type Service } from "./marketCatalog";
 import { NetworkSellers, TestnetMarket } from "./MarketNetwork";
+import { MarketBuyerGuide } from "./MarketBuyerGuide";
 import "./market.css";
 
 type Category = "Documents" | "Data" | "Inference" | "Other";
 type ListingType = "All" | "Agents" | "Tools" | "Services";
-type MarketLane = "mainnet" | "testnet" | "sellers";
-const marketLanes: [MarketLane, string][] = [["mainnet", "Mainnet & local"], ["testnet", "Testnet"], ["sellers", "Network sellers"]];
+type MarketLane = "mainnet" | "testnet" | "sellers" | "buyers";
+const marketLanes: [MarketLane, string][] = [["mainnet", "Mainnet & local"], ["testnet", "Testnet"], ["sellers", "Network sellers"], ["buyers", "Sales & buyer guide"]];
 const initialLane = (): MarketLane => {
   const lane = new URLSearchParams(location.search).get("catalog");
-  return lane === "testnet" || lane === "sellers" ? lane : "mainnet";
+  return lane === "testnet" || lane === "sellers" || lane === "buyers" ? lane : "mainnet";
 };
 const listingTypes: ListingType[] = ["All", "Agents", "Tools", "Services"];
 
@@ -203,7 +204,7 @@ export function Market() {
         {marketLanes.map(([value, name]) => <button key={value} type="button" aria-pressed={lane === value}
           onClick={() => setLane(value)}>{name}</button>)}
       </div>
-      {lane === "sellers" ? <NetworkSellers /> : lane === "testnet" ? <TestnetMarket /> : failed ? <section className="card error" role="alert">
+      {lane === "buyers" ? <MarketBuyerGuide /> : lane === "sellers" ? <NetworkSellers /> : lane === "testnet" ? <TestnetMarket /> : failed ? <section className="card error" role="alert">
         <h2>Could not load the service catalog</h2>
         <button type="button" className="btn" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
       </section> : services === null ? <p role="status">Loading services…</p>
