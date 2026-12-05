@@ -16,16 +16,26 @@ Nothing here signs or sends. The owner signs from their own wallet. Read on 2026
 
 The A2A endpoint is the JSON-RPC interface the Agent Card declares. The card URL (`https://nograos.com/.well-known/agent-card.json`) is a different thing; the explorer proof accepts either and reports which one matched.
 
-## Fresh estimate (simulation from the owner address, not a transaction)
+## Preflight (simulation from the owner address, not a transaction)
 
 Command: `node packages/provider-discovery/ens-records-preflight.ts nograos.eth "agent-endpoint[a2a]" "https://nograos.com/a2a/v1"`
 
-Result at block 26563862 (hash `0x23a105b65ef26d52f8fcc2c0ad06ef52dc887f6fd9ddbce3eceaf0aca71375a8`): the simulation succeeds, so the owner holds the permission to set this text key. Estimated gas 70,592 units; max fee 1.27 gwei; upper bound about 0.00009 ETH for this record. A second record is a second call and its gas depends on the value length; re-run the command with both values before signing, because the fee moves.
+Every read and the simulation are pinned to one block and the block hash is checked again at the end. Before any estimate it rejects a zero owner (`name_not_registered`), an expired name (`name_expired`), a zero resolver (`resolver_missing`) and a resolver without code (`resolver_has_no_code`). A failure prints a fixed code, never the raw RPC text or its address. Exit: 0 every simulation ok, 3 rejected or reverted, 4 unavailable or block moved, 2 usage.
+
+Result at block 26564003 (hash `0x148a2435bbe2c9740dc4573eee4917c25d593f311bbdac09179be96e1326347a`): the simulation succeeds, so the owner holds the permission to set this key. Estimated gas 70,592 units. The fee is volatile: at that block the cap was 36.4 gwei (twice the base fee plus the node's priority suggestion), an upper bound of about 0.0026 ETH, where a few minutes earlier it was about 1.3 gwei. Re-run the command right before signing.
+
+The report contains the exact transaction fields to sign (`payload`: from, to, value 0, calldata) and the read-back commands. For record 1 the calldata is:
+
+```
+0xc7279f88000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a000000000000000000000000000000000000000000000000000000000000000e0000000000000000000000000000000000000000000000000000000000000000d076e6f6772616f7303657468000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000136167656e742d656e64706f696e745b6132615d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000001a68747470733a2f2f6e6f6772616f732e636f6d2f6132612f7631000000000000
+```
+
+Record 2 (`agent-context`) has no payload until its value is known.
 
 ## After the owner signs (what gets recorded)
 
 1. The transaction hash and the finalized receipt: status success, block number, link.
-2. A read-back of each record at that block or later: `node packages/provider-discovery/ens-report.ts nograos.eth --a2a https://nograos.com/a2a/v1` exits 0, and `node packages/provider-discovery/explorer-cli.ts nograos.eth` shows `onchain.endpoints.a2a.state: present`.
+2. A read-back of each record at that block or later (the `readback` list of the report): `node packages/provider-discovery/ens-report.ts nograos.eth --a2a https://nograos.com/a2a/v1` exits 0, and `node packages/provider-discovery/explorer-cli.ts nograos.eth` shows `onchain.endpoints.a2a.state: present`.
 3. ENSIP-25 is verified apart: it needs an independent registry and an agent id, and a two-way check (the ENS record names the registry and the registry names the name). Until both exist, `ensip-25` stays in `missing_fields`. Nothing is claimed from the ENS record alone.
 
 On-chain confirmation is recorded only after the records are read from mainnet and match.
