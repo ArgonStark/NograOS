@@ -2,7 +2,7 @@
 
 Read-only. Ethereum mainnet, no wallet, no signature, no write; nothing on the name or its records was changed. Read on 2026-12-05 with the public RPC `https://ethereum-rpc.publicnode.com` (or `ENS_RPC_URL`). The three sections below are kept apart on purpose: what the chain says, what an HTTPS request saw, and what is still missing.
 
-Pinned block for every on-chain line: **26563850**, hash `0x01fa282a06db84034d95d1722af8b2b26629237589d960e27154fdbe438b9677`, 2026-12-05T12:03:23Z, canonical after all reads. The proof (`samples/nograos-eth-proof.json`) and the ownership read (`samples/nograos-eth-ownership.json`) are both at this block and this hash.
+Pinned block for every on-chain line: **26563982**, hash `0xdb858d1f31a75e00c81369457cb83aafa0fc7ce70ff1ef6aa9856cbde8b0031f`, 2026-12-05T12:29:47Z, canonical after all reads. The proof (`samples/nograos-eth-proof.json`) and the ownership read (`samples/nograos-eth-ownership.json`) are both at this block and this hash.
 
 ## 1. On chain: resolver and ownership
 
@@ -19,7 +19,7 @@ ENSv2 is the live default on Ethereum mainnet ([deployments](https://docs.ens.do
 
 The owner and the address record are the same account. That is a fact about two records; it does not say who controls that account.
 
-Reproduce: `node packages/provider-discovery/ens-ownership.ts nograos.eth [--block N]` and `node packages/provider-discovery/explorer-cli.ts nograos.eth [--block N]`. The ownership command fails closed: exit 0 only for a completely read owner on a stable block, 3 when the name is read completely and has no owner, 4 when any essential call is unreadable, the chain is not mainnet or the block hash moved, 2 for usage. A block the RPC no longer serves (for example 26563571 on the default public RPC) gives exit 4, not an owner.
+Reproduce: `node packages/provider-discovery/ens-ownership.ts nograos.eth [--block N]` and `node packages/provider-discovery/explorer-cli.ts nograos.eth [--block N]`. The ownership command fails closed: exit 0 only for a completely read owner on a stable block whose term has not ended at that block's own time. An unreadable ENSv2 read is never treated as "ENSv2 has no owner", so the legacy ENSv1 owner is consulted only after ENSv2 was read completely and empty. Exit codes: 0 owned, 3 when the name is read completely and has no owner, 4 when any essential call is unreadable, the chain is not mainnet or the block hash moved, 2 for usage. A block the RPC no longer serves (for example 26563571 on the default public RPC) gives exit 4, not an owner.
 
 ## 2. Off chain: HTTPS and A2A card (one dated observation)
 
@@ -47,7 +47,7 @@ Overall: `status: incomplete`, exit 3, `missing_fields`: `agent-context`, `agent
 
 ## Replay and its limit
 
-`node packages/provider-discovery/explorer-cli.ts --replay packages/provider-discovery/samples/nograos-eth-proof.json` re-reads block 26563850 and exits 0 with `replay: match` when the block is still canonical and the chain data are the same. The default public RPC is not an archive node: asking it for an older block (tried: `--block 26562992`) ends as `unknown` with exit 4, never as a match. To replay an old block, set `ENS_RPC_URL` to an archive endpoint.
+`node packages/provider-discovery/explorer-cli.ts --replay packages/provider-discovery/samples/nograos-eth-proof.json` re-reads block 26563982 and exits 0 with `replay: match` when the block is still canonical and the chain data are the same. The default public RPC is not an archive node: asking it for an older block (tried: `--block 26562992`) ends as `unknown` with exit 4, never as a match. To replay an old block, set `ENS_RPC_URL` to an archive endpoint.
 
 ## Setup and tests
 
