@@ -122,6 +122,22 @@ missions. Model alias and port default to nogra-local and 8080 in the systemd us
 
 On Linux, Run / resume checks memory headroom and the owner model lock before planning and before each model-backed child. A measured shortage or busy slot defers the mission. The same run checks for recovery for up to 30 seconds from the start of the attempt and continues automatically when resources return. Timeline records the deferral reason and the recovery. Completed children keep their results. Cancellation or the original deadline still stops work. If the attempt's wait expires first, the owner can resume the saved mission before its deadline.
 
+### Run typed steps with an owner grant
+
+Create a named grant for a workspace, research, or market-scout plan. The grant records the allowed actions, call limit, and expiration. A workspace action additionally checks the real path against the owner's directory. The owner can revoke a grant while it is active. Revocation blocks subsequent calls. An action already dispatched can finish.
+
+The example below grants workspace inspection only, runs it through the private supervisor socket, and returns the steps' outcomes. Replace `1` with the grant ID printed by `grant-create`.
+
+```sh
+nogra-shell grant-create lab-coder --action-name workspace.read --root "$PWD" --max-calls 2
+python3 -c 'import json, os; print(json.dumps([{"action": "workspace.read", "params": {"path": os.getcwd()}}]))' |
+  nogra-shell grant-run 1 -
+nogra-shell grant-timeline 1
+nogra-shell grant-revoke 1
+```
+
+Running a plan with `public.discover` or `public.wikipedia` can send its query to the named public service. The grant records child start, denial, completion, and revocation without retaining the query or result. Use `grant-get` to see the current profile and remaining calls. Use `grant-timeline --after SEQ` to page through its events. A grant ID identifies this CLI workflow and has its own timeline. Device missions created with `nogra-shell create` continue using their existing capability snapshots. The quote hook enforces a ceiling but the installed grant workflow has no supplier quote adapter or wallet signer.
+
 ### Run a saved mission when model resources are idle
 
 In an installed Linux user session, the owner can arm one new or deferred mission at a time.
