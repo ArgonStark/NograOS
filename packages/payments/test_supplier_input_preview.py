@@ -23,6 +23,60 @@ class SupplierInputAcceptance(unittest.TestCase):
                                         '--message-format=json'], cwd=ROOT, timeout=60)
         cls.bin, = [entry['executable'] for entry in map(json.loads, build.splitlines()) if entry.get('executable')]
 
+    def test_decide_two_suppliers_and_local_against_a_real_export(self):
+        with TemporaryDirectory() as work:
+            path = Path(work)
+            order = json.loads((ROOT / 'contracts/examples/order.json').read_text(encoding='utf-8'))
+            order.update(order_id='supplier-private-test-order', delivery_window_secs=180)
+            order_file = self.write_json(path / 'order.json', order)
+            database = path / 'orders.sqlite3'
+            subprocess.check_output([self.bin, database, order_file], cwd=ROOT, timeout=10)
+            before = database.read_bytes()
+            admission = path / 'admission.json'
+            admission.write_bytes(subprocess.check_output(['node', 'packages/payments/quote-economics-export.ts',
+                                                           database, order['order_id']], cwd=ROOT, timeout=10))
+            pin = hashlib.sha256(admission.read_bytes()).hexdigest()
+            costs = self.write_json(path / 'costs.json', {'minimum_margin_bps': 1500,
+                                    'costs': {'inference': '3800', 'compute': '900', 'fees': '300'}})
+            now = int(time.time())
+            exact = {'version': 1, 'basis': 'fixture', 'purpose': 'public_extraction_rubric', 'data_scope': 'public_only',
+                     'admission_sha256': pin, 'network': 'hedera:mainnet', 'asset': '0.0.0', 'amount_atomic': '400',
+                     'buyer_fee_atomic': '100', 'offered_at_unix_s': now - 1, 'expires_at_unix_s': now + 60,
+                     'delivery_seconds': 5, 'recipient': '0.0.592', 'fee_payer': '0.0.593',
+                     'source_url': 'https://fixture.invalid/private-price'}
+            rhizo = self.write_json(path / 'rhizo.json', dict(exact, provider='rhizo',
+                                   supplier='nvidia/nemotron-3.5-bolt', amount_atomic='1'))
+            other = self.write_json(path / 'hol.json', dict(exact, provider='hol', supplier='uaid:aid:fixture-private'))
+            approved = {'provider': 'hol', 'offer_sha256': hashlib.sha256(other.read_bytes()).hexdigest(),
+                        'valid_until_unix_s': now + 60, 'purchase_allowed': True, 'data_scope': 'public_only',
+                        'data_consent_ref': 'https://fixture.invalid/consent', 'commercial_use_allowed': True,
+                        'commercial_terms_url': 'https://fixture.invalid/terms', 'native_hbar_accepted': True,
+                        'hbar_acceptance_url': 'https://fixture.invalid/hbar'}
+            owner = self.write_json(path / 'owner.json', {'version': 1, 'scope': 'fixture', 'admission_sha256': pin,
+                                    'supplier_budget_atomic': '500', 'local': {'basis': 'fixture', 'observed_at_unix_s': now,
+                                    'valid_until_unix_s': now + 60, 'input_cost_atomic': '550', 'delivery_seconds': 10},
+                                    'approvals': [approved]})
+            cmd = ['node', CLI, 'decide', admission, costs, owner, rhizo, other]
+            output = subprocess.check_output(cmd, cwd=ROOT, timeout=10).decode('utf-8')
+            report = json.loads(output)
+            local, discounted, chosen = report['candidates']
+            self.assertEqual((report['selected'], local['decision'], discounted['reason'], chosen['estimate']['input_cost_atomic']),
+                             ('hol', 'accept', 'owner_approval_missing', '500'))
+            self.assertEqual(chosen['estimate']['estimated_contribution_atomic'], '1100')
+            self.assertEqual((report['spend_authorized'], report['realized_profit_atomic']), (False, None))
+            for private in (order['order_id'], order['documents'][0]['text'], pin, 'uaid:aid:fixture-private',
+                            '0.0.592', 'https://fixture.invalid'):
+                self.assertNotIn(private, output)
+            with other.open('ab') as stream:
+                stream.write(b'\n')
+            fallback = json.loads(subprocess.check_output(cmd, cwd=ROOT, timeout=10))
+            self.assertEqual((fallback['selected'], fallback['candidates'][2]['reason']), ('local', 'quote_digest_mismatch'))
+            self.assertEqual(database.read_bytes(), before)
+            print(json.dumps({'scope': 'fixture', 'selected': report['selected'],
+                  'discounted_rejected': discounted['reason'], 'selected_input_cost_atomic': chosen['estimate']['input_cost_atomic'],
+                  'estimated_contribution_atomic': chosen['estimate']['estimated_contribution_atomic'],
+                  'fallback_after_digest_change': fallback['selected'], 'spend_authorized': report['spend_authorized']}), flush=True)
+
     def test_planned_cost_and_mock_receipt_stay_out_of_realized_revenue(self):
         with TemporaryDirectory() as work:
             path = Path(work)
