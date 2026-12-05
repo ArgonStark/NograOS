@@ -42,6 +42,9 @@ describe("economic mission tour", () => {
     const { container } = render(<DesktopDemo />);
     pick(/Trusted compute worker/);
     expect(screen.getByRole("status")).toHaveTextContent("Accepted · 1.60 HBAR total fits the 2.00 HBAR budget");
+    fireEvent.click(screen.getByText("Recorded Mainnet Treasury decision"));
+    expect(screen.getByText("Hold · cautious market")).toBeVisible();
+    expect(screen.getByText("103165529")).toBeVisible();
     next();
     expect(screen.getByRole("heading", { name: "Wallet preview" })).toHaveFocus();
     expect(screen.getByText("Not shown in rehearsal")).toBeVisible();

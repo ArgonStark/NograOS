@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { publishedIso } from "./releaseStatus";
 import recordedCompute from "./recordedComputeExecution.json";
+import recordedTreasury from "./recordedTreasuryDecision.json";
 
 export type Offer = { id: string; worker: string; device: string; priceHbar: number; offDevice: boolean };
 
@@ -14,6 +15,11 @@ export const tourOffers: Offer[] = [
 const steps = ["Goal", "Worker choice", "Guard", "Wallet preview", "Receipt"] as const;
 const swapAmountHbar = 1.3;
 const swapFeeLimitHbar = 0.1;
+const recordedTreasuryReasons: Record<string, string> = {
+  deferred_by_market_events: "Market conditions deferred the swap",
+  hbar_reserve_floor: "The HBAR reserve floor would be breached",
+  usdc_not_associated: "USDC association was missing",
+};
 const hbar = (n: number) => `${n.toFixed(2)} HBAR`;
 
 export function judgeOffer(offer: Offer) {
@@ -84,6 +90,16 @@ export default function EconomicTour({ openWalkthrough }: Props) {
             <div><dt>Swap fee ceiling</dt><dd>{hbar(swapFeeLimitHbar)}</dd></div>
           </dl>
           <p className="nd-tour-verdict" role="status" data-ok={verdict.ok}>{verdict.reason}</p>
+          <details className="nd-recording-proof">
+            <summary>Recorded Mainnet Treasury decision</summary>
+            <p>A separate read-only run evaluated {recordedTreasury.source_count} live market, status and chain sources.</p>
+            <ul>{recordedTreasury.reasons.map(reason => <li key={reason}>{recordedTreasuryReasons[reason] ?? reason}</li>)}</ul>
+            <dl className="nd-tour-facts">
+              <div><dt>Decision</dt><dd>{recordedTreasury.decision === "hold" ? "Hold" : recordedTreasury.decision} · {recordedTreasury.market_posture} market</dd></div>
+              <div><dt>Hedera block</dt><dd>{recordedTreasury.block}</dd></div>
+              <div><dt>Decision SHA-256</dt><dd><code>{recordedTreasury.evidence_sha256}</code></dd></div>
+            </dl>
+          </details>
           {!verdict.ok && <button className="nd-recording-back" onClick={() => setStep(1)}>Choose another offer</button>}
         </>}
         {step === 3 && offer && <>
