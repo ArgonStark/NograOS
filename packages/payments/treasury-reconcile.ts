@@ -5,6 +5,7 @@ import { readBoundedText } from './json-response.ts';
 import { route } from './treasury-decision.ts';
 import { readTreasuryAccount } from './treasury-observer.ts';
 import type { AccountState } from './treasury-observer.ts';
+import { readApproval } from './treasury-executor.ts';
 import type { Approval, Prepared } from './treasury-executor.ts';
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -52,16 +53,21 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
   } catch {
     return { ...base, status: 'provider_unavailable', checks: [] };
   }
+  // A retried submission leaves DUPLICATE_TRANSACTION rows under the same ID; only the real parent counts.
   const record = (transactions?.transactions ?? []).filter(
-    (row: { transaction_id?: string; nonce?: number }) => row.transaction_id === mirrorId && row.nonce === 0);
+    (row: { transaction_id?: string; nonce?: number; result?: string }) =>
+      row.transaction_id === mirrorId && row.nonce === 0 && row.result !== 'DUPLICATE_TRANSACTION');
   if (!transactions || record.length === 0) return { ...base, status: 'pending', checks: [] };
   if (record.length !== 1) return { ...base, status: 'mismatch', checks: [{ name: 'single_parent_record', ok: false }] };
   const tx = record[0];
   const consensus = tx.consensus_timestamp;
   const hashscan = `https://hashscan.io/mainnet/transaction/${consensus}`;
   const fee = BigInt(tx.charged_tx_fee ?? -1);
-  const payerNet = (tx.transfers ?? []).filter((row: { account: string }) => row.account === approval.payer_account)
-    .reduce((sum: bigint, row: { amount: number }) => sum + BigInt(row.amount), 0n);
+  const payerSum = (rows: { account: string; amount: number }[] | undefined) => (rows ?? [])
+    .filter(row => row.account === approval.payer_account).reduce((sum, row) => sum + BigInt(row.amount), 0n);
+  // A pending staking reward paid out in the same transaction is not part of the swap debit.
+  const reward = payerSum(tx.staking_reward_transfers);
+  const payerNet = payerSum(tx.transfers) - reward;
 
   const succeeded = tx.result === 'SUCCESS' && contract?.result === 'SUCCESS';
   const words = typeof contract?.call_result === 'string' && /^0x[0-9a-f]{256}$/i.test(contract.call_result)
@@ -74,6 +80,11 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
   const amountIn = BigInt(prepared.payable_tinybar);
 
   const checks = [
+    { name: 'prepared_within_approval', ok: prepared.payable_tinybar === approval.amount_in_tinybar &&
+      prepared.contract === approval.router &&
+      BigInt(prepared.minimum_out_usdc_atomic) >= BigInt(approval.minimum_out_usdc_atomic) &&
+      BigInt(prepared.max_fee_tinybar) <= BigInt(approval.maximum_network_fee_tinybar) &&
+      BigInt(prepared.payable_tinybar) + BigInt(prepared.max_fee_tinybar) <= BigInt(approval.maximum_total_debit_tinybar) },
     { name: 'contract_is_router', ok: tx.entity_id === prepared.contract && tx.name === 'CONTRACTCALL' },
     { name: 'memo_matches_approval', ok: tx.memo_base64 === Buffer.from(prepared.memo).toString('base64') },
     { name: 'calldata_matches_prepared', ok: contract?.function_parameters === '0x' + prepared.calldata },
@@ -93,7 +104,7 @@ export async function reconcileSwap(input: Input, read: MirrorNodeReader = fetch
   const afterState = typeof after === 'string' ? null : after;
   const received = succeeded ? callOut ?? 0n : 0n;
   const expectedHbar = before.hbar_tinybar === undefined ? null
-    : BigInt(before.hbar_tinybar) - (succeeded ? amountIn : 0n) - fee;
+    : BigInt(before.hbar_tinybar) - (succeeded ? amountIn : 0n) - fee + reward;
   const expectedUsdc = before.usdc_atomic === undefined ? null : BigInt(before.usdc_atomic) + received;
   const balances = afterState && expectedHbar !== null && expectedUsdc !== null
     ? (BigInt(afterState.hbar_tinybar) === expectedHbar && BigInt(afterState.usdc_atomic) === expectedUsdc
@@ -128,7 +139,7 @@ if (import.meta.main) {
   try {
     if (!journalPath || extra.length) throw new RangeError();
     const evidence = JSON.parse(readFileSync(evidencePath, 'utf8'));
-    const { approval, approval_sha256 } = JSON.parse(readFileSync(approvalPath, 'utf8'));
+    const { approval, approval_sha256 } = readApproval(JSON.parse(readFileSync(approvalPath, 'utf8')), evidence);
     const entries = readFileSync(journalPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
       .filter(entry => entry.approval_sha256 === approval_sha256);
     const submitted = entries.find(entry => entry.stage === 'submitting');

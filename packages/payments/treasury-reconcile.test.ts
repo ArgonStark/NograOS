@@ -24,13 +24,13 @@ const fee = 30_000_000;
 const out = 9_969_006n;
 function chain(input: Awaited<ReturnType<typeof setup>>, change: {
   result?: string; out?: bigint; logOut?: bigint; debit?: number; memo?: string; calldata?: string; missing?: boolean;
-  afterHbar?: number; afterUsdc?: number;
+  afterHbar?: number; afterUsdc?: number; duplicate?: boolean; reward?: number;
 } = {}) {
   const { prepared } = input;
   const amount = Number(prepared.payable_tinybar);
   const ok = (change.result ?? 'SUCCESS') === 'SUCCESS';
   const mirror = fixtureMirror({
-    hbar: change.afterHbar ?? 30_000_000_000 - (ok ? amount : 0) - fee,
+    hbar: change.afterHbar ?? 30_000_000_000 - (ok ? amount : 0) - fee + (change.reward ?? 0),
     usdc: change.afterUsdc ?? (ok ? Number(out) : 0),
   });
   const id = '0.0.900001-1800000000-000000000';
@@ -38,12 +38,14 @@ function chain(input: Awaited<ReturnType<typeof setup>>, change: {
     const path = new URL(request.url).pathname;
     if (path === `/api/v1/transactions/${id}`) {
       if (change.missing) return Response.json({ _status: { messages: [{ message: 'Not found' }] } }, { status: 404 });
-      return Response.json({ transactions: [{
+      const duplicate = { transaction_id: id, nonce: 0, result: 'DUPLICATE_TRANSACTION', transfers: [] };
+      return Response.json({ transactions: [...(change.duplicate ? [duplicate] : []), {
         transaction_id: id, nonce: 0, consensus_timestamp: '1800000003.000000001', result: change.result ?? 'SUCCESS',
         name: 'CONTRACTCALL', entity_id: '0.0.3045981', charged_tx_fee: fee,
         memo_base64: Buffer.from(change.memo ?? prepared.memo).toString('base64'),
         transfers: [{ account: '0.0.802', amount: fee }, ...(ok ? [{ account: '0.0.1456985', amount }] : []),
-          { account: fixtureAccount, amount: change.debit ?? -(ok ? amount + fee : fee) }],
+          { account: fixtureAccount, amount: (change.debit ?? -(ok ? amount + fee : fee)) + (change.reward ?? 0) }],
+        staking_reward_transfers: change.reward ? [{ account: fixtureAccount, amount: change.reward }] : [],
         token_transfers: [],
       }] });
     }
@@ -107,4 +109,22 @@ test('an unreachable Mirror never reports a reconciled swap', async () => {
   const input = await setup();
   const report = await reconcileSwap(input, async () => new Response('<html>blocked</html>', { status: 403 }));
   assert.equal(report.status, 'provider_unavailable');
+});
+
+test('duplicate submission rows and a staking payout do not turn a real swap into a mismatch', async () => {
+  const input = await setup();
+  const duplicate = await reconcileSwap(input, chain(input, { duplicate: true }));
+  assert.equal(duplicate.status, 'reconciled');
+  const rewarded = await reconcileSwap(input, chain(input, { reward: 12_345 }));
+  assert.equal(rewarded.status, 'reconciled');
+  assert.equal(rewarded.balances, 'exact');
+  assert.equal(rewarded.receipt?.hbar_debited_tinybar, '10030000000');
+});
+
+test('a prepared transaction outside the approved bounds never reconciles', async () => {
+  const input = await setup();
+  const wider = { ...input, prepared: { ...input.prepared, minimum_out_usdc_atomic: '1' } };
+  const report = await reconcileSwap(wider, chain(wider));
+  assert.equal(report.status, 'mismatch');
+  assert.deepEqual(report.checks.filter(check => !check.ok).map(check => check.name), ['prepared_within_approval']);
 });
