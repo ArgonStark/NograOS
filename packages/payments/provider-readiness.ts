@@ -195,7 +195,14 @@ export async function providerReadiness(options: ReadinessOptions) {
         mismatches: evidenceMismatches,
       }
       : null,
-    financial: { test_budget_tinybar: '0', signed: false, spent_tinybar: '0' },
+    // What each kind of proof is, kept apart: this report reads public discovery, may replay one saved /verify
+    // answer, and never queries settlement. A saved file is not the hosted verifier and not a Mirror Node receipt.
+    proof_levels: {
+      public_discovery: discovery.status === 'matched' ? 'observed' : 'not_observed',
+      hosted_verify: evidenceMismatches === null ? 'none' : verified ? 'saved_response_accepted' : 'saved_response_rejected',
+      mirror_settlement: 'not_checked',
+    },
+    financial: { test_budget_tinybar: '0', signed: false, spent_tinybar: '0', transactions_submitted: 0 },
     follow_up,
   };
 }

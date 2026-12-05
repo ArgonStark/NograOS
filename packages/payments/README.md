@@ -172,6 +172,30 @@ Not run and not authorised by this report. Suggested limits for one real native 
 - Stop at the first of: any mismatch of network, asset, recipient, fee payer or amount; a changed advertised fee payer; a `pending_reconciliation` older than ten minutes; two failed orders in a row; any debit above the ceiling; a result that is not delivered to the order's own bearer.
 - No key or seed is needed from this branch. The buyer's signer stays with its owner.
 
+## Handoff of the readiness report to Titanium
+
+Titanium (the buyer-side verifier owner) consumes one JSON document from `node provider-readiness-report.ts (blocky402 FEE_PAYER | amnt) --terms ORDER.json [--evidence VERIFY.json]`. The contract is fixed here so both sides can test against it:
+
+| Field | Meaning |
+|---|---|
+| `state` | `unavailable`, `advertised` or `native_hbar_verified`; never merged. |
+| `contract.mismatches` | Order terms against the NograOS contract: network `hedera:mainnet`, asset `0.0.0`, recipient, fee payer, tinybar amount and ceiling, order id, expiry, result path. Empty means every checked field matches. |
+| `evidence.accepted` and `evidence.mismatches` | The saved `/verify` answer is bound field by field to the same order (order id, network, asset, recipient, fee payer, amount, ceiling, expiry, result path). |
+| `proof_levels` | `public_discovery`, `hosted_verify` and `mirror_settlement`, kept apart. `mirror_settlement` is always `not_checked` here. |
+| `financial` | `signed: false`, `spent_tinybar: "0"`, `transactions_submitted: 0`. |
+
+Exit codes: 0 verified, 3 advertised only, 1 unavailable, 2 usage.
+
+Three kinds of proof are never the same thing:
+
+1. A **saved test document** (a fixture or a note) can only be replayed. It is labeled `provenance: saved record supplied by the operator`.
+2. A **hosted verifier answer** is the facilitator's own `/verify` response for a signed payment of this order. This report cannot prove a saved file was really fetched; it only checks that the answer is bound to the order.
+3. A **Mirror settlement** is the on-ledger result after `/settle`. Reconciliation of it is done by `reconcile-order`, not by this report.
+
+Handoff criteria for Titanium: accept a quote only when `state` is `native_hbar_verified`, `contract.mismatches` is empty, the evidence is bound to the same `order_id`, and the verifier's own response (not this report) is stored with the order. Retry and timeout behaviour is bounded: at most 5 attempts, 5 s per read, doubling delay; transient failures end as `unavailable`, never as verified.
+
+Open gates (not closed by this repository): a Blocky402 mainnet API key accepted by `/verify`, a real hosted `/verify` answer for a native HBAR payment of one order, and the funded test approval described above. Until they exist, the best reachable state is `advertised`.
+
 ## Hosted Blocky402 binding gap
 
 The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{x402Version: 2, paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.

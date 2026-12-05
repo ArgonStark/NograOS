@@ -30,7 +30,7 @@ test('a matching public advertisement is reported as advertised only, with a zer
   assert.equal(report.state, 'advertised');
   assert.equal(report.checked_at, '2026-12-04T18:40:00.000Z');
   assert.equal(report.advertised_fee_payer, payer);
-  assert.deepEqual(report.financial, {test_budget_tinybar: '0', signed: false, spent_tinybar: '0'});
+  assert.deepEqual(report.financial, {test_budget_tinybar: '0', signed: false, spent_tinybar: '0', transactions_submitted: 0});
   assert.deepEqual(report.attempts.map(a => a.status), ['matched']);
   assert.ok(report.follow_up.some(line => line.includes('API key')));
 });
@@ -135,6 +135,22 @@ test('evidence with another expiry or buyer ceiling is not accepted; the matchin
   }
   const control = await run(async () => body(captured), {evidence: evidence(), terms});
   assert.equal(control.state, 'native_hbar_verified');
+});
+
+test('proof levels keep public discovery, a saved hosted answer and Mirror settlement apart; nothing is sent', async () => {
+  const none = await run(async () => body(captured), {terms});
+  assert.deepEqual(none.proof_levels, {public_discovery: 'observed', hosted_verify: 'none', mirror_settlement: 'not_checked'});
+  const accepted = await run(async () => body(captured), {evidence: evidence(), terms});
+  assert.deepEqual(accepted.proof_levels, {public_discovery: 'observed', hosted_verify: 'saved_response_accepted', mirror_settlement: 'not_checked'});
+  const rejected = await run(async () => body(captured), {evidence: evidence({terms: {...terms, ceiling: '5000'}}), terms});
+  assert.equal(rejected.proof_levels.hosted_verify, 'saved_response_rejected');
+  const down = await run(async () => { throw new Error('offline'); }, {evidence: evidence(), terms});
+  assert.equal(down.proof_levels.public_discovery, 'not_observed');
+  assert.equal(down.state, 'unavailable');
+  for (const report of [none, accepted, rejected, down]) {
+    assert.equal(report.proof_levels.mirror_settlement, 'not_checked');
+    assert.deepEqual(report.financial, {test_budget_tinybar: '0', signed: false, spent_tinybar: '0', transactions_submitted: 0});
+  }
 });
 
 test('evidence without the order terms under review cannot be bound and is not accepted', async () => {
