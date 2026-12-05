@@ -251,6 +251,10 @@ Run the integration tests with Node 24 and the locked Rust dependencies cached. 
 python3 -B -m unittest discover -s packages/payments -p test_quote_economics_export.py -v
 ```
 
+## Review a Treasury conversion
+
+The [Treasury liquidity guard](treasury-liquidity-guard.md) reads a pinned SaucerSwap V1 Mainnet quote and checks whether converting surplus HBAR to native USDC preserves the market's fee reserve and meets an operator's minimum proceeds.
+
 ## Report independent sales and realized profit
 
 Run from the repository root with Python 3.9+:
