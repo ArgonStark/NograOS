@@ -3,6 +3,6 @@ Type=Application
 Name=NograOS Start
 Comment=Check the local model and supervisor before opening NograOS tools
 Exec=/usr/bin/python3 -B /usr/local/lib/nogra/first_boot.py
-Icon=system-help
+Icon=nogra-os
 Terminal=false
 Categories=System;Utility;

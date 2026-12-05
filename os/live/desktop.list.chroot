@@ -11,6 +11,8 @@ bubblewrap
 python3-gi
 gir1.2-gtk-3.0
 fonts-inter
+libglib2.0-bin
+librsvg2-common
 libgl1-mesa-dri
 xserver-xorg
 live-config-systemd

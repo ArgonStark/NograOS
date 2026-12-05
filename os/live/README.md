@@ -19,6 +19,8 @@ Install live-build, debootstrap, cargo, build-essential, Node.js with npm, and q
 
 Boot the live entry. In the serial terminal, check the sample order ID, the quoted amount and NOGRA_DEMO_QUOTE_READY. In the VM display, verify the GNOME session, open the Mission Control launcher and check the sample order. From the guest, inspect the service with `journalctl -b -u nogra-boot-check`. This QEMU command attaches only the ISO. Record the source commit, ISO SHA-256, kernel and boot mode with the test result. The live session is ephemeral. To install, choose the Debian Installer entry at the boot menu. Its live-installer copies the GNOME filesystem, including the packaged NograOS applications, to the disk you select. Review the disk and partition changes before confirming. The distribution image uses the installer’s interactive partitioner. [Debian Live installer](https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-installer.en.html)
 
+In a new GNOME session, check the NograOS wallpaper under Appearance and the Start, Missions, Agent Terminal and Inference Market launchers in the Activities dash. The light and dark wallpapers follow the system appearance. These system defaults apply when a setting has no user value. Inspect the active values with `gsettings get org.gnome.desktop.background picture-uri`, `gsettings get org.gnome.desktop.background picture-uri-dark` and `gsettings get org.gnome.shell favorite-apps`.
+
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
 
 On a build host without Node.js, run `npm ci && npm run build` in `apps/mission-control` on a machine with the same source revision. Pass the resulting dist directory as the second argument to `build.sh`.
