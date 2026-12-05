@@ -1,12 +1,14 @@
 // HTTP transport for the reserved checkout. Payment terms and replay live in reserved-payment.ts.
+import { realpathSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createMainnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
 import type { Facilitator } from '../packages/payments/adapter.ts';
 import { amntFeePayer } from '../packages/payments/facilitator-discovery.ts';
 import { createAmntFacilitator, createBlocky402Facilitator } from '../packages/payments/hosted-facilitator.ts';
-import { createReservedPaymentEndpoint } from './reserved-payment.ts';
+import { inspectExtractionReadiness, type Provider } from './extraction-readiness.ts';
+import { createReservedPaymentEndpoint, type NewCheckoutGate } from './reserved-payment.ts';
 
 export function checkoutConfig(env: NodeJS.ProcessEnv) {
   const origin = new URL(env.NOGRA_CHECKOUT_ORIGIN ?? '');
@@ -35,12 +37,19 @@ export function openCheckoutDatabase(file: string) {
   }
 }
 
+export function configuredFacilitator(provider: Provider, feePayer: string) {
+  if (provider === 'amnt' && feePayer !== amntFeePayer) throw new Error('Configured fee payer does not match the AMNT mainnet pin');
+  const factory = provider === 'amnt' ? createAmntFacilitator : createBlocky402Facilitator;
+  return factory(createMainnetAccountKeyResolver(fetch), fetch);
+}
+
 function reject(res: ServerResponse, status: number) {
   res.writeHead(status, { 'cache-control': 'no-store', connection: 'close', 'content-length': '0' });
   res.end();
 }
 
-export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, facilitator: Facilitator, db: DatabaseSync) {
+export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, facilitator: Facilitator | null,
+                                     db: DatabaseSync, newCheckoutGate?: NewCheckoutGate) {
   const server = createServer({ maxHeaderSize: 72 * 1024, headersTimeout: 5000,
     requestTimeout: 10000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     try {
@@ -63,7 +72,7 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
         return reject(res, 400);
       }
       const resourceUrl = config.origin + path;
-      const handle = createReservedPaymentEndpoint({ ...config, orderId, resourceUrl }, facilitator, db);
+      const handle = createReservedPaymentEndpoint({ ...config, orderId, resourceUrl }, facilitator, db, newCheckoutGate);
       const result = await handle(new Request(resourceUrl, { method: 'POST',
         headers: signature ? { 'PAYMENT-SIGNATURE': signature } : {}, redirect: 'error' }));
       const body = Buffer.from(await result.arrayBuffer());
@@ -82,22 +91,31 @@ export function createCheckoutServer(config: ReturnType<typeof checkoutConfig>, 
   return server;
 }
 
-if (import.meta.main) {
-  const [file, port, optIn] = process.argv.slice(2);
-  if (process.argv.length !== 5 || !file || !/^(0|[1-9]\d{0,4})$/.test(port) || Number(port) > 65535 ||
+function invokedDirectly() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (invokedDirectly()) {
+  const [file, port, optIn, flag, gateFile] = process.argv.slice(2);
+  const validGate = process.argv.length === 5 || (process.argv.length === 7 && flag === '--readiness' && !!gateFile);
+  if (!validGate || !file || !/^(0|[1-9]\d{0,4})$/.test(port) || Number(port) > 65535 ||
       (optIn !== '--hosted-blocky402' && optIn !== '--hosted-amnt')) {
-    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--hosted-blocky402 | --hosted-amnt)');
+    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--hosted-blocky402 | --hosted-amnt) [--readiness CONFIG]');
     process.exitCode = 2;
   } else {
     try {
       const config = checkoutConfig(process.env);
-      if (optIn === '--hosted-amnt' && config.feePayer !== amntFeePayer) {
-        throw new Error('Configured fee payer does not match the AMNT mainnet pin');
-      }
-      const factory = optIn === '--hosted-amnt' ? createAmntFacilitator : createBlocky402Facilitator;
-      const facilitator = factory(createMainnetAccountKeyResolver(fetch), fetch);
+      const provider = optIn === '--hosted-amnt' ? 'amnt' : 'blocky402';
+      let facilitator: Facilitator | null = null;
+      try { facilitator = configuredFacilitator(provider, config.feePayer); }
+      catch (error) { if (!gateFile) throw error; }
       const db = openCheckoutDatabase(file);
-      const server = createCheckoutServer(config, facilitator, db);
+      const gate = gateFile ? (orderId: string) =>
+        inspectExtractionReadiness(db, orderId, config, provider, gateFile,
+          { forCheckout: true, transportConfigured: facilitator !== null }) : undefined;
+      const server = createCheckoutServer(config, facilitator, db, gate);
       server.once('error', () => {
         console.error('Checkout listener unavailable.');
         db.close();
