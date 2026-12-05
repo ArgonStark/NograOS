@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import order from "../../../contracts/examples/order.json";
 import result from "../../../contracts/examples/result.json";
-import nativeEvidence from "./nativeMissionEvidence.json";
 import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
 import NativeDemoRecording, { nativeRecording } from "./NativeDemoRecording";
+import EconomicTour from "./EconomicTour";
 import "./DesktopDemo.css";
 
 type App = "terminal" | "wallet" | "permissions" | "graph";
@@ -129,23 +129,6 @@ function AgentGraph({ step, inspect }: { step: number; inspect: (id: App) => voi
         <code>{row.id}.txt</code><span>{row.answer ?? "null · no evidence"}</span><small>Local sample receipt · not on-chain</small>
       </li>)}</ul> : <p>Receipts appear after the sample mission completes.</p>}
     </section>
-    <section className="nd-card nd-native-evidence" aria-label="Recorded native run">
-      <h3>Recorded native run</h3>
-      <p>{nativeEvidence.date} · {nativeEvidence.platform} · {nativeEvidence.model}</p>
-      <p>{nativeEvidence.inputs}</p>
-      <details>
-        <summary>Inspect mission #{nativeEvidence.mission} and code repair #{nativeEvidence.codingMission}</summary>
-        <ul>{nativeEvidence.children.map(child => <li key={child.id}>
-          <strong>{child.role}</strong> · {child.result}
-        </li>)}</ul>
-        <p>{nativeEvidence.change} Tests went from {nativeEvidence.baselineTests.passed}/{nativeEvidence.baselineTests.total} to {nativeEvidence.candidateTests.passed}/{nativeEvidence.candidateTests.total} in an isolated copy.</p>
-        <p>Original source SHA-256 matched after the test. The run spent {nativeEvidence.externalSpendTinybar} tinybar.</p>
-        <code title="Proposal SHA-256">{nativeEvidence.proposalSha256}</code>
-      </details>
-      <div className="nd-card-links">
-        <a className="nd-link" href="?view=inference">Try a live inference quote <Icon name="out" /></a>
-      </div>
-    </section>
   </div>;
 }
 
@@ -175,14 +158,22 @@ function Sidebar({ step, open }: { step: number; open: (id: App) => void }) {
 type Point = { x: number; y: number };
 
 export default function DesktopDemo() {
-  const [walkthrough, showWalkthrough] = useState(false);
-  if (nativeRecording && !walkthrough) {
-    return <NativeDemoRecording recording={nativeRecording} openWalkthrough={() => showWalkthrough(true)} />;
+  const [view, setView] = useState<"tour" | "walkthrough" | "recording">("tour");
+  const walkthrough = () => setView("walkthrough");
+  const recording = nativeRecording ? () => setView("recording") : undefined;
+  if (view === "recording" && nativeRecording) {
+    return <NativeDemoRecording recording={nativeRecording} openWalkthrough={walkthrough} />;
   }
-  return <BrowserDesktopDemo openRecording={nativeRecording ? () => showWalkthrough(false) : undefined} />;
+  if (view === "walkthrough") {
+    return <BrowserDesktopDemo openRecording={recording} openTour={() => setView("tour")} />;
+  }
+  return <EconomicTour openWalkthrough={walkthrough} />;
 }
 
-function BrowserDesktopDemo({ openRecording }: { openRecording?: () => void }) {
+export function BrowserDesktopDemo({ openRecording, openTour }: {
+  openRecording?: () => void;
+  openTour?: () => void;
+}) {
   const [stack, setStack] = useState<App[]>(["terminal"]);
   const [launcher, setLauncher] = useState(false);
   const [step, setStep] = useState(0);
@@ -258,7 +249,8 @@ function BrowserDesktopDemo({ openRecording }: { openRecording?: () => void }) {
       <div className="nd-brand"><img className="nd-brandmark" src="/brand/nogra-mark.svg" alt="" width={25} height={25} />NograOS</div>
       <span className="nd-tag">Browser demo</span>
       <span className="nd-sys">GNOME · Browser walkthrough</span>
-      {openRecording && <button className="nd-recording-back" onClick={openRecording}>View GNOME recording</button>}
+      {openRecording && <button className="nd-recording-back" onClick={openRecording}>View installed GNOME check</button>}
+      {openTour && <button className="nd-recording-back" onClick={openTour}>Economic tour</button>}
       <a className="nd-exit" href="./">Exit demo <Icon name="out" /></a>
     </header>
     <div className="nd-body">
@@ -289,7 +281,6 @@ function BrowserDesktopDemo({ openRecording }: { openRecording?: () => void }) {
       </div>
       <div className="nd-footer-links">
         <p>Browser simulation · No device access or payments</p>
-        <a className="nd-link" href="./#first-mission">Run Disk + Note on GNOME <Icon name="arrow" /></a>
       </div>
     </footer>
   </main>;
