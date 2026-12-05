@@ -5,9 +5,9 @@ import { fixtureReadinessDependencies } from './extraction-readiness-fixture.ts'
 
 const [file, orderId, provider, config, flag, fixtureFile] = process.argv.slice(2);
 if (![6, 8].includes(process.argv.length) || !file || !isQuoteOrderId(orderId) || !config ||
-    (provider !== 'blocky402' && provider !== 'amnt') ||
+    (provider !== 'blocky402' && provider !== 'amnt' && provider !== 'self-hosted-hedera') ||
     (flag !== undefined && (flag !== '--fixture' || !fixtureFile))) {
-  console.error('Usage: node runtime/extraction-readiness-cli.ts DATABASE ORDER_ID (blocky402|amnt) CONFIG [--fixture FILE]');
+  console.error('Usage: node runtime/extraction-readiness-cli.ts DATABASE ORDER_ID (blocky402|amnt|self-hosted-hedera) CONFIG [--fixture FILE]');
   process.exitCode = 2;
 } else {
   try {

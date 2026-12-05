@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { createMainnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
 import type { Facilitator } from '../packages/payments/adapter.ts';
 import { amntFeePayer } from '../packages/payments/facilitator-discovery.ts';
-import { createAmntFacilitator, createBlocky402Facilitator } from '../packages/payments/hosted-facilitator.ts';
+import { createAmntFacilitator, createBlocky402Facilitator, createPrivateHederaFacilitator } from '../packages/payments/hosted-facilitator.ts';
+import { privateFacilitatorConfig } from '../packages/payments/private-facilitator-config.ts';
 import { inspectExtractionReadiness, type Provider } from './extraction-readiness.ts';
 import { invokedDirectly } from './node-entrypoint.ts';
 import { createReservedPaymentEndpoint, type NewCheckoutGate } from './reserved-payment.ts';
@@ -38,6 +39,9 @@ export function openCheckoutDatabase(file: string) {
 }
 
 export function configuredFacilitator(provider: Provider, feePayer: string) {
+  if (provider === 'self-hosted-hedera') {
+    return createPrivateHederaFacilitator(privateFacilitatorConfig(process.env, feePayer), createMainnetAccountKeyResolver(fetch), fetch);
+  }
   if (provider === 'amnt' && feePayer !== amntFeePayer) throw new Error('Configured fee payer does not match the AMNT mainnet pin');
   const factory = provider === 'amnt' ? createAmntFacilitator : createBlocky402Facilitator;
   return factory(createMainnetAccountKeyResolver(fetch), fetch);
@@ -101,13 +105,14 @@ if (invokedDirectly(import.meta)) {
   const challengeOnly = optIn === '--challenge-only';
   const validGate = process.argv.length === 5 || (process.argv.length === 7 && flag === '--readiness' && !!gateFile);
   if (!validGate || !file || !/^(0|[1-9]\d{0,4})$/.test(port) || Number(port) > 65535 ||
-      (optIn !== '--hosted-blocky402' && optIn !== '--hosted-amnt' && !challengeOnly) || (challengeOnly && gateFile)) {
-    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--challenge-only | --hosted-blocky402 [--readiness CONFIG] | --hosted-amnt [--readiness CONFIG])');
+      (optIn !== '--hosted-blocky402' && optIn !== '--hosted-amnt' && optIn !== '--self-hosted-hedera' && !challengeOnly) ||
+      (challengeOnly && gateFile) || (optIn === '--self-hosted-hedera' && !gateFile)) {
+    console.error('Usage: node runtime/checkout-http.ts DATABASE PORT (--challenge-only | --hosted-blocky402 [--readiness CONFIG] | --hosted-amnt [--readiness CONFIG] | --self-hosted-hedera --readiness CONFIG)');
     process.exitCode = 2;
   } else {
     try {
       const config = checkoutConfig(process.env);
-      const provider = optIn === '--hosted-amnt' ? 'amnt' : 'blocky402';
+      const provider = optIn === '--self-hosted-hedera' ? 'self-hosted-hedera' : optIn === '--hosted-amnt' ? 'amnt' : 'blocky402';
       let facilitator: Facilitator | null = null;
       const unsignedOnly = async () => { throw new Error('Unsigned challenge only'); };
       try { facilitator = challengeOnly ? { verify: unsignedOnly, settle: unsignedOnly } : configuredFacilitator(provider, config.feePayer); }

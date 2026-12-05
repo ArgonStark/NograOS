@@ -1,5 +1,6 @@
 import { isCanonicalAccountId } from './account-key.ts';
-import { amntFeePayer, amntPreflight, facilitatorPreflight } from './facilitator-discovery.ts';
+import { amntFeePayer, amntPreflight, facilitatorPreflight, privateFacilitatorPreflight } from './facilitator-discovery.ts';
+import { privateFacilitatorConfig } from './private-facilitator-config.ts';
 import { positiveTinybar } from './tinybar.ts';
 
 /**
@@ -13,7 +14,7 @@ import { positiveTinybar } from './tinybar.ts';
  *   signs, spends or sends a payment, and its financial test budget is 0 HBAR.
  */
 export type ReadinessState = 'unavailable' | 'advertised' | 'native_hbar_verified';
-export type Provider = 'blocky402' | 'amnt';
+export type Provider = 'blocky402' | 'amnt' | 'self-hosted-hedera';
 
 export interface OrderTerms {
   network?: unknown; asset?: unknown; recipient?: unknown; feePayer?: unknown;
@@ -54,6 +55,7 @@ export interface ReadinessOptions {
   retryDelayMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  privateFacilitator?: { origin: string; token: string };
 }
 
 const orderIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
@@ -96,7 +98,15 @@ export async function providerReadiness(options: ReadinessOptions) {
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) throw new RangeError('maxAttempts must be 1-5');
   if (!Number.isInteger(retryDelayMs) || retryDelayMs < 0 || retryDelayMs > 5000) throw new RangeError('retryDelayMs must be 0-5000');
   const expected = provider === 'amnt' ? amntFeePayer : options.expectedFeePayer;
-  const endpoint = provider === 'amnt' ? 'https://facilitator.amnt.io/supported' : 'https://api.blocky402.com/supported';
+  const local = provider === 'self-hosted-hedera';
+  let privateConfig: ReturnType<typeof privateFacilitatorConfig> | undefined;
+  if (local && isCanonicalAccountId(expected)) {
+    const config = options.privateFacilitator ? { NOGRA_PRIVATE_FACILITATOR_ORIGIN: options.privateFacilitator.origin,
+      NOGRA_PRIVATE_FACILITATOR_TOKEN: options.privateFacilitator.token } : process.env;
+    try { privateConfig = privateFacilitatorConfig(config, expected); } catch { /* Missing credentials fail closed. */ }
+  }
+  const endpoint = local ? (privateConfig ? privateConfig.origin + '/supported' : null)
+    : provider === 'amnt' ? 'https://facilitator.amnt.io/supported' : 'https://api.blocky402.com/supported';
   const started = now();
 
   const attempts: Attempt[] = [];
@@ -104,7 +114,8 @@ export async function providerReadiness(options: ReadinessOptions) {
   if (isCanonicalAccountId(expected)) {
     for (let n = 1; n <= maxAttempts; n++) {
       const at = now();
-      discovery = provider === 'amnt'
+      discovery = local ? (privateConfig ? await privateFacilitatorPreflight(privateConfig, read, timeoutMs)
+        : { status: 'private_facilitator_unconfigured' }) : provider === 'amnt'
         ? await amntPreflight(read, timeoutMs) : await facilitatorPreflight(expected, read, timeoutMs);
       attempts.push({ attempt: n, status: discovery.status, elapsed_ms: now() - at });
       if (!isTransient(discovery) || n === maxAttempts) break;
@@ -169,7 +180,7 @@ export async function providerReadiness(options: ReadinessOptions) {
   const follow_up: string[] = [];
   if (!advertised) follow_up.push(`Discovery ended as ${discovery.status}; rerun later or review the pin before any order.`);
   if (advertised && !verified) {
-    follow_up.push(provider === 'blocky402'
+    follow_up.push(local ? 'Verify the exact approved order through the authenticated loopback facilitator.' : provider === 'blocky402'
       ? 'Prove hosted access: a Blocky402 mainnet API key must be accepted by /verify (not requested here).'
       : 'Prove hosted acceptance of a native HBAR quote, recipient and memo by AMNT /verify (its public page describes USDC).');
     follow_up.push('Native HBAR acceptance needs one saved hosted /verify answer for a signed payment of this order; this report spends 0 HBAR and signs nothing.');

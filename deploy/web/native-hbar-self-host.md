@@ -28,3 +28,37 @@ node packages/payments/fixtures/hedera-self-host-discovery.mjs "$sdk_dir"
 ```
 
 The fixture checks the official runtime exposes Mainnet `exact` v2 with one matching signer, confirms the package's native HBAR asset constant and rejects a missing transaction without calling signer or Mirror callbacks. It does not construct a Hedera transaction. Before installing a provider adapter or opening its settlement gate, exercise a separate owner-authorized order with a current reserved worker, verify-only positive and rejection paths, recovery across repeated or ambiguous settlement responses, and an independently matching successful Mirror receipt. Public discovery, SDK registration and an anonymous provider feed remain below that gate.
+
+## Run the private implementation
+
+The implementation is in `packages/payments/self-hosted-x402`. Install the locked SDK beside the existing payments dependencies. The source branch adds no system units, service activation or public gateway changes.
+
+```sh
+npm ci --prefix packages/payments --ignore-scripts
+npm ci --prefix packages/payments/self-hosted-x402 --ignore-scripts
+npm test --prefix packages/payments/self-hosted-x402
+```
+
+Configure the existing `NOGRA_CHECKOUT_ORIGIN`, `NOGRA_CHECKOUT_RECIPIENT`, `NOGRA_CHECKOUT_FEE_PAYER` and `NOGRA_WORKER_PROFILE_SHA256` consistently across checkout and the facilitator. Set `NOGRA_PRIVATE_FACILITATOR_ORIGIN` to an explicit `http://127.0.0.1:PORT`, and provide the same private `NOGRA_PRIVATE_FACILITATOR_TOKEN` to both processes as 64 lowercase hex characters. The token authenticates all three private routes. Never proxy these routes through the public host.
+
+In `verify-only` mode, with an existing reviewed readiness file and the one order already approved for private verification, start the service:
+
+```sh
+NOGRA_PRIVATE_FACILITATOR_MODE=verify-only \
+  node packages/payments/self-hosted-x402/main.ts "$ORDERS_DB" "$READINESS_CONFIG"
+```
+
+Use the existing reserved extraction challenge in the original order database. The verify-only preflight accepts the wallet holder's saved proof file and writes a separate evidence file. The recorder retains the original proof and challenge fingerprints while keeping the underlying proof private:
+
+```sh
+node runtime/extraction-verify-preflight-cli.ts "$ORDERS_DB" "$ORDER_ID" self-hosted-hedera \
+  "$SIGNATURE_FILE" "$EVIDENCE_FILE" --private-verify
+```
+
+In a later owner-approved settlement phase, use `NOGRA_PRIVATE_FACILITATOR_MODE=settle-approved`, an owner-readable-only `NOGRA_PRIVATE_FACILITATOR_KEY_FILE` matching the pinned sponsor, and a distinct `NOGRA_PRIVATE_FACILITATOR_SETTLEMENT_DB` in a directory restricted to the service owner. Set `allowNewCheckout` and `verifyEvidenceFile` in the same reviewed readiness file, and select the new provider for the existing checkout service:
+
+```sh
+node runtime/checkout-http.ts "$ORDERS_DB" "$CHECKOUT_PORT" --self-hosted-hedera --readiness "$READINESS_CONFIG"
+```
+
+The listener reads the checkout database read-only. Settlement requires the original saved challenge, exact buyer proof, active worker reservation, approved order, verification evidence and original checkout claim. Its own SQLite claim survives restart and prevents a second submission. After an ambiguous response, leave the original attempt pending and use the existing independent Mirror reconciliation command. Turning off `allowNewCheckout` blocks new broadcasts while the buyer gateway can continue reading original receipts. Keep both ledgers for recovery.
