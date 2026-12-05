@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS supervisor_goals (
  id INTEGER PRIMARY KEY, goal TEXT NOT NULL, document TEXT, allowed TEXT NOT NULL,
  created INTEGER NOT NULL, deadline INTEGER NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS workspace_fixes (
+ mission INTEGER PRIMARY KEY REFERENCES supervisor_goals(id), project TEXT NOT NULL, filename TEXT NOT NULL,
+ report TEXT NOT NULL DEFAULT '{}', replacement TEXT
+);
 CREATE TABLE IF NOT EXISTS supervisor_agents (
  mission INTEGER NOT NULL REFERENCES supervisor_goals(id), ordinal INTEGER NOT NULL,
  tool TEXT NOT NULL, state TEXT NOT NULL, result TEXT, PRIMARY KEY (mission,ordinal)
@@ -184,7 +188,7 @@ def check_grants(grants, document):
         mission_inputs(tool, document)
 
 
-def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS):
+def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS, *, workspace=None):
     goal = bounded_text(goal, 2048)
     if document is not None:
         document = bounded_text(document, DOCUMENT_BYTES)
@@ -202,6 +206,8 @@ def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS):
         cursor = db.execute("INSERT INTO supervisor_goals(goal,document,allowed,created,deadline,status) "
                             "VALUES(?,?,?,?,?,'new')", (goal, document, json.dumps(allowed), now, now+lifetime))
         mission = cursor.lastrowid
+        if workspace is not None:
+            db.execute("INSERT INTO workspace_fixes(mission,project,filename) VALUES(?,?,?)", (mission, *workspace))
         record_event(db, mission, "created")
         db.execute("INSERT INTO supervisor_search(rowid,goal) VALUES(?,?)", (mission,goal))
     return snapshot(db, mission)
@@ -313,6 +319,11 @@ def execute_tool(tool, document):
 
 
 def resume(db, mission):
+    if db.execute("SELECT 1 FROM workspace_fixes WHERE mission=?", (mission,)).fetchone():
+        from workspace_fix import advance
+
+        advance(db, mission)
+        return snapshot(db, mission)
     with execution_lock(db, mission):
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -387,6 +398,9 @@ def dispatch(request):
     if not isinstance(request, dict) or request.get("version") != 1 or type(request["version"]) is not int:
         raise ValueError("Expected version 1.")
     method = request.get("method")
+    if isinstance(method, str) and method.startswith("workspace.fix."):
+        from workspace_fix import dispatch as dispatch_fix
+        return dispatch_fix(request)
     fields = {"create": {"goal","document","lifetime","allow_tools"}, "list": set(), "recall":{"query"},
               "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
               "tools.list": set()}

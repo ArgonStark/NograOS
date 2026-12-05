@@ -73,7 +73,7 @@ def generate(filename, goal, source):
     return candidate['replacement']
 
 
-def suggest(project, filename, goal):
+def suggest(project, filename, goal, *, expected_sources=None):
     if not isinstance(project, str) or not project.startswith('/') or '\0' in project:
         raise ValueError('Choose an absolute temporary project directory.')
     if not isinstance(filename, str) or not edits.NAME.fullmatch(filename):
@@ -84,6 +84,8 @@ def suggest(project, filename, goal):
         copy = Path(scratch)
         runner.snapshot(Path(project), copy)
         sources = edits.source_manifest(copy)
+        if expected_sources is not None and sources != expected_sources:
+            raise ValueError('The workspace changed after inspection.')
         original = (copy / filename).read_bytes()
         edits.lines(original)
     proposed = generate(filename, goal, original.decode('utf-8'))
