@@ -3,10 +3,10 @@ import capture from "./media/gnome-rc7-branded.webp?inline";
 const source = "https://github.com/ArgonStark/NograOS";
 
 export const verifiedBoot = {
-  candidate: "RC7",
-  report: source + "/blob/main/os/live/releases/rc7-22be99d.md",
+  candidate: "RC8",
+  report: source + "/blob/main/os/live/releases/rc8-efccf2e.md",
   platform: "Debian 13 · GNOME · amd64",
-  summary: "RC7 passed live boot, installation and restart from the installed disk with the ISO removed in BIOS and UEFI virtual machines.",
+  summary: "RC8 passed live boot, installation and restart from the installed disk with the ISO removed in BIOS and UEFI virtual machines. Physical boot testing is pending.",
 };
 
 // Keep the capture's own candidate label when the newest verified report changes.

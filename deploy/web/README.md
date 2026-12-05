@@ -25,6 +25,10 @@ the public `HEAD` length and checksum file, and require `206 Partial Content` fo
 `Range: bytes=0-63`. The returned bytes must match the verified ISO. Keep the public checksum
 file and the site link on the same release basename.
 
+In `releaseStatus.ts`, the download, verified boot report and screenshot each carry their own
+release label. Keep the existing download active while the next file is staged. Change the
+screenshot label only when the image file is replaced with evidence from that release.
+
 For a staging comparison, start the A2A directory on loopback with `node packages/a2a-service-directory/server.mjs --port 18771`. From the repository root, compare its reply with the built web catalog and exercise the buyer quote opt-in in disposable SQLite.
 
 ```sh
