@@ -1,7 +1,6 @@
 import { positiveInteger, record } from "./inferenceMarketData";
 
 export const HOSTED_CATALOG = "/market/hosted-models.json";
-export const hostedHaiku = "anthropic/claude-haiku-4.5";
 export interface HostedListing {
   hosted: true; key: string; id: string; name: string; kind: string; provider: "NograOS";
   contextTokens: number | null; inputPrice: string | null; outputPrice: string | null; observedAt: string;

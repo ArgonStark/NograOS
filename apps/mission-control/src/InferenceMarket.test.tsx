@@ -19,7 +19,7 @@ afterEach(() => vi.useRealTimers());
 
 it("shows the measured NograOS run and searchable external listings without activating a quote", async () => {
   const fetcher = vi.fn().mockResolvedValue(reply(catalog));
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
 
   const benchmark = within(await screen.findByRole("region", { name: "Measured local run" }));
@@ -71,7 +71,7 @@ it("uses one order and bearer for quote replay and a privately retrieved v2 resu
     });
     throw new Error("Unexpected traffic");
   });
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
 
   const quote = within(await screen.findByRole("region", { name: "NograOS quote session" }));
@@ -107,7 +107,7 @@ it("suppresses a malformed opt-in profile even when the catalog is available", a
   const corrupt = { ...inferenceQuoteCatalog, services: inferenceQuoteCatalog.services.map((service: { id: string }) =>
     service.id === "text-inference" ? { ...service, purchase_enabled: true } : service) };
   const fetcher = vi.fn().mockResolvedValue(reply(corrupt));
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
 
   expect(await screen.findByText(/catalog has no public quote form/)).toBeVisible();
@@ -126,7 +126,7 @@ it("keeps quote form limits and public worker observations aligned with the dedi
     return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
       purchase_enabled: false, worker: { state: "recent", valid_until_unix_s: expires } });
   });
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
 
   const quote = within(await screen.findByRole("region", { name: "NograOS quote session" }));
@@ -151,7 +151,7 @@ it("shows a fresh worker heartbeat separately from the disabled purchase", async
     return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
       purchase_enabled: false, worker: { state: "recent", valid_until_unix_s: Math.floor(Date.now() / 1000) + 10 } });
   });
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
 
   const note = within(await screen.findByRole("region", { name: "Worker heartbeat" }));
@@ -169,7 +169,7 @@ it("reports an unavailable worker without closing the quote form", async () => {
     return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
       purchase_enabled: false, worker: { state: "unavailable" } });
   });
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
   const note = within(await screen.findByRole("region", { name: "Worker heartbeat" }));
   expect(await note.findByText("Worker reported unavailable.")).toBeVisible();
@@ -178,7 +178,7 @@ it("reports an unavailable worker without closing the quote form", async () => {
 
 it("does not poll the heartbeat for a catalog without the dedicated pilot", async () => {
   const fetcher = vi.fn().mockResolvedValue(reply(catalog));
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   render(<InferenceMarket />);
   await screen.findByRole("region", { name: "Measured local run" });
   expect(screen.queryByRole("region", { name: "Worker heartbeat" })).toBeNull();
@@ -194,7 +194,7 @@ it("clears an expired heartbeat before the next refresh and stops polling extern
     return reply({ version: 1, service_id: "text-inference", model: "nogra-local", mode: "quote-only",
       purchase_enabled: false, worker: { state: "recent", valid_until_unix_s: expires } });
   });
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   await act(async () => { render(<InferenceMarket />); });
   expect(screen.getByText(/Worker observed until/)).toBeVisible();
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
@@ -211,7 +211,7 @@ it("honors the gateway Retry-After countdown without blocking the quote form", a
   vi.useFakeTimers();
   const fetcher = vi.fn(async (url: string) => url === "/contracts/services.json" ? reply(dedicatedCatalog())
     : new Response(null, { status: 429, headers: { "Retry-After": "60" } }));
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "/api/mainnet/inference/offer" ? Promise.resolve(new Response("",{status:503})) : url === HOSTED_CATALOG ? Promise.resolve(reply(hostedSample)) : (fetcher as (url: string, init: RequestInit) => Promise<Response>)(url, init));
   await act(async () => { render(<InferenceMarket />); });
   expect(screen.getByText(/Worker checks are paused/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Check worker" })).toBeDisabled();
@@ -240,8 +240,8 @@ it("unifies planned hosted models and local evidence under one search and one ve
   expect(planned.getByText("Planned hosted service")).toBeVisible();
   expect(planned.queryByRole("button")).toBeNull();
   fireEvent.change(search, { target: { value: "claude-haiku-4.5" } });
-  fireEvent.click(await screen.findByRole("button", { name: "Check hosted offer" }));
-  expect(await screen.findByText(/No active hosted Mainnet offer/)).toBeVisible();
+  expect(await screen.findByRole("region", { name: "Claude Haiku 4.5" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Request hosted quote" })).toBeNull();
   expect(fetcher.mock.calls.every(([url]) => url.startsWith("/"))).toBe(true);
   expect(document.body.innerText ?? document.body.textContent).not.toMatch(/openrouter/i);
 });

@@ -26,55 +26,6 @@ function AgentPrompt({ network, text }: { network: string; text: string }) {
   </details>;
 }
 
-const hostedOfferPath = "/api/mainnet/inference/offer";
-const hostedPrompt = `Read https://nograos.com/api/mainnet/inference/offer. Continue only if the offer is available, unexpired, and specifies hedera:mainnet, asset 0.0.0 and the hosted Claude Haiku 4.5 model. Ask for my approved prompt, buyer account, output limit and tinybar ceiling. Explain that hosted prompts may be processed by external inference providers. Generate a fresh mn_ order ID and a private random 32-byte lowercase hex bearer. POST JSON to the same-origin quote_url with Authorization: Bearer and these fields: version 2, service_id text-inference, network hedera:mainnet, asset 0.0.0, model (use the exact alias returned by the offer), order_id, buyer_account, prompt, max_output_tokens (1–256) and max_amount_atomic (decimal string). Read the unsigned x402 challenge with an empty POST to the returned payment_url and the bearer. Verify the origin, order memo, amount, fee payer, recipient and expiry and show me the terms. Ask before signing with my Mainnet wallet. After one authorized payment, use the same bearer and result_url to recover the result. If confirmation or delivery is pending, check the existing order. Report the returned output digest and settled transaction ID.`;
-
-export function HostedOffer() {
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<"idle" | "reading" | "unavailable" | "available">("idle");
-  const [price, setPrice] = useState("");
-  const [validUntil, setValidUntil] = useState(0);
-  useEffect(() => {
-    if (!attempt) return;
-    const controller = new AbortController();
-    let expiry: number | undefined;
-    async function read() {
-      try {
-        const response = await fetch(hostedOfferPath, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-          mode: "same-origin", credentials: "omit", redirect: "error", cache: "no-store" });
-        const data = await boundedJson(response, 16 * 1024);
-        if (typeof data !== "object" || !data || Array.isArray(data)) throw new Error("Unavailable offer");
-        const offer = data as Record<string, unknown>;
-        if (offer.version !== 1 || offer.network !== "hedera:mainnet" || offer.asset !== "0.0.0" || offer.service_id !== "text-inference"
-          || typeof offer.model !== "string" || !/^[a-z0-9][a-z0-9._/-]{0,127}$/.test(offer.model) || offer.upstream_model !== "anthropic/claude-haiku-4.5" || offer.available !== true
-          || offer.quote_url !== `${location.origin}/api/mainnet/inference/quotes` || typeof offer.amount_atomic !== "string"
-          || !/^[1-9][0-9]{0,18}$/.test(offer.amount_atomic) || BigInt(offer.amount_atomic) > 9223372036854775807n
-          || typeof offer.recipient !== "string" || !/^0\.0\.[1-9][0-9]*$/.test(offer.recipient)
-          || typeof offer.fee_payer !== "string" || !/^0\.0\.[1-9][0-9]*$/.test(offer.fee_payer) || offer.recipient === offer.fee_payer
-          || typeof offer.price_valid_until_unix_s !== "number" || !Number.isSafeInteger(offer.price_valid_until_unix_s)) throw new Error("Unavailable offer");
-        const expiryMs = offer.price_valid_until_unix_s * 1000;
-        const remaining = expiryMs - Date.now();
-        if (remaining <= 0 || remaining > 900000) throw new Error("Invalid price window");
-        if (controller.signal.aborted) return;
-        setPrice(hbar(offer.amount_atomic)); setValidUntil(expiryMs); setState("available");
-        expiry = window.setTimeout(() => setState("unavailable"), remaining);
-      } catch { if (!controller.signal.aborted) setState("unavailable"); }
-    }
-    void read();
-    return () => { controller.abort(); window.clearTimeout(expiry); };
-  }, [attempt]);
-  return <article className="market-card"><h3>Hedera Mainnet · Hosted text inference</h3>
-    <p>Check the current NograOS price and availability for Claude Haiku 4.5. Hosted prompts may be processed by external inference providers.</p>
-    <div><button className="btn btn-quiet" type="button" disabled={state === "reading"}
-      onClick={() => { setState("reading"); setAttempt(n => n + 1); }}>Check hosted offer</button></div>
-    {state === "reading" && <p role="status">Checking Mainnet availability…</p>}
-    {state === "unavailable" && <p role="status">No active hosted Mainnet offer could be verified.</p>}
-    {state === "available" && <><p role="status">Last offered price {price}. Price expires at {new Date(validUntil).toLocaleTimeString()}.</p>
-      <div className="market-links"><a href={hostedOfferPath}>Hosted offer terms</a></div>
-      <AgentPrompt network="Hosted Mainnet" text={hostedPrompt} /></>}
-  </article>;
-}
-
 function MarketReceipts() {
   const [report, setReport] = useState<MarketRevenue | null>(null);
   const [failed, setFailed] = useState(false);
@@ -134,7 +85,10 @@ export function MarketBuyerGuide() {
           <div className="market-links"><a href="/api/testnet/json/offer">Live Testnet offer</a><a href={testnetGuide}>Buyer API instructions</a></div>
           <AgentPrompt network="Testnet" text={testnetPrompt} />
         </article>
-        <HostedOffer />
+        <article className="market-card"><h3>Hedera Mainnet · Hosted text inference</h3>
+          <p>Choose an available NograOS model to see the HBAR price, recipient and payment channel. The inference catalog also recovers private orders.</p>
+          <div className="market-links"><a href="?view=inference">Browse hosted Mainnet services</a></div>
+        </article>
       </div>
     </section>
   </div>;

@@ -142,3 +142,8 @@
   .inference-hero { padding: 18px; }
   .inference-hero-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.hosted-offer-check { margin-block: 12px; }
+.hosted-checkout { margin-block: 18px; background: white; scroll-margin-top: 15px; }
+.hosted-checkout h2 { font-size: 1.15rem; }
+.hosted-checkout > button, .hosted-checkout form > button { justify-self: start; }
+.hosted-checkout code { overflow-wrap: anywhere; }
