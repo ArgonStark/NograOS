@@ -165,6 +165,43 @@ The `service.discover` socket method accepts one `query` field. The installed No
 
 A `listed` report labels the shortlist `registry_advertised`. Capabilities, protocol endpoints and payment metadata are the listings’ claims; endpoint reachability, service availability and pricing require separate evidence. An `empty` report carries an empty list. An `unavailable` report has a null shortlist, a reason and CLI exit 1. Only the explicit query is sent; mission history, goals, documents and wallet data are outside this method. The tool list identifies this read as owner-scoped. [HOL search API](https://hol.org/docs/registry-broker/search/)
 
+### Read model readiness and saved mission checkpoints
+
+GNOME clients and the shell use the owner socket for both reads. To check a configured
+model and search mission goals, run:
+
+```sh
+nogra-shell model-status --output-tokens 256
+nogra-shell memory-search 'maintenance review'
+```
+
+The version 1 `model.status` RPC accepts the optional integer `output_tokens` (1–256,
+default 256). It checks the existing pinned GGUF, loopback model profile, observed idle slot,
+reservation lock and host/cgroup headroom for the probing process. Configure
+`NOGRA_AGENT_GGUF` and optionally `NOGRA_AGENT_MODEL_PORT` in the user service environment.
+A ready result carries `model_id`, `profile_sha256`, `ready_slots`, `context_tokens`,
+`reserved_output_tokens` and `max_prompt_tokens`. With a measured 4096-token slot and a
+256-token reserve the prompt ceiling is 3840. The probe performs no inference. It checks
+availability on demand and releases the slot check immediately. It does not measure a
+mission's actual token use. When unavailable the context, prompt ceiling and ready-slot
+count are null; `reason` identifies the failed check (CLI exit 1). The optional `memory`
+object retains byte quantities from the capacity probe, including measured host availability
+and the benchmark's required bytes.
+
+The version 1 `memory.search` RPC accepts one explicit `query` (up to 512 UTF-8 bytes).
+It opens the owner's SQLite database read-only and returns up to 20 matching goals from
+newest to oldest. Indexed supervisor goals use a quoted FTS phrase. Legacy terminal requests
+and supervisor goals without index rows use a case-folded literal substring. Both histories
+may have mission 1: retain the pair `(source, mission_id)`. Each match includes the private goal,
+status, creation time and a `checkpoint` with `last_event_seq` and ordered child readings.
+An absent event cursor or an unrecorded child state is null. A retry can add new events while
+keeping completed child results intact. Attachments are outside the search. Stored summary
+results can contain a private excerpt; render them only in the owner's session.
+
+Run the fixture suite with `python3 -B -m unittest discover -s workers/local`.
+On the configured Linux owner host, set `NOGRA_MODEL_STATUS_SMOKE=1` to include the actual
+loopback profile and disconnected-port shell checks.
+
 ### Select a local model context
 
 From the repository root on x86-64 Linux, use the same user and resource limits as the local model. Supply the absolute path passed to `llama-server -m`. The command probes its loopback port and prints one JSON object. The first example checks the full measured extraction budget. The second explicitly requests the measured 4K context with a smaller output reserve.
@@ -237,40 +274,3 @@ nogra-shell workspace-suggest "$project" project.py 'Correct the off-by-one erro
 Save the JSON outside the temporary project. Only the selected filename, its source and the owner's goal enter the local model prompt. The helper also hashes the project's eligible source files locally to detect changes during generation. The result includes the complete proposed replacement, unified diff, base SHA and proposal SHA. Read the diff, including any newline changes. Use the existing approval command above only after reviewing the proposal. To preserve the returned replacement byte-for-byte, `jq -j '.replacement' suggestion.json` writes it to standard output without appending a newline. On an installed system the approval helper is at `/usr/local/lib/nogra/workspace_change.py`.
 
 An unavailable model, conflicting workspace snapshot, over-budget prompt, unfinished response, invalid Python or unchanged replacement ends the request. Suggestion generation has no apply or test step. The owner chooses whether to approve and test a new copy.
-
-### Read model readiness and saved mission checkpoints
-
-GNOME clients and the shell use the owner socket for both reads. To check a configured
-model and search mission goals, run:
-
-```sh
-nogra-shell model-status --output-tokens 256
-nogra-shell memory-search 'maintenance review'
-```
-
-The version 1 `model.status` RPC accepts the optional integer `output_tokens` (1–256,
-default 256). It checks the existing pinned GGUF, loopback model profile, observed idle slot,
-reservation lock and host/cgroup headroom for the probing process. Configure
-`NOGRA_AGENT_GGUF` and optionally `NOGRA_AGENT_MODEL_PORT` in the user service environment.
-A ready result carries `model_id`, `profile_sha256`, `ready_slots`, `context_tokens`,
-`reserved_output_tokens` and `max_prompt_tokens`. With a measured 4096-token slot and a
-256-token reserve the prompt ceiling is 3840. The probe performs no inference. It checks
-availability on demand and releases the slot check immediately. It does not measure a
-mission's actual token use. When unavailable the context, prompt ceiling and ready-slot
-count are null; `reason` identifies the failed check (CLI exit 1). The optional `memory`
-object retains byte quantities from the capacity probe, including measured host availability
-and the benchmark's required bytes.
-
-The version 1 `memory.search` RPC accepts one explicit `query` (up to 512 UTF-8 bytes).
-It opens the owner's SQLite database read-only and returns up to 20 matching goals from
-newest to oldest. Indexed supervisor goals use a quoted FTS phrase. Legacy terminal requests
-and supervisor goals without index rows use a case-folded literal substring. Both histories
-may have mission 1: retain the pair `(source, mission_id)`. Each match includes the private goal,
-status, creation time and a `checkpoint` with `last_event_seq` and ordered child readings.
-An absent event cursor or an unrecorded child state is null. A retry can add new events while
-keeping completed child results intact. Attachments are outside the search. Stored summary
-results can contain a private excerpt; render them only in the owner's session.
-
-Run the fixture suite with `python3 -B -m unittest discover -s workers/local`.
-On the configured Linux owner host, set `NOGRA_MODEL_STATUS_SMOKE=1` to include the actual
-loopback profile and disconnected-port shell checks.
