@@ -84,6 +84,25 @@ def budget_text(stages):
     return "\n\n".join(sections)
 
 
+
+def graph_connectors(start, branches, end):
+    """Return the two cubic paths for each visible, measured branch."""
+    def edge(origin, target):
+        middle = (origin[0] + target[0]) / 2
+        return origin, (middle, origin[1]), (middle, target[1]), target
+
+    def left(rect):
+        x, y, _w, h = rect
+        return x, y + h / 2
+
+    def right(rect):
+        x, y, w, h = rect
+        return x + w, y + h / 2
+
+    return [segment for branch in branches for segment in
+            (edge(right(start), left(branch)), edge(right(branch), left(end)))]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mission-id", type=int, help="open the exact mission ID returned by nogra-shell")
@@ -92,6 +111,11 @@ def main(argv=None):
         parser.error("invalid mission ID")
     import gi
     gi.require_version("Gtk", "3.0")
+    try:
+        gi.require_foreign("cairo")
+        cairo_available = True
+    except ImportError:
+        cairo_available = False
     from gi.repository import Gio, GLib, Gtk, Pango
     from model_memory_view import model_memory_window
 
@@ -107,9 +131,9 @@ def main(argv=None):
         window.set_size_request(760, 500)
         style_window(window, Gtk, subtitle="Private supervisor")
         split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        split.set_position(224)
+        split.set_position(212)
         window.add(split)
-        sidebar = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-sidebar")
+        sidebar = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5), "nogra-sidebar")
         split.pack1(sidebar, resize=False, shrink=False)
         layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, margin=18)
         split.pack2(layout, resize=True, shrink=True)
@@ -151,10 +175,23 @@ def main(argv=None):
             sidebar.pack_start(styled(button, "nogra-nav"), False, False, 0)
             return button
 
-        mission_nav = styled(navigation(Gtk.Button(), "Missions", "view-list-symbolic"), "nogra-nav-active")
-        owner_info = navigation(Gtk.Button(), "Core", "preferences-system-symbolic")
+        mission_nav = styled(navigation(Gtk.Button(), "Mission Control", "view-grid-symbolic"), "nogra-nav-active")
+        graph_nav = navigation(Gtk.Button(), "Agent graph", "view-list-tree-symbolic")
+        shell_nav = navigation(Gtk.Button(), "Nogra Shell", "utilities-terminal-symbolic")
+
+        def open_shell(_button):
+            try:
+                launcher = Gio.DesktopAppInfo.new("nogra-agent-terminal.desktop")
+                if launcher and launcher.launch([], None):
+                    return
+            except (TypeError, GLib.Error):
+                pass
+            show_notice(notice, "The installed Nogra Shell launcher is unavailable.")
+
+        shell_nav.connect("clicked", open_shell)
+        owner_info = navigation(Gtk.Button(), "System", "preferences-system-symbolic")
         owner_info.set_tooltip_text("Model & Memory")
-        for route, name, icon in (("market", "Market", "system-software-install-symbolic"),
+        for route, name, icon in (("market", "Marketplace", "system-software-install-symbolic"),
                                   ("wallet", "Wallet", "wallet-symbolic"),
                                   ("identity", "Identity", "avatar-default-symbolic")):
             route_button = navigation(Gtk.Button(), name, icon)
@@ -205,49 +242,58 @@ def main(argv=None):
 
         detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         layout.pack_start(scroll(detail), True, True, 0)
-        overview = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-status-card")
+        overview = Gtk.Box(spacing=10)
         detail.pack_start(overview, False, False, 0)
-        mission_heading = Gtk.Box(spacing=5)
-        header_row = Gtk.Box(spacing=13)
-        overview.pack_start(header_row, False, False, 0)
+        hero = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), "nogra-status-card")
+        hero.set_halign(Gtk.Align.FILL)
+        hero.set_hexpand(True)
+        overview.pack_start(hero, True, True, 0)
         marker = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "nogra-mission-marker")
-        marker.set_valign(Gtk.Align.CENTER)
+        marker.set_halign(Gtk.Align.CENTER)
         marker.set_size_request(58, 58)
         mission_icon = Gtk.Image.new_from_icon_name("view-grid-symbolic", Gtk.IconSize.DND)
         marker.set_center_widget(mission_icon)
-        header_row.pack_start(marker, False, False, 0)
-        overview_title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        overview_title.set_valign(Gtk.Align.CENTER)
-        header_row.pack_start(overview_title, True, True, 0)
-        overview_title.pack_start(mission_heading, False, False, 0)
+        hero.pack_start(marker, False, False, 0)
+        mission_heading = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        hero.pack_start(mission_heading, False, False, 0)
         mission_ref = styled(label(), "nogra-muted")
-        mission_heading.pack_start(mission_ref, True, True, 0)
+        mission_heading.pack_start(mission_ref, False, False, 0)
         mission_status = styled(label(), "nogra-status")
         mission_status.set_no_show_all(True)
-        mission_heading.pack_end(mission_status, False, False, 0)
+        mission_heading.pack_start(mission_status, False, False, 0)
         goal = styled(label(wrap=True, selectable=True), "nogra-goal")
-        overview_title.pack_start(goal, False, False, 0)
+        goal.set_xalign(0.5)
+        goal.set_justify(Gtk.Justification.CENTER)
+        goal.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        goal.set_max_width_chars(40)
+        hero.pack_start(goal, False, False, 0)
         scope = styled(label(wrap=True, selectable=True), "nogra-muted")
-        overview_title.pack_start(scope, False, False, 0)
+        scope.set_xalign(0.5)
+        scope.set_justify(Gtk.Justification.CENTER)
+        scope.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        hero.pack_start(scope, False, False, 0)
 
-        facts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
-                            row_spacing=8, min_children_per_line=2, max_children_per_line=4)
+        facts = Gtk.Grid(row_spacing=7, column_spacing=7, column_homogeneous=True, row_homogeneous=True)
         overview.pack_start(facts, False, False, 0)
 
-        def fact(title):
-            column = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "nogra-fact")
-            column.set_size_request(106, -1)
-            facts.add(column)
-            column.get_parent().set_can_focus(False)
-            column.pack_start(caption(Gtk, title), False, False, 0)
+        def fact(title, icon, index):
+            tile = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), "nogra-fact")
+            tile.set_size_request(100, -1)
+            facts.attach(tile, index % 2, index // 2, 1, 1)
+            header = Gtk.Box(spacing=5)
+            header.pack_start(styled(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), "nogra-fact-icon"),
+                              False, False, 0)
+            header.pack_start(caption(Gtk, title), False, False, 0)
+            tile.pack_start(header, False, False, 0)
             value = styled(label("—", wrap=True), "nogra-section-title")
-            column.pack_start(value, False, False, 0)
+            value.set_max_width_chars(18)
+            tile.pack_start(value, False, False, 0)
             return value
 
-        participants = fact("Agents")
-        capabilities = fact("Granted tools")
-        privacy = fact("External data")
-        spending = fact("Spent / budget")
+        participants = fact("Agents", "system-users-symbolic", 0)
+        capabilities = fact("Granted tools", "applications-system-symbolic", 1)
+        privacy = fact("External data", "changes-prevent-symbolic", 2)
+        spending = fact("Spent / budget", "wallet-symbolic", 3)
         controls = Gtk.Box(spacing=8)
         resume = styled(Gtk.Button.new_with_label("Run / resume"), "nogra-primary")
         cancel = Gtk.Button.new_with_label("Cancel mission")
@@ -261,11 +307,49 @@ def main(argv=None):
         detail.pack_start(tabs, True, True, 0)
         graph_page = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8), "nogra-tab-content")
         tabs.append_page(graph_page, label("Agent graph"))
-        flow_panel = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "nogra-flow")
-        flow = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        flow_panel = styled(Gtk.Overlay(), "nogra-flow")
+        flow = Gtk.Box(spacing=34, halign=Gtk.Align.CENTER, margin=9)
         flow.get_accessible().set_name("Mission flow")
-        flow_panel.pack_start(flow, False, False, 0)
+        flow_panel.add(flow)
+        canvas = Gtk.DrawingArea()
+        flow_panel.add_overlay(canvas)
+        flow_panel.set_overlay_pass_through(canvas, True)
+        canvas.set_can_focus(False)
+        vertices = []
         graph_page.pack_start(flow_panel, False, False, 0)
+
+        def draw_connectors(area, context):
+            width, height = area.get_allocated_width(), area.get_allocated_height()
+
+            def bounds(widget):
+                point = widget.translate_coordinates(area, 0, 0)
+                if point is None or (len(point) == 3 and not point[0]):
+                    return None
+                return (*point[-2:], widget.get_allocated_width(), widget.get_allocated_height())
+
+            boxes = [bounds(widget) for widget in vertices]
+            boxes = [box for box in boxes if box is not None]
+            context.set_source_rgba(0.58, 0.65, 0.86, 0.22)
+            for x in range(7, width, 15):
+                for y in range(7, height, 15):
+                    if not any(px <= x < px + w and py <= y < py + h for px, py, w, h in boxes):
+                        context.rectangle(x, y, 1.4, 1.4)
+            context.fill()
+            if len(boxes) < 3 or len(boxes) != len(vertices):
+                return False
+            context.set_line_width(1.7)
+            for index, (origin, control_in, control_out, target) in enumerate(graph_connectors(
+                    boxes[0], boxes[1:-1], boxes[-1])):
+                color = (0.50, 0.65, 1.0, 0.8) if index % 2 == 0 else (0.65, 0.69, 0.99, 0.75)
+                context.set_source_rgba(*color)
+                context.move_to(*origin)
+                context.curve_to(*control_in, *control_out, *target)
+                context.stroke()
+            return False
+
+        if cairo_available:
+            canvas.connect("draw", draw_connectors)
+        graph_nav.connect("clicked", lambda _button: tabs.set_current_page(0))
         graphs = Gtk.TreeStore(str, str, str, str)
         graph = Gtk.TreeView(model=graphs, enable_search=False)
         graph.get_accessible().set_name("Agent graph")
@@ -338,8 +422,10 @@ def main(argv=None):
         def clear_detail(message):
             agents.clear()
             graphs.clear()
+            vertices.clear()
             for node in flow.get_children():
                 flow.remove(node)
+            canvas.queue_draw()
             mission_ref.set_text("")
             mission_status.hide()
             goal.set_text(message)
@@ -396,15 +482,12 @@ def main(argv=None):
                 card.pack_start(styled(label(subtitle, wrap=True), "nogra-muted"), False, False, 0)
                 return card
 
-            def edge():
-                arrow = styled(label("→"), "nogra-flow-edge")
-                arrow.set_valign(Gtk.Align.CENTER)
-                return arrow
-
-            flow.pack_start(node("Goal", "Supervisor"), False, False, 0)
-            flow.pack_start(edge(), False, False, 0)
+            start = node("Goal", "Supervisor")
+            target = node("Result", state)
+            vertices.append(start)
+            flow.pack_start(start, False, False, 0)
             roles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            roles.set_size_request(198, -1)
+            roles.set_size_request(170, -1)
             flow.pack_start(roles, True, True, 0)
             if not branches:
                 roles.pack_start(node("Agents", "None assigned"), False, False, 0)
@@ -413,6 +496,8 @@ def main(argv=None):
                 role = label(child["role"])
                 role.set_ellipsize(Pango.EllipsizeMode.END)
                 body = Gtk.Box(spacing=7)
+                body.pack_start(Gtk.Image.new_from_icon_name("applications-system-symbolic", Gtk.IconSize.MENU),
+                                False, False, 0)
                 body.pack_start(role, True, True, 0)
                 badge = styled(label(), "nogra-status")
                 child_state = child["status"]
@@ -423,12 +508,14 @@ def main(argv=None):
                 button.get_accessible().set_name(f"Inspect agent {child['role']}")
                 button.connect("clicked", lambda _button, selected=row: graph.get_selection().select_iter(selected))
                 roles.pack_start(button, False, False, 0)
+                vertices.append(button)
             if len(branches) > 3:
                 remaining = len(branches) - 3
                 roles.pack_start(styled(label(f"+{remaining} in agent list"), "nogra-muted"), False, False, 0)
-            flow.pack_end(node("Result", state), False, False, 0)
-            flow.pack_end(edge(), False, False, 0)
+            flow.pack_end(target, False, False, 0)
+            vertices.append(target)
             flow.show_all()
+            canvas.queue_draw()
 
         def selected_child(selection):
             model, row = selection.get_selected()

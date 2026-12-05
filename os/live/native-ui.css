@@ -1,9 +1,10 @@
 /* Keep these colors scoped to NograOS application windows. */
 @define-color nogra_background #0f172a;
+@define-color nogra_lavender #a5b4fc;
 @define-color nogra_panel #131c30;
 @define-color nogra_sidebar #0b1120;
 @define-color nogra_border #334155;
-@define-color nogra_text #eef3fb;
+@define-color nogra_text #e5e7eb;
 @define-color nogra_muted #a9b6ca;
 @define-color nogra_focus #8fc1ff;
 @define-color nogra_blue #3b82f6;
@@ -76,23 +77,23 @@
 .nogra-native .nogra-status-card {
   color: @nogra_text;
   background-color: @nogra_card;
-  background-image: linear-gradient(120deg, alpha(@nogra_blue, 0.18), alpha(@nogra_indigo, 0.12) 55%, @nogra_card);
-  border: 1px solid alpha(@nogra_indigo, 0.6);
+  background-image: radial-gradient(ellipse at top, #223352, #171f33 55%, @nogra_card);
+  border: 1px solid @nogra_border;
   border-radius: 14px;
   padding: 16px;
 }
 
-.nogra-native .nogra-status-card .nogra-fact {
-  background-color: alpha(@nogra_background, 0.7);
-  border: 1px solid alpha(@nogra_border, 0.8);
-  border-radius: 9px;
-  padding: 8px 10px;
+.nogra-native .nogra-fact {
+  color: @nogra_text;
+  background-color: @nogra_panel;
+  background-image: linear-gradient(140deg, #1d2b45, @nogra_panel);
+  border: 1px solid @nogra_border;
+  border-radius: 10px;
+  padding: 10px;
 }
 
-.nogra-native .nogra-status-card flowbox,
-.nogra-native .nogra-status-card flowboxchild {
-  background-color: transparent;
-  padding: 0;
+.nogra-native .nogra-fact-icon {
+  color: @nogra_lavender;
 }
 
 .nogra-native button {
@@ -344,21 +345,17 @@
 .nogra-native .nogra-flow {
   background-color: #101827;
   border: 1px solid @nogra_border;
-  border-radius: 9px;
-  padding: 8px;
+  border-radius: 10px;
+  padding: 5px;
 }
 
 .nogra-native .nogra-flow-node {
   background-color: #1c283b;
+  background-image: linear-gradient(145deg, #25344d, #172034);
   border: 1px solid #3b4c68;
-  border-radius: 8px;
-  padding: 7px;
+  border-radius: 9px;
+  padding: 8px;
   min-width: 62px;
-}
-
-.nogra-native .nogra-flow-edge {
-  color: #94a8ef;
-  font-size: 15pt;
 }
 
 .nogra-native button.nogra-flow-agent {
@@ -368,4 +365,39 @@
 
 .nogra-native button.nogra-flow-agent:hover {
   border-color: #657fca;
+}
+
+
+.nogra-native .nogra-section-nav {
+  border: 0;
+  background-color: @nogra_sidebar;
+}
+
+.nogra-native .nogra-section-nav row {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.nogra-native .nogra-section-nav row:selected {
+  color: @nogra_text;
+  background-image: linear-gradient(110deg, #203b6a, #302a62);
+  border-color: #6366f1;
+}
+
+.nogra-native .nogra-service-card {
+  background-image: linear-gradient(140deg, #1d2b45, @nogra_panel);
+  border-color: @nogra_border;
+  border-radius: 10px;
+  padding: 9px;
+}
+
+.nogra-native .nogra-service-card:checked {
+  border-color: @nogra_indigo;
+  background-image: linear-gradient(140deg, #203b6a, #302a62);
+}
+
+.nogra-native .nogra-service-card:disabled {
+  color: @nogra_muted;
+  background-image: none;
 }

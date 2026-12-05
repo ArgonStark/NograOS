@@ -83,7 +83,7 @@ def create_window():
 
     services = json.loads((LIB/'market-services.json').read_text())['services']
     window = Gtk.Window(title='NograOS Inference Market')
-    window.set_default_size(720, 660)
+    window.set_default_size(892, 690)
     Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
     style_window(window, Gtk)
     scroll = Gtk.ScrolledWindow()
@@ -121,20 +121,44 @@ def create_window():
 
     heading = Gtk.Box(spacing=10)
     heading.pack_start(brand_mark(Gtk, 36), False, False, 0)
-    label(heading, 'Inference Market', 'nogra-heading')
+    label(heading, 'Marketplace', 'nogra-heading')
     winbox.pack_start(heading, False, False, 0)
 
     catalog = panel()
-    label(catalog, 'Installed services', 'nogra-section-title')
-    picker = Gtk.Box(spacing=8)
-    catalog.pack_start(picker, False, False, 0)
-    selector = Gtk.ComboBoxText()
-    selector.get_accessible().set_name('Installed services')
-    for service in services:
-        selector.append(service['id'], service['id'])
-    picker.pack_start(selector, True, True, 0)
+    head = Gtk.Box(spacing=8)
+    catalog.pack_start(head, False, False, 0)
+    label(head, 'Installed services', 'nogra-section-title')
     local = Gtk.Button(label='Open local Agent Terminal')
-    picker.pack_start(local, False, False, 0)
+    head.pack_end(local, False, False, 0)
+    picker = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
+                         row_spacing=8, min_children_per_line=1, max_children_per_line=3)
+    picker.get_accessible().set_name('Installed services')
+    catalog.pack_start(picker, False, False, 0)
+    names = {
+        'evidence-extraction': ('Evidence extraction', 'text-x-generic-symbolic', 'Quote pilot'),
+        'csv-to-records': ('CSV to records', 'view-grid-symbolic', 'Local tool'),
+        'text-inference': ('Text inference', 'applications-science-symbolic', 'Local model'),
+    }
+    cards = {}
+    group = None
+    for service in services:
+        key = service['id']
+        title, icon, mode = names.get(key, (key, 'application-x-executable-symbolic', 'Installed service'))
+        card = styled(Gtk.RadioButton.new_from_widget(group), 'nogra-service-card')
+        card.set_mode(False)
+        card.set_size_request(154, -1)
+        card.get_accessible().set_name(key)
+        cards[key] = card
+        group = card
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        pictogram = styled(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DND), 'nogra-fact-icon')
+        pictogram.set_halign(Gtk.Align.START)
+        content.pack_start(pictogram, False, False, 0)
+        label(content, title, 'nogra-section-title')
+        label(content, mode, 'nogra-muted')
+        card.add(content)
+        picker.add(card)
+        card.get_parent().set_can_focus(False)
     details = label(catalog, '', 'nogra-muted')
 
     form = panel()
@@ -201,8 +225,9 @@ def create_window():
     resume.set_sensitive(last is not None)
     retry_mission.set_sensitive(last_mission is not None)
 
-    def selected(*_):
-        service = next(item for item in services if item['id'] == selector.get_active_id())
+    def selected(card, service):
+        if not card.get_active():
+            return
         terms = service.get('public_quote') or {}
         can_quote = (service['id'] == 'evidence-extraction' and terms.get('mode') == 'quote-only'
                      and terms.get('url') == ORIGIN + '/api/quotes')
@@ -273,7 +298,7 @@ def create_window():
         busy = True
         form.set_sensitive(False)
         inference.set_sensitive(False)
-        selector.set_sensitive(False)
+        picker.set_sensitive(False)
         status.set_text(pending)
 
         def complete(message):
@@ -284,7 +309,7 @@ def create_window():
             status.set_text(message)
             form.set_sensitive(True)
             inference.set_sensitive(True)
-            selector.set_sensitive(True)
+            picker.set_sensitive(True)
             resume.set_sensitive(last is not None)
             last_mission = economic_mission.latest(root)
             retry_mission.set_sensitive(last_mission is not None)
@@ -317,10 +342,19 @@ def create_window():
     submit.connect('clicked', run)
     resume.connect('clicked', run, True)
     local.connect('clicked', open_agent)
-    selector.connect('changed', selected)
+    for service in services:
+        cards[service['id']].connect('toggled', selected, service)
     window.connect('destroy', mark_closed)
     window.show_all()
-    selector.set_active_id('evidence-extraction')
+    if services:
+        default = next((service for service in services if service['id'] == 'evidence-extraction'), services[0])
+        card = cards[default['id']]
+        card.set_active(True)
+        selected(card, default)
+    else:
+        form.hide()
+        inference.hide()
+        status.set_text('No installed services.')
     return window
 
 

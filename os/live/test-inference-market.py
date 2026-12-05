@@ -78,11 +78,14 @@ def main():
             if isinstance(widget, Gtk.Container):
                 for child in widget.get_children(): inspect(child)
         inspect(window)
-        selector, = [w for w in widgets if isinstance(w, Gtk.ComboBoxText)]
+        selector, = [w for w in widgets if isinstance(w, Gtk.FlowBox)
+                     and w.get_accessible().get_name() == 'Installed services']
+        cards = {w.get_accessible().get_name(): w for w in widgets if isinstance(w, Gtk.RadioButton)}
+        assert {'evidence-extraction', 'csv-to-records', 'text-inference'} <= cards.keys()
         submit, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Request price']
         retry, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Retry last saved request']
-        selector.set_active_id('csv-to-records'); assert not submit.is_visible()
-        selector.set_active_id('evidence-extraction'); assert submit.is_visible()
+        cards['csv-to-records'].clicked(); assert not submit.is_visible()
+        cards['evidence-extraction'].clicked(); assert submit.is_visible()
         question, = [w for w in widgets if type(w) is Gtk.Entry and w.get_text() == '']
         question.set_text('When does the workshop open?')
         text, = [w for w in widgets if isinstance(w, Gtk.TextView) and w.is_visible()]
@@ -105,7 +108,7 @@ def main():
             assert '4,200 tinybar (0.00004200 HBAR)' in status and 'capacity is unavailable' in status
             assert click(retry) == status and len(seen) == 2 and seen[0] == seen[1]
         print('GTK from installed desktop entry:', status, '\nPrivate session 0600; order 0600; directory 0700.')
-        selector.set_active_id('text-inference')
+        cards['text-inference'].clicked()
         assert not submit.is_visible() and not retry.is_visible()
         execute, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Run mission']
         assert execute.is_visible()
@@ -120,7 +123,7 @@ def main():
             assert 'READY' in result and 'output tokens' in result
             print('GTK local model:', result)
         assert len(list(Path(state).rglob('session.json'))) == 1
-        selector.set_active_id('csv-to-records'); assert not execute.is_visible()
+        cards['csv-to-records'].clicked(); assert not execute.is_visible()
         window.destroy()
 
 

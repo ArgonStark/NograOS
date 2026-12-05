@@ -9,6 +9,7 @@ xdg-utils
 python3
 bubblewrap
 python3-gi
+python3-gi-cairo
 gir1.2-gtk-3.0
 fonts-inter
 libglib2.0-bin
