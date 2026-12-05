@@ -153,6 +153,15 @@ Open **NograOS Inference Market** from GNOME Applications. It reads the service 
 
 The shared buyer client generates the order ID and a fresh per-order bearer. It keeps the session and workload in owner-only files under `$XDG_STATE_HOME/nograos/market-orders` (default `~/.local/state/nograos/market-orders`). **Retry last saved request** reuses the saved workload, ID and credential, including after reopening the application.
 
+Select **text-inference** for an economic mission. It measures the exact prompt on the pinned local Qwen slot and reserves the chosen output budget before local execution. The mission records its route, usage, output digest and external spend. If the local slot is unavailable, the optional supplier quote sends the prompt to the v2 inference gateway only for the current authorized call. This pilot offers unsigned quotes for up to 128 UTF-8 bytes and 32 output tokens. A retry sends the saved prompt again only after confirmation and preserves the original order and bearer. When its quote expires, create a new mission to get a new price.
+
+From a terminal, send the prompt through stdin. Use the mission ID from the first line to recover the result or retry. `--allow-quote` authorizes sharing the prompt for that invocation. Local execution uses the loopback model port selected by `NOGRA_AGENT_MODEL_PORT` (default 8080).
+
+```sh
+printf '%s\n' 'Summarize this release in one sentence.' | nogra-market mission --max-output-tokens 24
+nogra-market mission --id "$mission_id"
+```
+
 The image installs Debian's `nodejs` runtime. The image build compiles the unsigned buyer, read-only HOL search CLI and local encrypted Wallet helper from their original sources for Node 20. The HOL and Wallet bundles are installed beside the private owner socket handler. For an offline builder, prepare both artifact directories with `npm ci`, `npm run build` and `npm run build:native-buyer` in `apps/mission-control`, then pass `dist` and `native-dist` as the second and third arguments to `os/live/build.sh`. To exercise only the installed market, run `os/live/install-inference-market.sh SOURCE_ROOT TEMP_STAGE NATIVE_BUYER_DIST` and `xvfb-run -a python3 os/live/test-inference-market.py TEMP_STAGE` on Debian with GTK 3 and Node 20 or later. Adding `--live-quote` submits the documented synthetic question once to the public quote pilot.
 
 In GNOME, open **Missions → Wallet → Create local wallet**. Confirm and enter a passphrase twice to create a private encrypted key under `$XDG_STATE_HOME/nograos/wallet` or the default user state directory. The passphrase travels only over the local helper's stdin. Later opens display a public EVM address with the key locked. Account registration, funding, recovery and transaction signing are separate actions. Run `python3 -B -m unittest discover -s os/live -p test_wallet_view.py` after building the helper to verify the local bridge with disposable state and synthetic inputs.

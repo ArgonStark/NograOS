@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -63,6 +64,7 @@ def main():
     assert entry['Desktop Entry']['Name'] == 'NograOS Inference Market' and not entry['Desktop Entry'].getboolean('Terminal')
     executable = args.stage/entry['Desktop Entry']['Exec'].lstrip('/')
     assert os.access(executable, os.X_OK)
+    sys.path.insert(0, str(executable.resolve().parent))
     spec = importlib.util.spec_from_file_location('marketplace', executable.resolve()); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {'XDG_STATE_HOME': state}), gateway_fixture() as (origin, seen):
         if not args.live_quote:
@@ -105,15 +107,16 @@ def main():
         print('GTK from installed desktop entry:', status, '\nPrivate session 0600; order 0600; directory 0700.')
         selector.set_active_id('text-inference')
         assert not submit.is_visible() and not retry.is_visible()
-        execute, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Run on this device']
+        execute, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Run mission']
         assert execute.is_visible()
         prompt, = [w for w in widgets if isinstance(w, Gtk.TextView) and w.is_visible()]
         assert click(execute, 'Enter a prompt') and len(sessions) == 1
         if args.live_model:
             prompt.get_buffer().set_text('Reply with the single word READY.')
-            limit, = [w for w in widgets if isinstance(w, Gtk.SpinButton) and w.is_visible()]
+            limit, = [w for w in widgets if isinstance(w, Gtk.SpinButton)
+                      and w.get_accessible().get_name() == 'Maximum output tokens']
             limit.set_value(16)
-            result = click(execute, 'unsloth/')
+            result = click(execute, 'mission-')
             assert 'READY' in result and 'output tokens' in result
             print('GTK local model:', result)
         assert len(list(Path(state).rglob('session.json'))) == 1

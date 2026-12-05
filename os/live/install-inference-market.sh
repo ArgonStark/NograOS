@@ -21,6 +21,7 @@ install -m 644 "$buyer/native-wallet.mjs" "$buyer/native-ens-registration.mjs" "
 install -m 755 "$src/os/live/marketplace.py" "$lib/marketplace.py"
 install -m 644 "$src/os/live/native_style.py" "$src/os/live/native-ui.css" "$lib/"
 install -m 644 "$buyer/market-buyer.mjs" "$buyer/jsonc-parser.LICENSE" "$lib/"
+install -m 644 "$src/os/live/economic_mission.py" "$lib/economic_mission.py"
 for module in text_inference.py context_fit.py extract.py; do
     install -m 644 "$src/workers/local/$module" "$lib/$module"
 done
