@@ -31,50 +31,54 @@ The agent reasons in three steps:
 
 ## Decision logic
 
-For each size `a` (tinybar), with V1 reserves `R_hbar` and `R_usdc` read at block `B`:
+For each size `a` (tinybar), with V1 reserves `R_hbar` and `R_usdc`, the V2 pool price `sqrtPriceX96`, and the Mirror gas price `g` (tinybar per gas) read at block `B`:
 
 ```
-mid        = a × R_usdc / R_hbar                        reference price, V1 reserves
+mid_v1     = a × R_usdc / R_hbar
+mid_v2     = a × 2^192 / sqrtPriceX96²                  V2 pool slot0 (token0 = USDC)
 out_v1     = a(1−0.003) × R_usdc / (R_hbar + a(1−0.003))  must equal the router's getAmountsOut
 out_v2     = simulated V2 router output at block B
-cost_bps   = ceil((mid − out) × 10000 / mid)            venue fee included
+cost_bps   = ceil((mid − out) × 10000 / mid)            against the venue's own mid, fee included
 impact_bps = cost_bps − venue fee bps (30 on V1, 15 on V2)
 min_out    = ceil(out × (10000 − max_slippage_bps) / 10000)
-net        = min_out − ceil(max_network_fee × R_usdc / R_hbar)
+fee        = gas_limit × g                              260k gas on each venue; the policy cap if g is unknown
+net        = min_out − ceil(fee × R_usdc / R_hbar)      venues are ranked by net
 divergence = |out_v1 − out_v2| × 10000 / max(out_v1, out_v2)
 eligible   ⇔ net ≥ min_net_usdc
             ∧ impact_bps ≤ max_price_impact_bps
+            ∧ fee ≤ max_network_fee
             ∧ divergence ≤ 150
             ∧ a + max_network_fee ≤ max_total_debit
             ∧ balance − (a + max_network_fee) ≥ reserve_floor
             ∧ pool reserves ≥ policy minimums
             ∧ quote age ≤ max_quote_age_seconds
-            ∧ the treasury account can receive USDC
+            ∧ the treasury account is already linked to USDC
 ```
+
+The size and account limits are checked separately from each quote. A rejected V1 quote therefore never lets the other venue skip them. `best_execution` compares only eligible venues, net of each venue's own fee. A size that the treasury cannot pay for is not simulated on V2, and a failed simulation for one size leaves the other sizes quoted.
 
 The intent deadline is the earlier of `quote time + max_quote_age_seconds` and `now + intent_ttl_seconds`.
 
-Observed on 2026-12-05 with [the example policy](examples/treasury-agent-policy.example.json), a public USDC-linked account (read-only) and `--target-usdc 1500000`:
+Observed on 2026-12-05 at block `103163444` with [the example policy](examples/treasury-agent-policy.example.json), a public USDC-linked account (read-only) and `--target-usdc 1500000`:
 
 ```
 Target 1.500000 USDC · shortfall 1.500000 · needs about 35 HBAR
 
 Option                         Size HBAR   Min USDC     Net USDC   Cost bps  Status    Reasons
   hold                                  —          —            —         —  available no_spend
-  saucerswap_v1_hbar_to_usdc           10   0.438197     0.394024        31  blocked   net_below_floor
-  saucerswap_v2_hbar_to_usdc           10   0.438164     0.393991        31  blocked   net_below_floor
-  saucerswap_v1_hbar_to_usdc           20   0.876391     0.832218        31  eligible  policy_limits_met
-  saucerswap_v2_hbar_to_usdc           20   0.876327     0.832154        31  eligible  policy_limits_met
-▶ saucerswap_v1_hbar_to_usdc *         35   1.533679     1.489506        31  SELECTED  policy_limits_met
-  saucerswap_v2_hbar_to_usdc *         35   1.533572     1.489399        31  eligible  policy_limits_met
-  saucerswap_v1_hbar_to_usdc           40   1.752774     1.708601        31  eligible  policy_limits_met
-  saucerswap_v2_hbar_to_usdc           40   1.752653     1.708480        31  eligible  policy_limits_met
+  saucerswap_v1_hbar_to_usdc           10   0.438785     0.416819        31  blocked   net_below_floor
+  saucerswap_v2_hbar_to_usdc           10   0.440750     0.418784        16  blocked   net_below_floor
+  saucerswap_v1_hbar_to_usdc           20   0.877568     0.855602        31  eligible  policy_limits_met
+  saucerswap_v2_hbar_to_usdc           20   0.881500     0.859534        16  eligible  policy_limits_met
+  saucerswap_v1_hbar_to_usdc *         35   1.535737     1.513771        31  eligible  policy_limits_met
+▶ saucerswap_v2_hbar_to_usdc *         35   1.542625     1.520659        15  SELECTED  policy_limits_met
   bonzo_supply_hbar                     —          —            —         —  blocked   reserve_frozen
 
-Decision: swap 35 HBAR on saucerswap-v1 for at least 1.533679 USDC (covers_usdc_shortfall, best_execution_across_venues, owner_approval_required).
+Decision: swap 35 HBAR on saucerswap-v2 for at least 1.542625 USDC (covers_usdc_shortfall, best_execution_across_venues, owner_approval_required).
+Best execution: saucerswap-v2 beats saucerswap-v1 by 0.006888 USDC guaranteed.
 ```
 
-The best venue changes with the market. A few minutes later, for 20 HBAR, the exact V2 transaction simulated to 0.886215 USDC against 0.880794 on V1, and the agent would choose V2.
+The best venue changes with the market. Twelve minutes earlier, the same command chose V1.
 
 ## Architecture
 
@@ -142,7 +146,7 @@ cd packages/payments
 npm test
 ```
 
-The treasury account must be a single-key ED25519 or ECDSA account. Before the first swap it needs a USDC (`0.0.456858`) association or a free automatic-association slot. The agent reports `usdc_not_associated` until then.
+The treasury account must be a single-key ED25519 or ECDSA account that is already associated with USDC (`0.0.456858`). A free automatic-association slot is not enough: associating inside the swap needs about four times the gas. The agent reports `usdc_not_associated` until the link exists.
 
 Some networks receive `403` from `mainnet-public.mirrornode.hedera.com`. The agent then holds with `provider_unavailable`. Run it from a network that can reach the public Mirror.
 
