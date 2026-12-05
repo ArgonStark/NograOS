@@ -115,6 +115,7 @@ def show_window():
             return
         window = Gtk.ApplicationWindow(application=application, title="NograOS Start")
         window.set_default_size(680, 460)
+        window.set_size_request(420, 360)
         style_window(window, Gtk)
         body = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         window.add(body)
@@ -126,7 +127,7 @@ def show_window():
             parent.pack_start(widget, False, False, 0)
             return widget
 
-        heading = Gtk.Box(spacing=12, margin_bottom=3)
+        heading = styled(Gtk.Box(spacing=12, margin_bottom=3), "nogra-brand-header")
         heading.pack_start(brand_mark(Gtk, 36), False, False, 0)
         title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         heading.pack_start(title, True, True, 0)
