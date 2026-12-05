@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { isIP } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createTestnetAccountKeyResolver, isCanonicalAccountId } from '../packages/payments/account-key.ts';
@@ -210,6 +211,21 @@ export function testnetMarketHandler(
 }
 
 export function createTestnetMarketServer(config: Config, handle: ReturnType<typeof testnetMarketHandler>) {
+  let windowMinute = -1;
+  const traffic = new Map<string, number>();
+  function quota(group: string, claimedPeer: string) {
+    const minute = Math.floor(Date.now() / 60000);
+    if (minute !== windowMinute) { windowMinute = minute; traffic.clear(); }
+    const peer = isIP(claimedPeer) ? claimedPeer : 'loopback';
+    const total = traffic.get(group) ?? 0;
+    const key = group + '/' + peer;
+    const count = traffic.get(key) ?? 0;
+    const [globalCap, peerCap] = group === 'quote' ? [12, 3] : group === 'payment' ? [48, 12] : [120, 45];
+    if (total >= globalCap || count >= peerCap) return false;
+    traffic.set(group, total + 1);
+    traffic.set(key, count + 1);
+    return true;
+  }
   const server = createServer({ maxHeaderSize: 72 * 1024, headersTimeout: 5000,
     requestTimeout: 10000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     try {
@@ -225,11 +241,16 @@ export function createTestnetMarketServer(config: Config, handle: ReturnType<typ
         res.writeHead(413, {connection: 'close'}).end();
         return;
       }
+      const group = req.url === '/api/testnet/json/quotes' ? 'quote' : req.url.endsWith('/payment') ? 'payment' : 'status';
+      if (!quota(group, req.headers['x-nogra-peer']?.toString() ?? '')) {
+        res.writeHead(429, { 'cache-control': 'no-store', 'retry-after': '60', connection: 'close' }).end();
+        return;
+      }
       const chunks: Buffer[] = [];
       let seen = 0;
       for await (const chunk of req) {
         seen += chunk.length;
-        if (seen > maxBodyBytes) return;
+        if (seen > maxBodyBytes) { res.writeHead(413, { connection: 'close' }).end(); return; }
         chunks.push(chunk);
       }
       const response = await handle(new Request(config.origin + req.url, {

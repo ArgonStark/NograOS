@@ -1,0 +1,26 @@
+[Unit]
+Description=NograOS isolated Hedera Testnet JSON market
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=nogra-testnet-market
+StateDirectoryMode=0700
+WorkingDirectory=/opt/nogra-market/current
+EnvironmentFile=/etc/nogra-testnet-market.env
+ExecStart=/opt/nogra-a2a/node-v24.23.0-linux-x64/bin/node /opt/nogra-market/current/runtime/testnet-market.ts /var/lib/nogra-testnet-market/orders.sqlite3 4297
+Restart=on-failure
+RestartSec=8s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=240M
+TasksMax=24
+
+[Install]
+WantedBy=multi-user.target

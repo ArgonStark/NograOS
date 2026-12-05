@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { invokedDirectly } from './node-entrypoint.ts';
@@ -194,6 +195,19 @@ async function boundedBody(body) {
 export function createSellerRegistryServer(config, handle) {
   const origin = sellerOrigin(config.origin);
   const host = new URL(origin).host;
+  let minute = -1;
+  let submissions = 0;
+  const pendingByPeer = new Map();
+  function submissionAllowed(candidate) {
+    const tick = Math.floor(Date.now() / 60000);
+    if (tick !== minute) { minute = tick; submissions = 0; pendingByPeer.clear(); }
+    const peer = isIP(candidate) ? candidate : 'loopback';
+    const prior = pendingByPeer.get(peer) ?? 0;
+    if (prior >= 5 || submissions >= 20) return false;
+    pendingByPeer.set(peer, prior + 1);
+    submissions++;
+    return true;
+  }
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000, maxHeaderSize: 16384,
     connectionsCheckingInterval: 1000 }, async (req, res) => {
     try {
@@ -203,6 +217,9 @@ export function createSellerRegistryServer(config, handle) {
           !req.url?.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400, {connection: 'close'}).end();
       if (!/^(?:0|[1-9]\d{0,4})$/.test(length) || Number(length) > proofLimit) {
         return res.writeHead(413, {connection: 'close'}).end();
+      }
+      if (req.method === 'POST' && !submissionAllowed(req.headers['x-nogra-peer']?.toString() ?? '')) {
+        return res.writeHead(429, { 'cache-control': 'no-store', 'retry-after': '60', connection: 'close' }).end();
       }
       const chunks = [];
       let seen = 0;
