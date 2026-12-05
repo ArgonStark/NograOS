@@ -82,13 +82,16 @@ The best venue changes with the market. Twelve minutes earlier, the same command
 
 ## Market events agent
 
-`treasury-events.ts` is a second agent that reads what is happening, and what is about to happen, around the swap path. It never trades. It can only make the treasury agent more careful: tighten its limits, defer a swap, halt every swap, or ask it to act before a known event.
+`treasury-events.ts` is a second agent that reads what is happening, and what is about to happen, on Hedera and across the crypto market. It never trades. It can only make the treasury agent more careful: tighten its limits, defer a swap, halt every swap, or ask it to act before a known event.
 
 | Source | What it reads |
 |---|---|
 | status.hedera.com | network and per-node status, open incidents, scheduled maintenance |
 | status.circle.com | USDC on Hedera (other chains are recorded as `ignored`) |
-| Google News and the Hedera blog (RSS) | headlines about Hedera, HBAR, SaucerSwap, USDC, Bonzo |
+| Google News, Cointelegraph and the Hedera blog (RSS) | headlines about Hedera, SaucerSwap, USDC and Bonzo, and about Bitcoin, Ether, stablecoins, exchanges and the crypto market |
+| CoinGecko | 24 h moves of BTC, ETH, HBAR and total crypto market value; USDC and USDT prices |
+| alternative.me | Crypto Fear & Greed index |
+| Forex Factory weekly calendar, federalreserve.gov | high-impact US releases (CPI, payrolls, FOMC) and FOMC decision dates |
 | SaucerSwap V1 pool, via Mirror | HBAR/USDC now, one hour ago and one day ago, each at its own block |
 | operator calendar (optional) | known events: unlocks, upgrades, announcements ([example](examples/treasury-events-calendar.example.json)) |
 
@@ -100,34 +103,45 @@ The classifier is deterministic and auditable: every signal carries the rule tha
 | USDC depeg headline | critical |
 | network component in outage, or network maintenance in progress | critical |
 | HBAR move ≥ 10% in 1 h or ≥ 25% in 24 h on-chain | critical |
+| BTC, ETH or total crypto market value ≥ 25% in 24 h | critical |
+| USDC ≥ 2% off its peg, USDT ≥ 5% | critical |
+| SaucerSwap HBAR price ≥ 10% away from the market price | critical |
+| from 15 minutes before to 30 minutes after a high-impact US release or FOMC decision | critical |
+| BTC, ETH or total crypto market value ≥ 5% in 24 h | elevated |
+| USDC ≥ 0.5% off its peg, USDT ≥ 1%; pool ≥ 3% away from the market | elevated |
+| Fear & Greed ≤ 10 or ≥ 90 | elevated |
+| a hack at a major exchange, or a stablecoin depeg headline other than USDC | elevated |
+| a high-impact US release or FOMC decision within 24 h | elevated |
 | network maintenance or a calendar event within 24 h | elevated |
 | HBAR move ≥ 2% in 1 h or ≥ 5% in 24 h on-chain | elevated |
-| a price headline the chain confirms (same direction, at least half the size) | elevated |
+| a price headline the data confirms (same direction, at least half the size): HBAR against the pool, the market against BTC | elevated |
 | a price headline the chain does not confirm, forecasts, price targets | info / dropped |
 | a degraded or soon-maintained node | info, and that node is not used for submission |
 
 Posture:
 
 - **halt** (any critical signal): every swap is held with `market_event_halt`. The executor re-scans before signing, so a halt that appears after approval still stops the swap.
-- **cautious** (any elevated signal, or the Hedera status page or the chain unreadable): slippage and impact limits drop to 25 bps and quote age and TTL to 30 s. A swap without a USDC shortfall is deferred with `deferred_by_market_events`; a real shortfall is still covered, inside the tighter limits.
-- **act before the event**: with a known event ahead and a real shortfall, the proposal carries `execute_before_event`.
+- **cautious** (any elevated signal, or the Hedera status page, the chain or market prices unreadable): slippage and impact limits drop to 25 bps and quote age and TTL to 30 s. A swap without a USDC shortfall is deferred with `deferred_by_market_events`; a real shortfall is still covered, inside the tighter limits.
+- **act before the event**: with a known event ahead (network maintenance, a US release, FOMC, a calendar entry) and a real shortfall, the proposal carries `execute_before_event`.
 - **normal**: no change.
 
 Events older than 10 minutes block the swap (`market_events_stale`). The scan, the posture and the effective policy are stored in the evidence and covered by its hash.
 
-Observed on 2026-12-05 at block `103163815`, same account and `--target-usdc 1500000 --events`:
+Observed on 2026-12-05 at block `103163999`, a day when the whole crypto market fell; same account and `--target-usdc 1500000 --events`:
 
 ```
-Market: CAUTIOUS (onchain_move_24h, price_claim_-7.8pct_corroborated_onchain, ...) · HBAR 1h -0.83% · 24h -6.12%
-   ! HBAR/USDC -6.12% over 24h (SaucerSwap V1 pool) [onchain_move_24h]
+Market: CAUTIOUS (market_move_bitcoin_24h, market_move_ethereum_24h, market_move_crypto_market_24h, extreme_fear, ...)
+  crypto 24h: BTC -15.5% · ETH -16.5% · total -15.3% · Fear & Greed 9 · USDC 0.9995 · USDT 0.9991
+   ! BTC -15.45% over 24h [market_move_bitcoin_24h]
+   ! Fear & Greed index 9 [extreme_fear]
    ! Why is Hedera price down 7.8% today? - Traders Union [price_claim_-7.8pct_corroborated_onchain]
   submission avoids nodes 0.0.14, 0.0.28, 0.0.39
   limits tightened: max_slippage_bps 50→25, max_price_impact_bps 50→25, intent_ttl_seconds 60→30
 ...
-Decision: swap 34 HBAR on saucerswap-v2 for at least 1.507073 USDC (covers_usdc_shortfall, tightened_by_market_events, ...).
+Decision: swap 34 HBAR on saucerswap-v2 for at least 1.516589 USDC (covers_usdc_shortfall, tightened_by_market_events, ...).
 ```
 
-Without a target, the same market gave `hold (deferred_by_market_events)`. A Circle incident on other chains that day was recorded as `not_usdc_on_hedera` and changed nothing.
+Without a target, the same market gave `hold (deferred_by_market_events)`. Hedera itself was quiet apart from three degraded nodes; the caution came from the wider market. A Circle incident on other chains that day was recorded as `not_usdc_on_hedera`, and the FOMC decision on 2026-12-09 was listed as the next macro event.
 
 ## Architecture
 
