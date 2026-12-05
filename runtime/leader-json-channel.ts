@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fields, readJsonObject } from '../packages/payments/json-response.ts';
 import { createMarketServer } from './market-http.ts';
 
-const port = 18877;
+const port = 18987;
 const origin = 'http://127.0.0.1:' + port;
 const path = '/worker/testnet-json/next';
 const hash = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');

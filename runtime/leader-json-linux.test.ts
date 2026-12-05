@@ -20,7 +20,7 @@ test('a live private loopback channel returns the Linux sandbox output from the 
     config,
     async (request) =>
       channel.handle(
-        new Request('http://127.0.0.1:18877' + path, {
+        new Request('http://127.0.0.1:18987' + path, {
           method: request.method,
           headers: request.headers,
           body: await request.text(),

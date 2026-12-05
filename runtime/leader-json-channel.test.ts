@@ -6,7 +6,7 @@ import { leaderJsonChannel } from './leader-json-channel.ts';
 import { testnetMarketHandler } from './testnet-market.ts';
 
 const origin = 'https://agent.example', root = origin + '/api/testnet/json';
-const workerUrl = 'http://127.0.0.1:18877/worker/testnet-json/next';
+const workerUrl = 'http://127.0.0.1:18987/worker/testnet-json/next';
 const token = 't'.repeat(48), recipient = '0.0.1234', feePayer = '0.0.1235';
 const transactionId = feePayer + '@1700000000.000000001', orderId = 'tn_leader';
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');

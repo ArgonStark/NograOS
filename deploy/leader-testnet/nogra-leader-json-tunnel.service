@@ -3,7 +3,7 @@ Description=NograOS private Leader Testnet JSON channel tunnel
 
 [Service]
 EnvironmentFile=%h/.config/nogra-testnet/leader.env
-ExecStart=/usr/bin/ssh -F %h/.config/nogra-testnet/ssh.conf -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:18877:127.0.0.1:18877 ${NOGRA_TESTNET_SSH_HOST}
+ExecStart=/usr/bin/ssh -F %h/.config/nogra-testnet/ssh.conf -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -L 127.0.0.1:18987:127.0.0.1:18987 ${NOGRA_TESTNET_SSH_HOST}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
