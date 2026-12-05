@@ -480,7 +480,8 @@ def dispatch(request):
     fields = {"create": {"goal","document","lifetime","allow_tools","memory_scope"}, "list": set(), "recall":{"query"},
               "timeline":{"mission_id","after"}, "get":{"mission_id"}, "resume":{"mission_id"}, "cancel":{"mission_id"},
               "mission.budget": {"mission_id"},
-              "tools.list": set(), "model.status": {"output_tokens"}, "memory.search": {"query","scope","mission_id"},
+              "tools.list": set(), "model.status": {"output_tokens", "context", "prompt_tokens"},
+              "memory.search": {"query","scope","mission_id"},
               "memory.forget": {"source","mission_id"}}
     if not isinstance(method, str):
         raise ValueError("Unknown method or argument.")
@@ -492,7 +493,8 @@ def dispatch(request):
     if method == "mission.budget":
         return budgets(request.get("mission_id"))
     if method == "model.status":
-        return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS))
+        return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS),
+                                          request.get("context"), request.get("prompt_tokens", 0))
     if method == "memory.forget":
         return mission_memory.forget(request.get("source"), request.get("mission_id"))
     if method == "memory.search":

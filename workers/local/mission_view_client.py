@@ -55,8 +55,13 @@ def socket_request(method, **params):
             info = location.lstat()
             if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise SupervisorUnavailable("The supervisor socket must be private to this user.")
+        timeout = 160 if method == "model.status" else 10
+        if method == "resume":
+            from mission_rpc import RESUME_RPC_TIMEOUT_S
+
+            timeout = RESUME_RPC_TIMEOUT_S
         with socket.socket(socket.AF_UNIX) as connection:
-            connection.settimeout(160 if method in {"resume", "model.status"} else 10)
+            connection.settimeout(timeout)
             connection.connect(str(path))
             with connection.makefile("rwb") as stream:
                 return exchange(stream, method, **params)
@@ -249,10 +254,21 @@ class OwnerInformation:
     def __init__(self, request=socket_request):
         self._request = request
 
-    def model_status(self):
-        status = self._request("model.status")
+    def model_status(self, *, context=None, prompt_tokens=None):
+        params = {}
+        if context is not None:
+            params["context"] = context
+        if prompt_tokens is not None:
+            params["prompt_tokens"] = prompt_tokens
+        status = self._request("model.status", **params)
         if not isinstance(status, dict):
             raise ValueError("Invalid model readiness.")
+        rejections = status.get("candidate_rejections", [])
+        if not isinstance(rejections, list) or len(rejections) > 2 or any(
+                not isinstance(item, dict) or type(item.get("context_tokens")) is not int
+                or item["context_tokens"] <= 0 or item.get("reason") != "token_budget_exceeds_context"
+                for item in rejections):
+            raise ValueError("Invalid model profile rejection.")
         if status.get("status") == "unavailable":
             if isinstance(status.get("reason"), str) and status["reason"]:
                 return status

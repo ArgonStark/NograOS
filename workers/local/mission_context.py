@@ -64,7 +64,7 @@ def reply(instructions, text, schema, stage, record):
         if not os.path.samestat(identity, current) or identity.st_ctime_ns != current.st_ctime_ns:
             raise context_fit.Unavailable('weights_changed')
         model_context.check_server_path(port, weights)
-        if context_fit.profile(port, model) != profile:
+        if context_fit.profile(port, model, context_tokens=window) != profile:
             raise context_fit.Unavailable('profile_changed')
 
     phase = 'measurement'
@@ -78,7 +78,7 @@ def reply(instructions, text, schema, stage, record):
                           allocatable_bytes=memory.get('allocatable_bytes'), required_bytes=memory.get('required_bytes'))
             if memory['slots'] != 1:
                 raise context_fit.Unavailable(memory['reason'])
-            window = context_fit.CONTEXT_TOKENS
+            window = memory.get('context_tokens', context_fit.CONTEXT_TOKENS)
             report['context_tokens'] = window
             verify()
             save('unavailable', 'rendering_prompt')
@@ -93,7 +93,8 @@ def reply(instructions, text, schema, stage, record):
             save('fits', 'measured_with_output_reserve')
             phase = 'inference'
             response = context_fit.request_json(port, '/v1/chat/completions', payload,
-                                                timeout=terminal.MODEL_IO_TIMEOUT_S, max_bytes=terminal.MODEL_RESPONSE_BYTES)
+                                                timeout=measured.get('inference_timeout_s', terminal.MODEL_IO_TIMEOUT_S),
+                                                max_bytes=terminal.MODEL_RESPONSE_BYTES)
             choice, = response['choices']
             usage = response['usage']
             completed = usage['completion_tokens']

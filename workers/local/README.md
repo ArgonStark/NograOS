@@ -187,7 +187,7 @@ nogra-shell configure-model "$gguf" --alias nogra-local --port "$model_port"
 nogra-shell model-status
 ```
 
-Configuration checks the existing file against the pinned benchmark digest and saves three
+Configuration checks the existing file against the pinned benchmark digest and saves its
 assignments atomically in `$XDG_CONFIG_HOME/nograos/model.env` (normally
 `~/.config/nograos/model.env`, mode 0600). A socket-activated user handler reads this
 optional file before each request. The selection survives logout and reboot on an installed
@@ -195,6 +195,8 @@ system with a persistent home. Before setup, the usual user-service environment 
 apply. To revert to them, move the dedicated file aside. A socket or desktop restart is
 unnecessary when changing the file. A custom XDG configuration home must match the one
 used by the systemd user manager.
+
+Add `--context 4096` or `--context 8192` to require that measured context on the selected localhost port. The default `auto` checks the slot already running there. Configuration uses existing weights and leaves model startup with the owner.
 
 The owner provisions and starts the loopback server separately and arranges its startup
 at login if needed. Saving its configuration neither starts the server nor downloads weights.
@@ -216,11 +218,12 @@ model and search mission goals, run:
 
 ```sh
 nogra-shell model-status --output-tokens 256
+nogra-shell model-status --context auto --prompt-tokens 4500
 nogra-shell memory-search 'maintenance review'
 ```
 
 The version 1 `model.status` RPC accepts the optional integer `output_tokens` (1–256,
-default 256). It checks the existing pinned GGUF, loopback model profile, observed idle slot,
+default 256), numeric `prompt_tokens` and `context` (`auto`, `4096` or `8192`). It checks the existing pinned GGUF, loopback model profile, observed idle slot,
 reservation lock and host/cgroup headroom for the probing process. Configure
 `NOGRA_AGENT_GGUF` and optionally `NOGRA_AGENT_MODEL_PORT` in the user service environment.
 A ready result carries `model_id`, `profile_sha256`, `ready_slots`, `context_tokens`,
@@ -231,6 +234,8 @@ mission's actual token use. When unavailable the context, prompt ceiling and rea
 count are null; `reason` identifies the failed check (CLI exit 1). The optional `memory`
 object retains byte quantities from the capacity probe, including measured host availability
 and the benchmark's required bytes.
+
+In **Model & Memory**, select a context or use the owner's setting and enter a measured prompt count. The check reports profiles that cannot fit the prompt plus output reserve. Auto detects the context of the configured server. The larger Acer profile used about 2.10 GiB peak RSS across the tests. It processed a 7,893-token test prompt in 108.5 seconds on two CPU threads. The structured runner allows up to 140 seconds for each 8K model request. The Governor uses the selected profile's memory requirement. The owner socket waits longer than the systemd mission service, whose six-minute limit covers planning, summary and resource waiting. The public inference worker keeps its existing 4K profile.
 
 ### Search and forget owner checkpoints
 
@@ -294,7 +299,7 @@ python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --contex
 python3 workers/local/model_context.py --gguf "$MODEL_GGUF" --port 8080 --context 4096 --prompt-tokens 4000 --output-tokens 96
 ```
 
-Exit 0 selects a budget for this observation. Exit 1 gives an unavailable reason and a null selection. Exit 2 indicates invalid arguments. An explicit size from 8192 through 131072 returns `context_not_benchmarked`. Auto currently has one benchmarked candidate. The probe checks the on-disk GGUF digest, current server profile and idle slot, the NograOS worker lock, and the conservative cold-start RAM allowance including cgroup limits. Reading the weights takes up to their recorded size in 1 MiB chunks. The command has a 30-second deadline. Treat the model file as immutable while serving.
+Exit 0 selects a budget for this observation. Exit 1 gives an unavailable reason and a null selection. Exit 2 indicates invalid arguments. The measured contexts are 4096 and 8192. An explicit larger size returns `context_not_benchmarked`. The probe checks the on-disk GGUF digest, current server profile and idle slot, the NograOS worker lock and the measured RAM allowance including cgroup limits. Reading the weights takes up to their recorded size in 1 MiB chunks. The availability check has a 30-second deadline. Treat the model file as immutable while serving.
 
 Supply the count for the fully templated prompt, or omit it to inspect the available budget. Start inference through the usual worker entry point, which checks its slot and input again. This report does not reserve a slot or update the server.
 

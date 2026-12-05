@@ -3,17 +3,25 @@ from datetime import datetime, timezone
 from threading import Thread
 
 from mission_view_client import OwnerInformation, SupervisorUnavailable, memory_query
+from model_context import MEASURED_CONTEXTS
 from native_style import style_window, styled
 
 
 def model_text(status):
+    rejections = "".join(f"\n{item['context_tokens']:,} tokens · Prompt and reserve exceed this context"
+                         for item in status.get("candidate_rejections", ()))
     if status["status"] == "unavailable":
-        return "Model unavailable\n" + status["reason"].replace("_", " ").capitalize()
+        return "Model unavailable\n" + status["reason"].replace("_", " ").capitalize() + rejections
+    benchmark = ""
+    if all(type(status.get(key)) is int for key in ("near_context_prompt_tokens", "near_context_elapsed_ms")):
+        benchmark = (f"\nAcer benchmark  {status['near_context_prompt_tokens']:,} prompt tokens in "
+                     f"{status['near_context_elapsed_ms'] / 1000:.1f} seconds")
     return (
         f"Model ready · {status['model_id']}\n"
         f"Context  {status['context_tokens']:,} tokens\n"
         f"Prompt ceiling  {status['max_prompt_tokens']:,} tokens\n"
         f"Output reserve  {status['reserved_output_tokens']:,} tokens · Ready slots  {status['ready_slots']}"
+        + benchmark + rejections
     )
 
 
@@ -49,6 +57,21 @@ def model_memory_window(parent, Gtk, GLib):
     layout.pack_start(styled(Gtk.Label(label="Model & Memory", xalign=0), "nogra-heading"), False, False, 0)
     model_card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "nogra-panel")
     layout.pack_start(model_card, False, False, 0)
+    settings = Gtk.Box(spacing=8)
+    profiles = Gtk.ComboBoxText()
+    profiles.append("configured", "Owner setting")
+    profiles.append("auto", "Auto")
+    for window in MEASURED_CONTEXTS:
+        profiles.append(str(window), f"{window:,} tokens")
+    profiles.set_active_id("configured")
+    profiles.get_accessible().set_name("Model context")
+    settings.pack_start(profiles, False, False, 0)
+    prompt_label = Gtk.Label(label="Prompt tokens")
+    settings.pack_start(prompt_label, False, False, 0)
+    prompt = Gtk.SpinButton.new_with_range(0, 131072, 1)
+    prompt.get_accessible().set_name("Measured prompt tokens")
+    settings.pack_start(prompt, False, False, 0)
+    model_card.pack_start(settings, False, False, 0)
     check = Gtk.Button.new_with_label("Check model")
     check.set_halign(Gtk.Align.START)
     model_card.pack_start(check, False, False, 0)
@@ -97,7 +120,10 @@ def model_memory_window(parent, Gtk, GLib):
         Thread(target=work, daemon=True).start()
 
     def check_model(_button):
-        read(check, model.set_text, lambda: model_text(owner.model_status()), "Checking model…",
+        choice = profiles.get_active_id()
+        context = None if choice == "configured" else choice
+        tokens = prompt.get_value_as_int() or None
+        read(check, model.set_text, lambda: model_text(owner.model_status(context=context, prompt_tokens=tokens)), "Checking model…",
              "Model status unavailable. Check the owner supervisor and try again.")
 
     def find(_widget):

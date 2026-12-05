@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-05",
+  "scope": "single private operator profile on existing Acer Debian",
+  "hardware": "Acer worker, Intel Core i5-1135G7 CPU, two threads, one CPU-only slot",
+  "llama_cpp_build": "b12969-74e7f4465",
+  "context_tokens": 8192,
+  "gguf_sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+  "peak_rss_bytes": 2259382272,
+  "near_context_prompt_tokens": 7893,
+  "near_context_elapsed_ms": 108487,
+  "inference_timeout_s": 140,
+  "result": {
+    "model": "nogra-local",
+    "model_id": "unsloth/Qwen3.5-2B-GGUF:Q4_K_M",
+    "profile_sha256": "2ed8cdb592040e7b381665cc0f01a294af4f8be71c5209f1af4810a76cea1aae"
+  }
+}

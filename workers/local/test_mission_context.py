@@ -100,6 +100,17 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(send('resume', mission_id=mid)['status'], 'completed')
         self.assertEqual(send('mission.budget', mission_id=mid)['stages'][0]['reason'], 'usage_verified')
 
+    def test_structured_mission_uses_the_measured_eight_thousand_token_window(self):
+        self.prompt_count = 4250
+        mid = send('create', goal='Inspect disk.', allow_tools=['disk'])['mission_id']
+        measured = {'result': {'model_id': 'fixture'}, 'inference_timeout_s': 140}
+        with patch.object(model_context, 'measure_profile', return_value=(measured, 'a' * 64, {
+                'slots': 1, 'context_tokens': 8192})):
+            self.assertEqual(send('resume', mission_id=mid)['status'], 'completed')
+        stage, = send('mission.budget', mission_id=mid)['stages']
+        self.assertEqual((stage['context_tokens'], stage['prompt_tokens'], stage['decision']), (8192, 4250, 'fits'))
+        self.assertIn('/v1/chat/completions', [path for path, _ in self.requests])
+
     def test_stalled_local_tokenizer_times_out_and_same_id_can_retry(self):
         release = threading.Event()
 

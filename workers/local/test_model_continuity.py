@@ -61,6 +61,21 @@ class ConfigTests(unittest.TestCase):
             model_context.save_configuration(str(self.file), 'nogra-local', 8080)
         self.assertEqual(self.envfile.read_bytes(), expected)
 
+    def test_owner_can_pin_a_measured_context_and_restore_auto(self):
+        with patch.object(model_context.context_fit, 'request_json', side_effect=AssertionError), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mission_rpc.cli(['configure-model', str(self.file), '--port', '23456', '--context', '8192']), 0)
+        self.assertEqual(json.loads(out.getvalue())['context_tokens'], 8192)
+        self.assertIn('NOGRA_AGENT_CONTEXT=8192', self.envfile.read_text().splitlines())
+        model_context.save_configuration(str(self.file), 'nogra-local', 23456)
+        self.assertNotIn('NOGRA_AGENT_CONTEXT', self.envfile.read_text())
+
+    def test_owner_resume_can_outlast_two_pinned_model_stages_and_governor_wait(self):
+        line = next(line for line in UNIT.read_text().splitlines() if line.startswith('RuntimeMaxSec='))
+        service_seconds = int(line.partition('=')[2])
+        peak_model_seconds = json.loads(model_context.BENCHMARK_8K.read_text())['inference_timeout_s']
+        self.assertGreater(service_seconds, 2 * peak_model_seconds + mission_rpc.supervisor.mission_governor.WAIT_SECONDS)
+        self.assertGreater(mission_rpc.RESUME_RPC_TIMEOUT_S, service_seconds)
+
     def test_missing_and_special_files_are_reported_on_demand(self):
         with patch.dict(os.environ, {'NOGRA_AGENT_GGUF': str(self.root/'gone')}), patch.object(
                 model_context, 'select_context', side_effect=AssertionError):
