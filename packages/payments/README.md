@@ -129,6 +129,73 @@ Supply the existing shared payment database and the admission order ID. The comm
 
 Standard output is a JSON object with `order_id`, `status`, and `transaction_id` (null when unavailable). Exit 0 means settled, including an idempotent rerun. Exit 3 means pending reconciliation. Exit 4 means there is no recorded attempt for the order. Exit 2 indicates invalid arguments and exit 1 indicates a database or stored-data error. Errors go to standard error. This command neither submits transactions nor queues deliveries.
 
+## Provider readiness report
+
+`provider-readiness.ts` builds a timed, read-only report for one official facilitator. It keeps three states apart:
+
+| State | Meaning |
+|---|---|
+| `unavailable` | Discovery failed or disagrees with the pin, including after the bounded retries. |
+| `advertised` | Public `/supported` names `hedera:mainnet`, `exact`, x402 v2 and the pinned fee payer. Nothing about acceptance is proven. |
+| `native_hbar_verified` | Advertised **and** a saved hosted `/verify` answer (`isValid: true`) accepted a native HBAR payment whose terms match the contract. Only a supplied evidence record can reach this state. |
+
+```sh
+node packages/payments/provider-readiness-report.ts blocky402 0.0.10571514
+node packages/payments/provider-readiness-report.ts amnt
+node packages/payments/provider-readiness-report.ts blocky402 0.0.10571514 --terms terms.json --evidence evidence.json
+```
+
+Exit 0 means `native_hbar_verified`, 3 means `advertised` only, 1 means `unavailable`, 2 means invalid arguments. Each attempt is one anonymous GET with a five-second deadline and no credential. Timeouts, read errors, 429 and 5xx answers are retried up to three times with 250 ms, then 500 ms of backoff. A definitive answer (changed fee payer, ambiguous signers, missing kind, 404) is never retried.
+
+`--terms` is a JSON object with `network`, `asset`, `recipient`, `feePayer`, `amount`, `ceiling`, `orderId`, `expiresAtUnixS` and `resultPath`. The report names every mismatch with the contract: network `hedera:mainnet`, asset `0.0.0`, canonical recipient and fee payer (different accounts, fee payer equal to the advertised one), positive int64 tinybar strings with amount not above the ceiling, an order ID of 1-64 `A-Za-z0-9_-`, an unexpired deadline, and the result path `/api/orders/{order_id}/result`. A mismatch is reported but does not change the discovery state.
+
+`--evidence` is a record saved from a real hosted `/verify` answer: `provider`, `basis`, `observedAtUnixS`, `terms`, `response` and a `source` reference. It reaches `native_hbar_verified` (exit 0) only when all of these hold:
+
+- `basis` is `hosted_verify_response` and `response.isValid` is the literal `true` with a canonical `payer` that differs from the recipient and the fee payer. An `operator_reported` note is shown in the report but can never raise the state above `advertised`.
+- `response` has no `invalidReason` or `invalidMessage`: a "valid" answer that also reports a reason is a conflict.
+- `observedAtUnixS` is not in the future, and its `terms` satisfied the contract at that time (including expiry).
+- `--terms` is given and the evidence's `orderId`, `network`, `asset`, `recipient`, `feePayer`, `amount` and `resultPath` equal the order under review. Evidence without order terms cannot be bound and is not accepted.
+- The order terms themselves match the contract, the provider is the one under review, and discovery is `advertised`.
+
+The report states in `evidence.provenance` that the record was supplied by the operator: this tool cannot prove a saved answer was really fetched. Evidence cannot lift an `unavailable` provider. The report states `financial.test_budget_tinybar: "0"`: it signs nothing, sends no payment, requests no key and never reads `BLOCKY402_API_KEY`.
+
+`--supported-file FILE` replays a saved `/supported` body instead of calling the provider and marks the report `discovery_source: saved_file`. It exists for offline QA and the command-level tests; a live report says `live`.
+
+Observed on 2026-12-04 at 18:38 UTC with the command above: `advertised`, fee payer `0.0.10571514`, one attempt, about one second. This does not show hosted verify or settle access, native HBAR acceptance in practice, or consensus settlement. For Blocky402 the open item is a mainnet API key accepted by `/verify`; its [networks page](https://blocky402.com/docs/networks/) lists HBAR and HTS tokens, and its [API reference](https://blocky402.com/docs/api-reference/) requires `X-Api-Key` for hosted mainnet. For AMNT the open item is hosted acceptance of an HBAR quote, because its public page describes USDC.
+
+### Proposal for the first funded test (owner: Argon)
+
+Not run and not authorised by this report. Suggested limits for one real native HBAR purchase of a real service, after #88 to #92 deliver a paid evidence-extraction result:
+
+- Per order: ceiling 10,000 tinybar, the contract example. The facilitator pays the transaction fee, so the buyer's debit is the principal only; confirm that on the first transaction before a second.
+- Total: 50,000 tinybar across at most five orders, fee and refunds counted separately.
+- Stop at the first of: any mismatch of network, asset, recipient, fee payer or amount; a changed advertised fee payer; a `pending_reconciliation` older than ten minutes; two failed orders in a row; any debit above the ceiling; a result that is not delivered to the order's own bearer.
+- No key or seed is needed from this branch. The buyer's signer stays with its owner.
+
+## Handoff of the readiness report to Titanium
+
+Titanium (the buyer-side verifier owner) consumes one JSON document from `node provider-readiness-report.ts (blocky402 FEE_PAYER | amnt) --terms ORDER.json [--evidence VERIFY.json]`. The contract is fixed here so both sides can test against it:
+
+| Field | Meaning |
+|---|---|
+| `state` | `unavailable`, `advertised` or `native_hbar_verified`; never merged. |
+| `contract.mismatches` | Order terms against the NograOS contract: network `hedera:mainnet`, asset `0.0.0`, recipient, fee payer, tinybar amount and ceiling, order id, expiry, result path. Empty means every checked field matches. |
+| `evidence.accepted` and `evidence.mismatches` | The saved `/verify` answer is bound field by field to the same order (order id, network, asset, recipient, fee payer, amount, ceiling, expiry, result path). |
+| `proof_levels` | `public_discovery`, `hosted_verify` and `mirror_settlement`, kept apart. `mirror_settlement` is always `not_checked` here. |
+| `financial` | `signed: false`, `spent_tinybar: "0"`, `transactions_submitted: 0`. |
+
+Exit codes: 0 verified, 3 advertised only, 1 unavailable, 2 usage.
+
+Three kinds of proof are never the same thing:
+
+1. A **saved test document** (a fixture or a note) can only be replayed. It is labeled `provenance: saved record supplied by the operator`.
+2. A **hosted verifier answer** is the facilitator's own `/verify` response for a signed payment of this order. This report cannot prove a saved file was really fetched; it only checks that the answer is bound to the order.
+3. A **Mirror settlement** is the on-ledger result after `/settle`. Reconciliation of it is done by `reconcile-order`, not by this report.
+
+Handoff criteria for Titanium: accept a quote only when `state` is `native_hbar_verified`, `contract.mismatches` is empty, the evidence is bound to the same `order_id`, and the verifier's own response (not this report) is stored with the order. Retry and timeout behaviour is bounded: at most 5 attempts, 5 s per read, doubling delay; transient failures end as `unavailable`, never as verified.
+
+Open gates (not closed by this repository): a Blocky402 mainnet API key accepted by `/verify`, a real hosted `/verify` answer for a native HBAR payment of one order, and the funded test approval described above. Until they exist, the best reachable state is `advertised`.
+
 ## Hosted Blocky402 binding gap
 
 The [Blocky402 API reference](https://blocky402.com/docs/api-reference/) uses the JSON body `{x402Version: 2, paymentPayload, paymentRequirements}` for both v2 calls. A successful `/verify` documents `isValid` and `payer`. Optional `extra` and `extensions` do not specify a signed memo or pre-settlement transaction ID. Blocky402 exposes the Hedera ID as `transaction` in the `/settle` response, after submission. The [Hedera exact scheme](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_hedera.md) puts the partially signed transfer in base64 `paymentPayload.payload.transaction`.
