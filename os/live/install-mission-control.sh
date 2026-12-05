@@ -26,7 +26,7 @@ install -m 644 "$src/os/live/mission-control-ready.py" "$lib/mission-control-rea
 install -m 644 "$src/os/live/first_boot.py" "$lib/first_boot.py"
 install -m 644 "$src/os/live/model_memory_view.py" "$lib/model_memory_view.py"
 install -m 644 "$src/os/live/external_collaboration_view.py" "$lib/external_collaboration_view.py"
-install -m 644 "$src/os/live/native_routes.py" "$src/os/live/wallet_view.py" "$src/os/live/treasury_view.py" "$src/os/live/ens_registration_view.py" "$src/os/live/native_style.py" "$src/os/live/native-ui.css" "$lib/"
+install -m 644 "$src/os/live/native_routes.py" "$src/os/live/wallet_view.py" "$src/os/live/treasury_view.py" "$src/os/live/leader-treasury-observation.mjs" "$src/os/live/ens_registration_view.py" "$src/os/live/native_style.py" "$src/os/live/native-ui.css" "$lib/"
 install -m 644 "$src/packages/provider-discovery/samples/nograos-eth-proof.json" "$lib/identity-proof.json"
 install -d "$lib/branding"
 install -m 644 "$src/os/live/branding/nogra-os.svg" "$lib/branding/"
