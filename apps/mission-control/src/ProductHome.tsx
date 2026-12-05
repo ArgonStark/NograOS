@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import desktopPreview from "./media/browser-desktop.webp?inline";
-import { publishedIso, usableIso, verifiedBoot, type IsoDownload } from "./releaseStatus";
+import { bootCapture, publishedIso, usableIso, verifiedBoot, type IsoDownload } from "./releaseStatus";
 import "./ProductHome.css";
 
 const source = "https://github.com/ArgonStark/NograOS";
 
-export default function ProductHome({ download = publishedIso }: { download?: IsoDownload | null } = {}) {
+export default function ProductHome({ download = publishedIso }: { download?: Partial<IsoDownload> | null } = {}) {
   const iso = usableIso(download);
   const [copyStatus, setCopyStatus] = useState("");
 
@@ -79,10 +79,10 @@ export default function ProductHome({ download = publishedIso }: { download?: Is
             </div>
           </div>
           <figure className="os-desktop-shot os-build-shot">
-            <a href={verifiedBoot.capture.url} aria-label={"Download the full-size " + verifiedBoot.candidate + " GNOME screenshot"} download={verifiedBoot.capture.filename}>
-              <img src={verifiedBoot.capture.url} width="1280" height="800" loading="lazy" alt={verifiedBoot.capture.alt} />
+            <a href={bootCapture.url} aria-label={"Download the full-size " + bootCapture.candidate + " GNOME screenshot"} download={bootCapture.filename}>
+              <img src={bootCapture.url} width="1280" height="800" loading="lazy" alt={bootCapture.alt} />
             </a>
-            <figcaption><span className="os-indicator" aria-hidden="true" /> {verifiedBoot.candidate} · Booted virtual machine · WebP screenshot</figcaption>
+            <figcaption><span className="os-indicator" aria-hidden="true" /> {bootCapture.candidate} · Booted virtual machine · WebP screenshot</figcaption>
           </figure>
         </section>
       </main>

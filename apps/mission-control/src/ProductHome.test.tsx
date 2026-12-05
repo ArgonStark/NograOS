@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MissionControlRouter } from "./MissionControlRouter";
 import ProductHome from "./ProductHome";
-import { verifiedBoot } from "./releaseStatus";
+import { bootCapture, verifiedBoot } from "./releaseStatus";
 
 const testIso = {
   version: "QA fixture",
@@ -25,7 +25,7 @@ it("opens the product site with separate links to the desktop, mission viewer an
   expect(screen.getByRole("link", { name: /Browse services and quote guide/ })).toHaveAttribute("href", "?view=market");
   expect(screen.getByRole("link", { name: /Inspect a mission/ })).toHaveAttribute("href", "?view=mission");
   expect(screen.getByRole("link", { name: /Read the boot report/ })).toHaveAttribute("href", verifiedBoot.report);
-  expect(screen.getByRole("link", { name: /GNOME screenshot/ })).toHaveAttribute("download", verifiedBoot.capture.filename);
+  expect(screen.getByRole("link", { name: /GNOME screenshot/ })).toHaveAttribute("download", bootCapture.filename);
   expect(screen.getByText("Public ISO download pending verification")).toBeVisible();
   expect(screen.queryByRole("link", { name: /Download ISO/ })).toBeNull();
   expect(screen.getByText(/Purchases are disabled/)).toBeVisible();
@@ -48,6 +48,7 @@ it.each([
   { url: "http://downloads.example.test/nograos.iso" },
   { url: "https://test:password@downloads.example.test/nograos.iso" },
   { bytes: 0 },
+  { sha256: undefined },
   { sha256: "ab".repeat(31) },
   { sha256: "ab".repeat(32) + "\n" },
   { sha256: "xx".repeat(32) },
