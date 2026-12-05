@@ -1,3 +1,4 @@
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { createPublicClient, http, type Abi } from 'viem';
 import { mainnet } from 'viem/chains';
 import { registrationPreflight } from '../../../packages/identity/native-ens-registration.ts';
@@ -16,11 +17,12 @@ async function main() {
   try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
   catch { return { error: 'invalid_request' }; }
 
+  setDefaultAutoSelectFamilyAttemptTimeout(2000);
   const upstreams = ['https://eth.drpc.org/', 'https://ethereum.publicnode.com'];
   for (const endpoint of upstreams) {
     const result = await registrationPreflight(readClient(endpoint), input, BigInt(Math.floor(Date.now() / 1000)));
     // Each attempt pins and rechecks its own block using one provider throughout.
-    if (!("error" in result) || !['rpc_unavailable', 'stale_observation', 'block_moved'].includes(result.error)) {
+    if (!("error" in result) || !['rpc_unavailable', 'stale_observation', 'block_moved', 'price_unavailable'].includes(result.error)) {
       return result;
     }
   }
@@ -30,6 +32,7 @@ async function main() {
 function readClient(endpoint: string): NativeEnsReadClient {
   const publicClient = createPublicClient({
     chain: mainnet,
+    batch: { multicall: { wait: 12 } },
     transport: http(endpoint, {
       retryCount: 0, timeout: 3500, fetchOptions: { redirect: 'error' },
     }),

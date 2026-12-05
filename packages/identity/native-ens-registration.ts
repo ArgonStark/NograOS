@@ -58,9 +58,14 @@ async function readRegistration(client: NativeEnsReadClient, input: unknown, now
   if (typeof code !== 'string' || !/^0x(?:[a-f0-9]{2})+$/i.test(code)) {
     throw new RegistrationError('registrar_unverified');
   }
-  const [registry, available, minimumAge, maximumAge, minimumDuration] = await Promise.all([
+  // Group the price and token metadata with the registrar reads at the same block.
+  const quoted = Promise.all([
+    registrar('getRegisterPrice', [target.label, target.duration, USDC]),
+    call(USDC, TOKEN_ABI, 'decimals'),
+  ]).catch(() => null);
+  const [registry, available, minimumAge, maximumAge, minimumDuration, terms] = await Promise.all([
     registrar('ETH_REGISTRY'), registrar('isAvailable', [target.label]),
-    registrar('MIN_COMMITMENT_AGE'), registrar('MAX_COMMITMENT_AGE'), registrar('MIN_REGISTER_DURATION'),
+    registrar('MIN_COMMITMENT_AGE'), registrar('MAX_COMMITMENT_AGE'), registrar('MIN_REGISTER_DURATION'), quoted,
   ]);
   if (typeof registry !== 'string' || registry.toLowerCase() !== ethRegistryV2 ||
       typeof available !== 'boolean' || !isUint(minimumAge, UINT64_MAX) || !isUint(maximumAge, UINT64_MAX) ||
@@ -70,16 +75,11 @@ async function readRegistration(client: NativeEnsReadClient, input: unknown, now
   if (target.duration < minimumDuration) throw new RegistrationError('invalid_term');
   let price = null;
   if (available) {
-    try {
-      const [amount, decimals] = await Promise.all([
-        registrar('getRegisterPrice', [target.label, target.duration, USDC]),
-        call(USDC, TOKEN_ABI, 'decimals'),
-      ]);
-      if (decimals !== 6 || !Array.isArray(amount) || amount.length !== 2 ||
-          !isUint(amount[0], UINT256_MAX) || !isUint(amount[1], UINT256_MAX) ||
-          amount[0] + amount[1] > UINT256_MAX) throw new RegistrationError('price_unavailable');
-      price = { base: amount[0].toString(), premium: amount[1].toString(), total: (amount[0] + amount[1]).toString() };
-    } catch { throw new RegistrationError('price_unavailable'); }
+    const [amount, decimals] = terms ?? [];
+    if (decimals !== 6 || !Array.isArray(amount) || amount.length !== 2 ||
+        !isUint(amount[0], UINT256_MAX) || !isUint(amount[1], UINT256_MAX) ||
+        amount[0] + amount[1] > UINT256_MAX) throw new RegistrationError('price_unavailable');
+    price = { base: amount[0].toString(), premium: amount[1].toString(), total: (amount[0] + amount[1]).toString() };
   }
   await recheckNativeEnsBlock(client, block);
   return {
