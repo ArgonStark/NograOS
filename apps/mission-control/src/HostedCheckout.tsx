@@ -33,10 +33,16 @@ export function buyerPrompt(channel: Offer["channel"], model?: string) {
     terms +
     (channel === "x402"
       ? "Read the unsigned x402 challenge from payment_url. Verify its exact transfer terms and memo. Ask me before using my wallet and submit the signed envelope only once, to that payment URL."
-      : "Check the quote memo equals the order ID and the fee payer equals my buyer account. Show me the exact tinybar amount, HBAR equivalent, recipient and expiry. Ask before using my Mainnet wallet. Pay once before expiry and keep the original transaction ID. POST only {transaction_id} to the same-origin claim_url using the original bearer before claim_by_unix_s.") +
+      : "Check the quote memo equals the order ID and the fee payer equals my buyer account. Show me the exact tinybar amount, HBAR equivalent, recipient and expiry. Ask before using my Mainnet wallet. Pay once before expiry and keep the original transaction ID. Normalize a dashed explorer ID from 0.0.N-seconds-nanos to 0.0.N@seconds.nanos. POST only {transaction_id} to the same-origin claim_url using the original bearer before claim_by_unix_s.") +
     " Use the original bearer at result_url to check the private result. After a timeout or pending response, poll that order and reuse the original transaction when reclaiming. Never pay twice. Match the receipt to the invoice and recompute SHA-256 over the UTF-8 output. Report the settled transaction ID and verified digest."
   );
 }
+function canonicalClaimId(reference: string, buyer: string) {
+  const dashed = /^(0\.0\.[1-9][0-9]{0,18})-([1-9][0-9]{0,18})-([0-9]{9})$/.exec(reference);
+  const transaction = dashed ? `${dashed[1]}@${dashed[2]}.${dashed[3]}` : reference;
+  return txPattern.exec(transaction)?.[1] === buyer ? transaction : null;
+}
+
 function download(o: Order) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(o)], { type: "application/json" }));
   const a = document.createElement("a");
@@ -122,8 +128,8 @@ export function HostedCheckout({ offer }: { offer?: Offer }) {
     setMessage("Delivery and receipt matched the order.");
   }
   async function sendClaim() {
-    const tx = claim || o?.claimTx || "";
-    if (!o || txPattern.exec(tx)?.[1] !== o.buyer)
+    const tx = o && canonicalClaimId(claim || o.claimTx || "", o.buyer);
+    if (!o || !tx)
       throw new Error("Enter the original transaction ID from the quoted buyer account.");
     store({ ...o, claimTx: tx });
     const res = await request(orderPath(o.id, "claim"), "POST", o, { transaction_id: tx }).catch(() => {
@@ -329,7 +335,7 @@ export function HostedCheckout({ offer }: { offer?: Offer }) {
                         Original Mainnet transaction ID
                         <input
                           value={claim || o.claimTx || ""}
-                          placeholder="0.0.123@1700000000.000000001"
+                          placeholder="0.0.123@1700000000.000000001 or 0.0.123-1700000000-000000001"
                           onChange={(e) => setClaim(e.target.value.trim())}
                         />
                       </label>

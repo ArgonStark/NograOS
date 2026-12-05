@@ -160,7 +160,13 @@ it("recovers a native invoice in the same tab, claims the buyer transfer, and ve
   expect(screen.queryByText(/In your Mainnet wallet/)).toBeNull();
   fireEvent.click(screen.getByText("Verify saved quote with NograOS"));
   expect(await screen.findByText(/In your Mainnet wallet/)).toBeVisible();
-  fireEvent.change(screen.getByLabelText("Original Mainnet transaction ID"), { target: { value: tx } });
+  const transactionInput = screen.getByLabelText("Original Mainnet transaction ID");
+  const dashed = tx.replace("@", "-").replace(/\.([0-9]{9})$/, "-$1");
+  fireEvent.change(transactionInput, { target: { value: dashed.replace(buyer, "0.0.999") } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit transfer claim" }));
+  expect(await screen.findByText(/original transaction ID from the quoted buyer/)).toBeVisible();
+  expect(seen).toHaveLength(2);
+  fireEvent.change(transactionInput, { target: { value: dashed } });
   fireEvent.click(screen.getByRole("button", { name: "Submit transfer claim" }));
   expect(await screen.findByText(/Claim submitted/)).toBeVisible();
   fireEvent.click(screen.getByText("Check private result"));
