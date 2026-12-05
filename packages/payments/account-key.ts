@@ -1,6 +1,7 @@
 import { createPublicKey, ECDH } from 'node:crypto';
 import { fields, readJsonFields } from './json-response.ts';
-import { mainnetMirror } from './mirror.ts';
+import { mainnetMirror, testnetMirror } from './mirror.ts';
+import type { HederaPaymentNetwork } from './mirror.ts';
 import type { MirrorNodeReader } from './mirror.ts';
 import type { AccountKeyResolver } from './signed-body.ts';
 
@@ -39,13 +40,23 @@ async function parseAccount(response: Response, accountId: string) {
 export function createMainnetAccountKeyResolver(
   fetchAccount: MirrorNodeReader, timeoutMs = 5_000,
 ): AccountKeyResolver {
+  return createAccountKeyResolver('hedera:mainnet', fetchAccount, timeoutMs);
+}
+
+export function createTestnetAccountKeyResolver(fetchAccount: MirrorNodeReader, timeoutMs = 5_000): AccountKeyResolver {
+  return createAccountKeyResolver('hedera:testnet', fetchAccount, timeoutMs);
+}
+
+function createAccountKeyResolver(expectedNetwork: HederaPaymentNetwork, fetchAccount: MirrorNodeReader,
+  timeoutMs: number): AccountKeyResolver {
+  const origin = expectedNetwork === 'hedera:testnet' ? testnetMirror : mainnetMirror;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) {
     throw new RangeError('Account key timeout must be between 1 and 30000 ms');
   }
   return async (accountId, network) => {
-    if (network !== 'hedera:mainnet' || !isCanonicalAccountId(accountId)) return null;
+    if (network !== expectedNetwork || !isCanonicalAccountId(accountId)) return null;
     const controller = new AbortController();
-    const url = `${mainnetMirror}/api/v1/accounts/${accountId}?transactions=false`;
+    const url = `${origin}/api/v1/accounts/${accountId}?transactions=false`;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<null>(resolve => {
       timer = setTimeout(() => {

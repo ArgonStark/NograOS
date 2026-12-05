@@ -3,12 +3,18 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { confirmsNativeHbarPayment, mirrorTransactionId } from './mirror.ts';
-import type { MirrorNodeReader } from './mirror.ts';
+import type { HederaPaymentNetwork, MirrorNodeReader } from './mirror.ts';
 
-const network = 'hedera:mainnet';
+const mainnet = 'hedera:mainnet';
+export const testnetMarketApplicationId = 0x4e585454; // NXTT
+
+function isTestnetMarket(db: DatabaseSync) {
+  return db.prepare('PRAGMA application_id').get()?.application_id === testnetMarketApplicationId;
+}
 type JsonObject = Record<string, unknown>;
 type Quote = {
   orderId: string;
+  network?: HederaPaymentNetwork;
   resourceUrl: string;
   asset: string;
   amountAtomic: string;
@@ -17,12 +23,12 @@ type Quote = {
 };
 export type Requirements = {
   scheme: 'exact';
-  network: typeof network;
+  network: HederaPaymentNetwork;
   asset: string;
   amount: string;
   payTo: string;
   maxTimeoutSeconds: number;
-  extra: { feePayer: string; orderId: string };
+  extra: { feePayer: string; orderId: string; assetTransferMethod?: 'cryptoTransfer' };
 };
 type Verified = { transactionId: string; signedOrderId: string };
 export type Facilitator = {
@@ -60,10 +66,11 @@ export function signedPayment(signature: string, resourceUrl: string, requiremen
 
   const { accepted } = payment;
   const extra = accepted.extra as JsonObject;
-  if (accepted.scheme !== requirements.scheme || accepted.network !== network ||
+  if (accepted.scheme !== requirements.scheme || accepted.network !== requirements.network ||
       accepted.amount !== requirements.amount || accepted.asset !== requirements.asset ||
       accepted.payTo !== requirements.payTo || accepted.maxTimeoutSeconds !== requirements.maxTimeoutSeconds ||
       extra.feePayer !== requirements.extra.feePayer || extra.orderId !== requirements.extra.orderId ||
+      (requirements.extra.assetTransferMethod && extra.assetTransferMethod !== requirements.extra.assetTransferMethod) ||
       (extra.assetTransferMethod !== undefined && extra.assetTransferMethod !== 'cryptoTransfer')) return null;
   return payment;
 }
@@ -73,7 +80,7 @@ function attemptResponse(orderId: string, requirements: Requirements, attempt: A
   return Response.json(receipt(orderId, requirements, attempt), {
     status: settled ? 200 : 202,
     headers: settled ? { 'PAYMENT-RESPONSE': encode({
-      success: true, network, transaction: attempt.transaction_id,
+      success: true, network: requirements.network, transaction: attempt.transaction_id,
     }) } : undefined,
   });
 }
@@ -92,7 +99,7 @@ export function storedPaymentReplay(db: DatabaseSync, orderId: string, request: 
   if (saved?.resource?.url !== request.url) return new Response(null, {status: 404});
   const terms: Requirements = saved.accepts?.[0];
   if (saved.x402Version !== 2 || !Array.isArray(saved.accepts) || saved.accepts.length !== 1 ||
-      terms?.scheme !== 'exact' || terms.network !== network || terms.extra?.orderId !== orderId ||
+      terms?.scheme !== 'exact' || terms.network !== mainnet || terms.extra?.orderId !== orderId ||
       !['settled', 'pending_reconciliation'].includes(row.status) || !mirrorTransactionId(row.transaction_id) ||
       !row.transaction_id.startsWith(terms.extra.feePayer + '@') || signature.length > 65_536 ||
       createHash('sha256').update(signature).digest('hex') !== row.fingerprint ||
@@ -108,6 +115,12 @@ export function createPaymentEndpoint(
   expectedProfileSha256?: string,
 ) {
   quote = { ...quote };
+  const network = quote.network ?? mainnet;
+  const testnet = network === 'hedera:testnet';
+  if ((!testnet && network !== mainnet) || isTestnetMarket(db) !== testnet ||
+      (testnet && (quote.asset !== '0.0.0' || expectedProfileSha256 !== undefined || isCheckoutDatabase(db)))) {
+    throw new Error('Payment database belongs to another network');
+  }
   const entity = /^\d+\.\d+\.\d+$/;
   if (!quote.orderId || Buffer.byteLength(quote.orderId) > 100 ||
       ![quote.asset, quote.recipient, quote.feePayer].every(value => entity.test(value)) ||
@@ -119,7 +132,8 @@ export function createPaymentEndpoint(
   const requirements: Requirements = {
     scheme: 'exact', network, asset: quote.asset, amount: quote.amountAtomic,
     payTo: quote.recipient, maxTimeoutSeconds: 120,
-    extra: { feePayer: quote.feePayer, orderId: quote.orderId },
+    extra: { feePayer: quote.feePayer, orderId: quote.orderId,
+      ...(testnet ? { assetTransferMethod: 'cryptoTransfer' as const } : {}) },
   };
   Object.freeze(requirements.extra);
   Object.freeze(requirements);
@@ -230,7 +244,7 @@ export function createPaymentEndpoint(
         facilitator.settle(payment, requirements),
         sleep(settlementTimeoutMs, undefined, { signal: timer.signal }),
       ]);
-      if (result?.success === true && result.network === network && result.transaction === transactionId) {
+      if (!testnet && result?.success === true && result.network === network && result.transaction === transactionId) {
         settle.run(quote.orderId);
       }
     } catch {
@@ -244,14 +258,16 @@ export function createPaymentEndpoint(
 
 function receipt(orderId: string, requirements: Requirements, attempt: Attempt) {
   return {
-    order_id: orderId, network, asset: requirements.asset, amount_atomic: requirements.amount,
+    order_id: orderId, network: requirements.network, asset: requirements.asset, amount_atomic: requirements.amount,
     recipient: requirements.payTo, status: attempt.status, transaction_id: attempt.transaction_id,
   };
 }
 
 // Internal reconciliation entry point. The caller supplies only the order ID;
 // payment terms and transaction identity are loaded from the durable claim.
-export async function reconcilePayment(db: DatabaseSync, orderId: string, read: MirrorNodeReader) {
+export async function reconcilePayment(db: DatabaseSync, orderId: string, read: MirrorNodeReader,
+  network: HederaPaymentNetwork = mainnet) {
+  if (isTestnetMarket(db) !== (network === 'hedera:testnet')) return null;
   const row = db.prepare(`
     SELECT orders.quote, attempts.fingerprint, attempts.transaction_id, attempts.status
     FROM payment_orders AS orders JOIN payment_attempts AS attempts USING (order_id)
@@ -260,9 +276,9 @@ export async function reconcilePayment(db: DatabaseSync, orderId: string, read: 
   if (!row) return null;
   const { accepts: [requirements] } = JSON.parse(row.quote) as { accepts: [Requirements] };
 
-  if (row.status === 'pending_reconciliation' &&
-      requirements.network === network && requirements.asset === '0.0.0' &&
-      await confirmsNativeHbarPayment(read, row.transaction_id, orderId, requirements.payTo, requirements.amount)) {
+  if (requirements.network !== network) return null;
+  if (row.status === 'pending_reconciliation' && requirements.asset === '0.0.0' &&
+      await confirmsNativeHbarPayment(read, row.transaction_id, orderId, requirements.payTo, requirements.amount, network)) {
     db.prepare(`
       UPDATE payment_attempts SET status = 'settled'
       WHERE order_id = ? AND transaction_id = ? AND status = 'pending_reconciliation'
