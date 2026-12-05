@@ -26,11 +26,8 @@ def create(db, project, filename, goal, lifetime):
         raise ValueError('Select a direct child directory of /tmp.')
     if not isinstance(filename, str) or not edits.NAME.fullmatch(filename):
         raise ValueError('Choose an existing top-level Python basename.')
-    supervisor.bounded_text(goal, 2048)
-    with db:
-        mid = supervisor.insert_goal(db, goal, None, [], lifetime)
-        db.execute('INSERT INTO workspace_fixes(mission,project,filename) VALUES(?,?,?)', (mid, project, filename))
-    return get(db, mid)
+    state = supervisor.create(db, goal, lifetime=lifetime, allow_tools=[], workspace=(project, filename))
+    return get(db, state['mission_id'])
 
 
 def checkpoint(db, mid, event, status, report, *, replacement=None):

@@ -101,7 +101,7 @@ def bounded_text(value, limit):
     return value
 
 
-def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS):
+def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS, *, workspace=None):
     goal = bounded_text(goal, 2048)
     allowed = ["memory", "disk"]
     if document is not None:
@@ -115,22 +115,18 @@ def create(db, goal, document=None, lifetime=900, allow_tools=DEFAULT_GRANTS):
         allowed = allow_tools
         if "summary" not in allowed:
             document = None
-    with db:
-        mission = insert_goal(db, goal, document, allowed, lifetime)
-    return snapshot(db, mission)
-
-
-def insert_goal(db, goal, document, allowed, lifetime):
-    """Allocate the owner ID inside the caller's transaction, including its initial event."""
     if type(lifetime) is not int or not 1 <= lifetime <= 86400:
         raise ValueError("Mission lifetime must be 1..86400 seconds.")
     now = int(time.time())
-    cursor = db.execute("INSERT INTO supervisor_goals(goal,document,allowed,created,deadline,status) "
-                        "VALUES(?,?,?,?,?,'new')", (goal, document, json.dumps(allowed), now, now+lifetime))
-    mission = cursor.lastrowid
-    record_event(db, mission, "created")
-    db.execute("INSERT INTO supervisor_search(rowid,goal) VALUES(?,?)", (mission,goal))
-    return mission
+    with db:
+        cursor = db.execute("INSERT INTO supervisor_goals(goal,document,allowed,created,deadline,status) "
+                            "VALUES(?,?,?,?,?,'new')", (goal, document, json.dumps(allowed), now, now+lifetime))
+        mission = cursor.lastrowid
+        if workspace is not None:
+            db.execute("INSERT INTO workspace_fixes(mission,project,filename) VALUES(?,?,?)", (mission, *workspace))
+        record_event(db, mission, "created")
+        db.execute("INSERT INTO supervisor_search(rowid,goal) VALUES(?,?)", (mission,goal))
+    return snapshot(db, mission)
 
 
 def snapshot(db, mission):
