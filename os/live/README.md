@@ -27,7 +27,7 @@ New images built with the NograOS menu hook offer **NograOS Live**, **NograOS Li
 
 On a build host without Node.js, run `npm ci && npm run build` in `apps/mission-control` on a machine with the same source revision. Pass the resulting dist directory as the second argument to `build.sh`.
 
-For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample quote and the local Mission Control HTTP readiness marker, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
+For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample quote and the local Mission Control HTTP readiness marker, saves the serial log and captures the VM display. Add `--wait-for-menu-default` to test the automatic Live choice on images built with the menu hook. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
 
     os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
 
