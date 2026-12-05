@@ -17,6 +17,15 @@ CREATE TABLE IF NOT EXISTS inference_quote_checks (
 UNAVAILABLE = {"state": "unavailable"}
 
 
+def worker_observation(db):
+    heartbeat = db.execute("""
+        SELECT fresh_until_s FROM worker_offer_heartbeat
+        WHERE slot=1 AND typeof(fresh_until_s)='integer'
+          AND fresh_until_s>unixepoch('subsec') AND fresh_until_s<=unixepoch()+15
+    """).fetchone()
+    return {"state": "recent", "valid_until_unix_s": heartbeat[0]} if heartbeat else UNAVAILABLE
+
+
 def current_capacity(db, order, quote, owner, profile, fresh_until):
     if db.execute("""
         SELECT COUNT(*) FROM sqlite_schema WHERE type='table'

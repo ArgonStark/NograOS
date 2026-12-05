@@ -1,5 +1,5 @@
 # Opt-in import inside the site block, before the catch-all @api handler.
-@publicBuyer path_regexp publicBuyer ^/api/(quotes|orders/[A-Za-z0-9_-]{1,64}/(payment|result))$
+@publicBuyer path_regexp publicBuyer ^/api/(quotes|orders/[A-Za-z0-9_-]{1,64}/(payment|result)|inference/availability)$
 handle @publicBuyer {
 	skip_log
 	request_body {

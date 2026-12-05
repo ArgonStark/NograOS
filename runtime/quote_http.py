@@ -200,6 +200,23 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
     class Handler(PrivateOrderHandler):
         result_routes = ("result", "result-binding") if buyer_results else ()
 
+        def intake_authorized(self):
+            auth = self.headers.get_all("Authorization", [])
+            return len(auth) == 1 and hmac.compare_digest(auth[0].encode("latin-1"), authorization)
+
+        def do_GET(self):
+            if not text_inference or self.path != "/api/internal/inference/availability":
+                return super().do_GET()
+            if not self.intake_authorized():
+                return self.reply(401, b'{"error":"unauthorized"}')
+            uri = Path(database).resolve().as_uri() + "?mode=ro"
+            try:
+                with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+                    status = inference_quotes.worker_observation(db)
+            except (OSError, sqlite3.Error):
+                status = inference_quotes.UNAVAILABLE
+            return self.reply(200, json.dumps(status).encode("utf-8"))
+
         def lookup_result(self, order_id, digest, *, binding_only):
             return read_buyer_result(database, order_id, digest, binding_only=binding_only,
                                      text_inference=text_inference)
@@ -207,8 +224,7 @@ def handler_for(database, binary, token, *, request_context_check=False, buyer_r
         def do_POST(self):
             if self.path != "/api/quotes":
                 return self.reply(404, b'{"error":"not_found"}')
-            auth = self.headers.get_all("Authorization", [])
-            if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("latin-1"), authorization):
+            if not self.intake_authorized():
                 return self.reply(401, b'{"error":"unauthorized"}')
             readers = self.headers.get_all("Nogra-Result-Token", [])
             reader = None

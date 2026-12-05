@@ -198,6 +198,26 @@ class InferenceDispatchTests(InferenceDispatchFixture):
                                         **{"Nogra-Result-Token": BUYER})
         self.assertEqual((code, self.snapshot["status"]), (200, "quoted"))
 
+    def test_worker_observation_is_private_read_only_and_expires(self):
+        path = "/api/internal/inference/availability"
+        self.assertEqual(self.http(self.quote, "GET", path, BUYER)[0], 401)
+        self.assertEqual(self.http(self.quote, "GET", path, INTAKE), (200, {"state": "unavailable"}))
+        self.assertEqual(self.post("capacity", {"profile_sha256": self.profile}), (200, {"available": True}))
+        cutoff, = self.db.execute("SELECT fresh_until_s FROM worker_offer_heartbeat").fetchone()
+        counts = self.db.execute("""
+            SELECT (SELECT count(*) FROM admissions), (SELECT count(*) FROM result_readers),
+                (SELECT count(*) FROM inference_quote_checks), (SELECT count(*) FROM deliveries)
+        """).fetchone()
+        self.assertEqual(self.http(self.quote, "GET", path, INTAKE),
+                         (200, {"state": "recent", "valid_until_unix_s": cutoff}))
+        with self.db:
+            self.db.execute("UPDATE worker_offer_heartbeat SET fresh_until_s=unixepoch()-1")
+        self.assertEqual(self.http(self.quote, "GET", path, INTAKE), (200, {"state": "unavailable"}))
+        self.assertEqual(self.db.execute("""
+            SELECT (SELECT count(*) FROM admissions), (SELECT count(*) FROM result_readers),
+                (SELECT count(*) FROM inference_quote_checks), (SELECT count(*) FROM deliveries)
+        """).fetchone(), counts)
+
     def test_gateway_quotes_real_capacity_preserves_v1_and_blocks_inference_checkout(self):
         self.worker = self.start_server(worker_channel.handler_for(self.path, TOKEN,
             capacity_window=120, capacity_profile=self.profile, text_inference=True))

@@ -75,6 +75,54 @@ const TOKEN = 'testOperatorCredentialForBuyerGateway';
 const BUYER = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
 
+test('exposes an opt-in inference observation with no buyer binding or upstream buyer data', async t => {
+  const calls = [];
+  let expires = Math.floor(Date.now() / 1000) + 10;
+  const inferenceIntakePort = await listen(t, createServer((req, res) => {
+    calls.push({ path: req.url, headers: req.headers });
+    res.setHeader('Set-Cookie', 'private=fixture');
+    res.end(JSON.stringify({ state: 'recent', valid_until_unix_s: expires, order_id: 'private' }));
+  }));
+  const ledger = buyerLedger(':memory:', 1);
+  t.after(() => ledger.close());
+  const gatewaySettings = { host: HOST, token: TOKEN, ledger, inferenceIntakePort };
+  const off = await listen(t, buyerGateway(gatewaySettings));
+  const on = await listen(t, buyerGateway({ ...gatewaySettings, inferenceAvailability: true }));
+  assert.throws(() => buyerGateway({ ...gatewaySettings, inferenceIntakePort: undefined, inferenceAvailability: true }),
+    /requires a dedicated inference intake/);
+  const path = '/api/inference/availability';
+  const send = (port, url = path, method = 'GET', headers = {}, body) => new Promise((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port, path: url, method, headers: { host: HOST, ...headers } }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  assert.equal((await send(off)).status, 404);
+  assert.equal((await send(on, '/api/internal/inference/availability')).status, 404);
+  assert.equal((await send(on, path + '?prompt=fixture')).status, 404);
+  assert.equal((await send(on, path, 'POST')).status, 405);
+  assert.equal((await send(on, path, 'GET', { 'content-length': '1' }, 'X')).status, 413);
+  assert.equal(calls.length, 0);
+
+  const recent = await send(on, path, 'GET', { cookie: 'private=buyer' });
+  assert.equal(recent.status, 200);
+  assert.equal(recent.headers['cache-control'], 'no-store');
+  assert.equal(recent.headers['set-cookie'], undefined);
+  assert.deepEqual(JSON.parse(recent.body), { version: 1, service_id: 'text-inference', model: 'nogra-local',
+    mode: 'quote-only', purchase_enabled: false, worker: { state: 'recent', valid_until_unix_s: expires } });
+  assert.equal(calls[0].path, '/api/internal/inference/availability');
+  assert.equal(calls[0].headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(calls[0].headers.cookie, undefined);
+  for (const invalid of [-1, 100000]) {
+    expires = Math.floor(Date.now() / 1000) + invalid;
+    const denied = await send(on);
+    assert.deepEqual(JSON.parse(denied.body).worker, { state: 'unavailable' });
+  }
+});
+
 function quoteOrder(id, inference = false) {
   return inference ? { order_id: id, service_id: 'text-inference', version: 2 } : { order_id: id, version: 1 };
 }
