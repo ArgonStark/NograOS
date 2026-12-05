@@ -1,8 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { CATALOG, cliExample, contractPath, publicInferenceQuote, readServices, type Service } from "./marketCatalog";
+import { NetworkSellers, TestnetMarket } from "./MarketNetwork";
 import "./market.css";
 
 type Category = "Documents" | "Data" | "Inference" | "Other";
+type ListingType = "All" | "Agents" | "Tools" | "Services";
+type MarketLane = "mainnet" | "testnet" | "sellers";
+const marketLanes: [MarketLane, string][] = [["mainnet", "Mainnet & local"], ["testnet", "Testnet"], ["sellers", "Network sellers"]];
+const initialLane = (): MarketLane => {
+  const lane = new URLSearchParams(location.search).get("catalog");
+  return lane === "testnet" || lane === "sellers" ? lane : "mainnet";
+};
+const listingTypes: ListingType[] = ["All", "Agents", "Tools", "Services"];
+
+function listingType(service: Service): Exclude<ListingType, "All"> {
+  if (service.id === "evidence-extraction") return "Agents";
+  if (service.id === "csv-to-records") return "Tools";
+  return "Services";
+}
 const categories = new Map<string, Category>([
   ["evidence-extraction", "Documents"],
   ["csv-to-records", "Data"],
@@ -10,6 +25,7 @@ const categories = new Map<string, Category>([
 ]);
 
 const glyphs = {
+  Featured: "m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z",
   Search: "m21 21-4.4-4.4M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   Documents: "M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h6",
   Data: "M3 5h18v14H3zM3 10h18M10 5v14m6-9v9",
@@ -52,7 +68,7 @@ function ServiceCard({ service }: { service: Service }) {
 
   return <article className="market-card" aria-labelledby={`market-service-${service.id}`}>
     <header className="market-card-heading">
-      <span className="market-service-icon"><Glyph name={category} /></span>
+      <span className={`market-service-icon market-icon-${category.toLowerCase()}`}><Glyph name={category} /></span>
       <span className={`market-status${hasQuote ? " market-status-quote" : ""}`}>{hasQuote ? "Quote only" : runtime}</span>
     </header>
     <div className="market-card-summary">
@@ -64,7 +80,7 @@ function ServiceCard({ service }: { service: Service }) {
       <dt>Public purchase</dt><dd>{service.purchase_enabled ? "Enabled" : "Disabled"}</dd>
     </dl>
     <details className="market-service-details">
-      <summary aria-label={`View details for ${title}`}>View details</summary>
+      <summary aria-label={`View details for ${title}`}>{hasQuote ? "Quote & details" : "Service details"}</summary>
       <div className="market-details-body">
         <dl className="market-facts">
           {hasQuote && <><dt>Runtime</dt><dd>{runtime}</dd></>}
@@ -120,13 +136,30 @@ function ServiceCard({ service }: { service: Service }) {
 }
 
 export function Market() {
+  const [lane, setLane] = useState(initialLane);
   const [attempt, setAttempt] = useState(0);
   const [services, setServices] = useState<Service[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<Category | "All">("All");
+  const [type, setType] = useState<ListingType>("All");
+  const [availability, setAvailability] = useState({ quote: false, purchase: false });
   const searchInput = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
+    function searchShortcut(event: KeyboardEvent) {
+      const target = event.target;
+      if (event.key !== "/" || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented
+        || (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select")))) return;
+      if (!searchInput.current) return;
+      event.preventDefault();
+      searchInput.current.focus();
+    }
+    window.addEventListener("keydown", searchShortcut);
+    return () => window.removeEventListener("keydown", searchShortcut);
+  }, []);
+  useEffect(() => {
+    if (lane !== "mainnet" || services !== null) return;
     const controller = new AbortController();
     async function load() {
       try {
@@ -140,12 +173,15 @@ export function Market() {
     }
     void load();
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, lane, services]);
 
   const categoryOptions = [...new Set(services?.map(categoryOf))];
   const search = query.trim().toLowerCase();
   const visible = (services ?? []).filter(service =>
     (category === "All" || categoryOf(service) === category) &&
+    (type === "All" || listingType(service) === type) &&
+    (!availability.quote || Boolean(service.public_quote || publicInferenceQuote(service))) &&
+    (!availability.purchase || service.purchase_enabled) &&
     `${serviceTitle(service)} ${service.id} ${categoryOf(service)} ${service.description}`.toLowerCase().includes(search));
 
   return <div className="market-page">
@@ -153,7 +189,7 @@ export function Market() {
       <div className="market-intro">
         <div>
           <h1>Marketplace</h1>
-          <p>Browse NograOS services, check where they run, and find their contracts.</p>
+          <p>Discover agents, tools, and services for NograOS.</p>
         </div>
         <nav className="market-links" aria-label="Market resources">
           <a className="product-button" href="?view=inference">Inference Market <span aria-hidden="true">→</span></a>
@@ -163,7 +199,11 @@ export function Market() {
           <a href={CATALOG}>Catalog JSON</a>
         </nav>
       </div>
-      {failed ? <section className="card error" role="alert">
+      <div className="market-lanes" role="group" aria-label="Marketplace network">
+        {marketLanes.map(([value, name]) => <button key={value} type="button" aria-pressed={lane === value}
+          onClick={() => setLane(value)}>{name}</button>)}
+      </div>
+      {lane === "sellers" ? <NetworkSellers /> : lane === "testnet" ? <TestnetMarket /> : failed ? <section className="card error" role="alert">
         <h2>Could not load the service catalog</h2>
         <button type="button" className="btn" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry</button>
       </section> : services === null ? <p role="status">Loading services…</p>
@@ -172,17 +212,36 @@ export function Market() {
           <label className="market-search">
             <Glyph name="Search" />
             <span>Search services</span>
-            <input ref={searchInput} type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search services…" />
+            <input ref={searchInput} type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents, tools, and services…" />
+            <kbd aria-hidden="true">/</kbd>
           </label>
+          <div className="market-types" role="group" aria-label="Listing type">
+            {listingTypes.map(item => <button key={item} type="button" aria-pressed={type === item}
+              onClick={() => { setType(item); setCategory("All"); }}>{item}</button>)}
+          </div>
           <div className="market-layout">
-            <div className="market-categories" role="group" aria-labelledby="market-categories-heading">
-              <h2 id="market-categories-heading">Categories</h2>
-              {(["All", ...categoryOptions] as const).map(item => <button key={item} type="button" aria-pressed={category === item}
-                onClick={() => setCategory(item)}>{item === "All" ? "All services" : item}</button>)}
-            </div>
+            <aside className="market-sidebar" aria-label="Marketplace filters">
+              <div className="market-categories" role="group" aria-labelledby="market-categories-heading">
+                <h2 id="market-categories-heading">Categories</h2>
+                {(["All", ...categoryOptions] as const).map(item => <button key={item} type="button" aria-pressed={category === item}
+                  onClick={() => { setCategory(item); setType("All"); }}>
+                  <Glyph name={item === "All" ? "Featured" : item} />{item === "All" ? "All services" : item}
+                </button>)}
+              </div>
+              <fieldset className="market-filter">
+                <legend>Availability</legend>
+                <label><input type="checkbox" checked={availability.quote} onChange={event => {
+                  setAvailability({ ...availability, quote: event.target.checked });
+                }} /> Public quote</label>
+                <label><input type="checkbox" checked={availability.purchase} onChange={event => {
+                  setAvailability({ ...availability, purchase: event.target.checked });
+                }} /> Ready to buy</label>
+              </fieldset>
+            </aside>
             <section aria-labelledby="market-results-heading">
               <div className="market-results-heading">
-                <h2 id="market-results-heading">Services</h2>
+                <h2 id="market-results-heading">{type === "All" && category === "All" && !search ? "Featured services"
+                  : type === "All" ? (category === "All" ? "Search results" : category) : type}</h2>
                 <p role="status">{visible.length} {visible.length === 1 ? "service" : "services"}</p>
               </div>
               {visible.length ? <div className="market-grid">{visible.map(service => <ServiceCard key={service.id} service={service} />)}</div>
@@ -191,6 +250,8 @@ export function Market() {
                   <button type="button" className="btn btn-quiet" onClick={() => {
                     setQuery("");
                     setCategory("All");
+                    setType("All");
+                    setAvailability({ quote: false, purchase: false });
                     searchInput.current?.focus();
                   }}>Clear filters</button>
                 </div>}

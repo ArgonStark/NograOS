@@ -163,3 +163,65 @@
   .market-grid { grid-template-columns: minmax(0, 1fr); }
   .market-page .market-card-summary { min-height: auto; }
 }
+
+.market-content { padding-top: clamp(24px, 4vw, 48px); }
+.market-intro { align-items: flex-start; }
+.market-intro h1 { font-size: clamp(34px, 4.3vw, 52px); color: var(--ink); }
+.market-intro .market-links { align-items: center; gap: 5px 16px; }
+.market-intro .market-links .product-button { color: #fff; padding-inline: 14px; }
+.market-search { margin-bottom: 12px; }
+.market-search input { padding-inline-end: 54px; border-color: var(--line); box-shadow: 0 2px 6px #0f172a0b; }
+.market-search kbd {
+  position: absolute; inset-inline-end: 14px; top: 50%; transform: translateY(-50%);
+  display: grid; width: 23px; height: 24px; place-content: center; border: 1px solid var(--line);
+  border-radius: 5px; background: var(--paper); color: var(--muted); pointer-events: none;
+}
+.market-types { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+.market-types button {
+  border: 1px solid var(--line); min-height: 34px; padding: 5px 16px; border-radius: 999px;
+  background: #e9edf7; color: var(--ink); font: inherit; font-size: 13px; font-weight: 650; cursor: pointer;
+}
+.market-types button[aria-pressed="true"] { background: #2563eb; border-color: #2563eb; color: #fff; }
+.market-types button:hover:not([aria-pressed="true"]) { background: #dce5fb; }
+.market-layout { grid-template-columns: minmax(148px, 22%) minmax(0, 1fr); gap: clamp(18px, 3vw, 32px); }
+.market-sidebar { display: grid; gap: 20px; padding-inline-end: clamp(10px, 2vw, 22px); border-right: 1px solid var(--line); }
+.market-categories button { display: flex; align-items: center; gap: 8px; min-height: 39px; }
+.market-categories button svg { width: 16px; height: 16px; flex: none; }
+.market-filter { display: grid; min-width: 0; gap: 9px; padding: 0; margin: 0; border: 0; }
+.market-filter legend { padding: 0 0 8px; font-size: 15px; font-weight: 690; }
+.market-filter label { display: flex; align-items: center; min-height: 27px; gap: 8px; color: var(--muted); font-size: 13px; }
+.market-filter input { accent-color: #2563eb; width: 16px; height: 16px; margin: 0; }
+.market-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.market-page .market-card {
+  padding: clamp(15px, 2.2vw, 23px); background: linear-gradient(165deg, #fff, #f8faff 85%);
+  box-shadow: 0 5px 18px #172a5810; border-color: #ced7eb; align-content: start;
+}
+.market-page .market-card:hover { border-color: #91aaf0; }
+.market-service-icon { width: 48px; height: 48px; background: linear-gradient(145deg, #3b82f6, #4058df); }
+.market-icon-data { background: linear-gradient(145deg, #60718b, #334155); }
+.market-icon-inference { background: linear-gradient(145deg, #646eff, #4834ba); }
+.market-page .market-card-summary { min-height: 90px; }
+.market-service-details > summary { min-height: 38px; }
+@media (max-width: 730px) {
+  .market-layout { grid-template-columns: minmax(0, 1fr); }
+  .market-sidebar { gap: 12px; padding: 0 0 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .market-filter { display: flex; flex-wrap: wrap; gap: 12px; }
+}
+@media (max-width: 520px) {
+  .market-grid { grid-template-columns: minmax(0, 1fr); }
+  .market-page .market-card-summary { min-height: 0; }
+  .market-intro .market-links { gap: 4px 11px; }
+}
+.market-lanes {
+  display: flex; flex-wrap: wrap; gap: 5px 16px; margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.market-lanes button {
+  min-height: 41px; padding: 6px 6px; border: 0; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 680; cursor: pointer;
+}
+.market-lanes button[aria-pressed="true"] { color: var(--accent); border-bottom-color: #2563eb; }
+.market-network { display: grid; gap: 10px; }
+.market-network .market-purchase strong { font-weight: 670; }
+.market-network-note { color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; font-size: 12px; }
+.market-network .market-results-heading a { color: var(--accent); font-size: 13px; font-weight: 650; }
