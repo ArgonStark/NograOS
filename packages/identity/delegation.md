@@ -86,6 +86,8 @@ npm run owner-action --prefix packages/identity -- inspect treasury.nograos.eth
 
 If the CLI reports an unavailable RPC, rerun with `--diagnose`. It prints the failed phase and a bounded failure code to stderr with credentials and RPC addresses omitted. You can set `ENS_RPC_URL` to an HTTPS Ethereum Mainnet node. Each public fallback makes its own fresh observation and checks the same numbered block after simulation.
 
+If an HTTPS RPC responds to system curl but Node's HTTP client times out, add `--rpc-via-curl` on a system with `/usr/bin/curl` installed. This changes only the HTTP transport and retains the same pinned block, owner and simulation checks.
+
 For a parent without a subregistry, run one action at a time. Set `owner` to the verified public Ethereum address. After inspecting a draft, the owner can copy its `to`, `data` and zero ETH `value_wei` to their Ethereum wallet's transaction review. Confirm the network, call, gas and destination in the wallet. Wait for a successful receipt and rerun inspection before the next action. These commands do not connect to a wallet or broadcast. [Issuing ENSv2 subnames](https://docs.ens.domains/ensv2/subnames/) · [Mainnet deployments](https://docs.ens.domains/learn/deployments/)
 
 ```sh

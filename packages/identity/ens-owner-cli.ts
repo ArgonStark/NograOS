@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { parseArgs } from 'node:util';
 import { BlockNotFoundError, ContractFunctionRevertedError, createPublicClient, ExecutionRevertedError,
@@ -9,10 +10,38 @@ import { NativeEnsSetupError } from './native-ens-setup.ts';
 
 type TransportMode = 'direct' | 'multicall' | 'json_batch';
 
-async function reader(url: string, mode: TransportMode, diagnostic: (phase: string, failure: string) => void) {
+const curlFetch: typeof fetch = async (input, init) => {
+  if ((typeof input !== 'string' && !(input instanceof URL)) || init?.method !== 'POST' ||
+      typeof init.body !== 'string' || Buffer.byteLength(init.body) > 65536) throw new Error('invalid_rpc_request');
+  const url = new URL(input);
+  if (url.protocol !== 'https:') throw new Error('invalid_rpc_request');
+  const config = [`url = ${JSON.stringify(url.href)}`, `data-binary = ${JSON.stringify(init.body)}`];
+  new Headers(init.headers).forEach((value, name) => config.push(`header = ${JSON.stringify(name + ': ' + value)}`));
+  return new Promise((resolve, reject) => {
+    // Keep an operator's RPC credentials and the simulated calldata out of argv and diagnostics.
+    const child = execFile('/usr/bin/curl', ['-q', '--config', '-', '--proto', '=https', '--silent',
+      '--max-time', '8', '--write-out', '\n%{http_code}'], {
+      encoding: 'buffer', maxBuffer: 2 * 1024 * 1024, timeout: 8500, signal: init.signal ?? undefined,
+    }, (error, stdout) => {
+      if (error || stdout.length < 4 || stdout.at(-4) !== 10) return reject(new Error('curl_rpc_unavailable'));
+      const status = Number(stdout.subarray(-3).toString());
+      if (!Number.isInteger(status) || status < 200 || status > 599 || (status >= 300 && status < 400)) {
+        return reject(new Error('curl_rpc_status'));
+      }
+      resolve(new Response(status === 204 || status === 205 ? null : stdout.subarray(0, -4),
+        { status, headers: { 'Content-Type': 'application/json' } }));
+    });
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(config.join('\n') + '\n');
+  });
+};
+
+async function reader(url: string, mode: TransportMode, diagnostic: (phase: string, failure: string) => void,
+  useCurl: boolean) {
   const client = createPublicClient({ chain: mainnet, cacheTime: 0,
     batch: { multicall: mode === 'multicall' ? { wait: 12 } : false }, transport: http(url, {
     batch: mode === 'json_batch' ? { batchSize: 8, wait: 12 } : false,
+    ...(useCurl && { fetchFn: curlFetch }),
     timeout: 8500, retryCount: 0, fetchOptions: { redirect: 'error' },
   }), ccipRead: false });
   const read = async <T>(phase: string, work: () => Promise<T>) => {
@@ -75,12 +104,14 @@ Actions: ${operations.join(', ')}
 Drafts require --owner ADDRESS. register-child requires --expiry-unix SECONDS.
 grant/revoke require --delegate ADDRESS and --confirm-isolated-resolver.
 ENS_RPC_URL may select an HTTPS RPC. Use --diagnose for RPC phases and failure codes without URLs.
+Use --rpc-via-curl on systems where Node fetch cannot reach a working RPC and system curl is available.
 The CLI only reads or simulates against Ethereum Mainnet.`;
 
 async function run() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: {
     owner: { type: 'string' }, delegate: { type: 'string' }, 'expiry-unix': { type: 'string' },
     'confirm-isolated-resolver': { type: 'boolean' }, help: { type: 'boolean' }, diagnose: { type: 'boolean' },
+    'rpc-via-curl': { type: 'boolean' },
   } });
   if (values.help) return console.log(usage);
   const [mode, name, extra] = positionals;
@@ -111,7 +142,7 @@ async function run() {
       if (values.diagnose) console.error(JSON.stringify({ attempt: index + 1, mode, phase, failure }));
     };
     try {
-      const { client, now } = await reader(url, mode, diagnostic);
+      const { client, now } = await reader(url, mode, diagnostic, values['rpc-via-curl'] === true);
       const options = { now };
       const result = operation && expectedOwner ? await draftAgentOwnerAction(client, {
         operation, name, expectedOwner, delegate, expiry: expiry === undefined ? undefined : BigInt(expiry),
