@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { evaluateTreasury, readPolicy, route } from './treasury-decision.ts';
-import { readMainnetTreasuryQuote } from './treasury-mirror.ts';
+import { chooseTreasuryAction } from './treasury-mandate.ts';
+import { readMainnetTreasuryQuote, readMainnetTreasuryQuotes } from './treasury-mirror.ts';
 
 const now = 1_800_000_005_000;
 const observation = {
@@ -100,6 +101,49 @@ const viewFixtures = new Map([
     words(32, 2, observation.quoted_in_tinybar, observation.quoted_out_usdc_atomic)]],
 ]);
 const block = { number: observation.block_number, hash: observation.block_hash, timestamp: { to: observation.block_timestamp } };
+
+const smallerAmount = '5000000000';
+const smallerQuote = { ...observation, quoted_in_tinybar: smallerAmount, quoted_out_usdc_atomic: '4984751' };
+
+test('treasury mandate compares coherent alternatives and selects the smallest feasible debit', () => {
+  const amounts = [observation.quoted_in_tinybar, smallerAmount];
+  const quotes = [observation, smallerQuote];
+  const policy = readPolicy(JSON.stringify({ ...fixturePolicy, min_net_usdc_atomic: '4800000' }));
+  const result = chooseTreasuryAction(policy, amounts, quotes, 'fixture', now);
+  assert.equal(result.report.intent?.amount_in_tinybar, smallerAmount);
+  assert.deepEqual(result.report.candidates.map(item => item.amount_in_tinybar), [...amounts].reverse());
+  assert.equal(result.report.candidates[0].estimate?.net_at_limits_usdc_atomic, '4859828');
+  const higherTarget = chooseTreasuryAction({ ...policy, min_net_usdc_atomic: '4900000' }, amounts, quotes, 'fixture', now);
+  assert.equal(higherTarget.report.intent?.amount_in_tinybar, observation.quoted_in_tinybar);
+  assert.match(result.evidence_sha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(result, chooseTreasuryAction(policy, [...amounts].reverse(), [...quotes].reverse(), 'fixture', now));
+
+  const conflicting = chooseTreasuryAction(policy, amounts, [observation, { ...smallerQuote, block_number: 126 }], 'fixture', now);
+  assert.equal(conflicting.report.intent, null);
+  assert.deepEqual(conflicting.report.reasons, ['provider_inconsistent']);
+  assert.notEqual(conflicting.evidence_sha256, result.evidence_sha256);
+  assert.throws(() => chooseTreasuryAction(policy, [smallerAmount, smallerAmount], quotes, 'fixture', now));
+});
+
+test('several live quote amounts share one block lookup and one pool read', async () => {
+  const hits: string[] = [];
+  const result = await readMainnetTreasuryQuotes([observation.quoted_in_tinybar, smallerAmount], undefined, async request => {
+    if (request.method === 'GET') {
+      hits.push('block');
+      return Response.json({ blocks: [block] });
+    }
+    const body = await request.json();
+    assert.equal(body.block, '0x7d');
+    assert.equal(body.estimate, false);
+    const selector = body.data.slice(0, 10);
+    hits.push(selector);
+    const data = body.data === selector + words(smallerAmount, 64, 2, 1456986, 456858)
+      ? words(32, 2, smallerAmount, smallerQuote.quoted_out_usdc_atomic) : viewFixtures.get(selector)![2];
+    return Response.json({ result: '0x' + data });
+  });
+  assert.deepEqual(result, [observation, smallerQuote]);
+  assert.deepEqual(hits.sort(), ['block', '0xd06ca61f', ...viewFixtures.keys()].sort());
+});
 
 test('public reader pins factory, pair and exact router quote to one Mainnet block', async () => {
   for (const requestedBlock of [undefined, 125]) {
