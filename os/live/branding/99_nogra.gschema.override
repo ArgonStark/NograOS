@@ -3,5 +3,8 @@ picture-uri='file:///usr/share/backgrounds/nogra/nogra-light.svg'
 picture-uri-dark='file:///usr/share/backgrounds/nogra/nogra-dark.svg'
 picture-options='zoom'
 
+[org.gnome.desktop.interface]
+color-scheme='prefer-dark'
+
 [org.gnome.shell]
 favorite-apps=['nogra-first-boot.desktop', 'nogra-mission-view.desktop', 'nogra-agent-terminal.desktop', 'nogra-market.desktop', 'org.gnome.Nautilus.desktop', 'firefox-esr.desktop']
