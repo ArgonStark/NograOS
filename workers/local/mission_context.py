@@ -17,7 +17,7 @@ class Stopped(ValueError):
 
 def reply(instructions, text, schema, stage, record):
     reserve = terminal.MODEL_OUTPUT_TOKENS
-    report = {'decision':'unavailable', 'reason':'measurement_started', 'profile_sha256':None,
+    report = {'decision':'unavailable', 'reason':'measurement_started', 'model_id':None, 'profile_sha256':None,
               'context_tokens':None, 'prompt_tokens':None, 'reserved_output_tokens':reserve, 'completion_tokens':None}
 
     def save(decision, reason):
@@ -72,11 +72,11 @@ def reply(instructions, text, schema, stage, record):
             identity = weight_stat()
             if not stat.S_ISREG(identity.st_mode):
                 raise context_fit.Unavailable('weights_not_regular')
-            _, profile, memory = model_context.measure_profile(weights, port)
+            measured, profile, memory = model_context.measure_profile(weights, port)
             if memory['slots'] != 1:
                 raise context_fit.Unavailable(memory['reason'])
             window = context_fit.CONTEXT_TOKENS
-            report.update(profile_sha256=profile, context_tokens=window)
+            report.update(model_id=measured['result']['model_id'], profile_sha256=profile, context_tokens=window)
             verify()
             save('unavailable', 'rendering_prompt')
             _, tokens = context_fit.prompt_tokens(port, payload['messages'], chat_template_kwargs=payload['chat_template_kwargs'],

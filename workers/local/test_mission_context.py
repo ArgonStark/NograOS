@@ -34,7 +34,7 @@ class BudgetTests(unittest.TestCase):
         self.env = stack.enter_context(patch.dict(os.environ, {'XDG_STATE_HOME':str(self.root),
                                       'XDG_RUNTIME_DIR':str(self.root), 'NOGRA_AGENT_GGUF':str(self.weights),
                                       'NOGRA_AGENT_MODEL':'nogra-local', 'NOGRA_AGENT_MODEL_PORT':'56891'}))
-        stack.enter_context(patch.object(model_context, 'measure_profile', return_value=({}, 'a'*64, {'slots':1})))
+        stack.enter_context(patch.object(model_context, 'measure_profile', return_value=({'result':{'model_id':'fixture'}}, 'a'*64, {'slots':1})))
         stack.enter_context(patch.object(model_context, 'check_server_path'))
         stack.enter_context(patch.object(context_fit, 'profile', return_value='a'*64))
         self.prompt_count = 3840
@@ -68,6 +68,7 @@ class BudgetTests(unittest.TestCase):
         stage, = send('mission.budget', mission_id=mid)['stages']
         self.assertEqual((stage['stage'],stage['prompt_tokens'],stage['reserved_output_tokens'],
                           stage['decision'],stage['reason']), ('mission_plan',3840,256,'fits','usage_verified'))
+        self.assertEqual(stage['model_id'], 'fixture')
         templated, tokenized, generated = [payload for _, payload in self.requests]
         self.assertEqual(templated['messages'], generated['messages'])
         self.assertEqual(templated['chat_template_kwargs'], generated['chat_template_kwargs'])
