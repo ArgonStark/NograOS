@@ -19,6 +19,8 @@ PROBE_REVISION = "939d57cd416d95d4d7153e52e16472c047417af9"
 MANIFEST_SHA256 = "2fe1037d3bfe53f43f482bf16f6865b34bb157e259e59cf23a59b07fb6648e89"
 CPU_LIMIT_NS = 1_000_000_000
 WALL_LIMIT_MS = 3000
+VCPUS = 1
+GUEST_RAM_BYTES = 16_384
 MAX_TIME_MS = 253_402_300_799_999
 MAX_TINYBAR = 2**63 - 1
 MAX_SEED = 2**32 - 1
@@ -94,14 +96,20 @@ def envelope(value, fields, reason):
         raise Rejected(reason)
 
 
-def probe_report(report, seed):
+def check_probe_measurement(report):
     if (not isinstance(report, dict) or set(report) != {
             "status", "scope", "service", "manifest_sha256", "result_u32", "worker_cpu_ns", "wall_ns"}
             or report["status"] != "completed" or report["scope"] != "local_vm_probe"
             or report["service"] != SERVICE or report["manifest_sha256"] != MANIFEST_SHA256
-            or not integer(report["result_u32"], 0, MAX_SEED) or report["result_u32"] != ((seed + SUM_OFFSET) & MAX_SEED)
+            or not integer(report["result_u32"], 0, MAX_SEED)
             or not integer(report["worker_cpu_ns"], 1, CPU_LIMIT_NS)
             or not integer(report["wall_ns"], report["worker_cpu_ns"], WALL_LIMIT_MS * 1_000_000)):
+        raise Rejected("invalid_probe_report")
+
+
+def probe_report(report, seed):
+    check_probe_measurement(report)
+    if report["result_u32"] != ((seed + SUM_OFFSET) & MAX_SEED):
         raise Rejected("invalid_probe_report")
 
 
@@ -128,7 +136,7 @@ def build_offer(observation, policy):
         "version": 1, "scope": SCOPE,
         "offer_id": hashlib.sha256(bound_inputs.encode("utf-8")).hexdigest(),
         "service": SERVICE, "manifest_sha256": MANIFEST_SHA256,
-        "slots": 1, "vcpus": 1, "guest_ram_bytes": 16_384, "network": False,
+        "slots": 1, "vcpus": VCPUS, "guest_ram_bytes": GUEST_RAM_BYTES, "network": False,
         "worker_cpu_limit_ns": CPU_LIMIT_NS, "wall_limit_ms": WALL_LIMIT_MS,
         "observed_at_unix_ms": observed_at, "expires_at_unix_ms": observed_at + policy["offer_ttl_ms"],
         "probe_revision": PROBE_REVISION, "observed_cpu_ns": report["worker_cpu_ns"], "observed_wall_ns": report["wall_ns"],
