@@ -1,20 +1,17 @@
-import capture from "./media/gnome-rc7-branded.webp?inline";
-
-const source = "https://github.com/ArgonStark/NograOS";
+import capture from "./media/gnome-rc9-branded.webp?inline";
 
 export const verifiedBoot = {
-  candidate: "RC8",
-  report: source + "/blob/main/os/live/releases/rc8-efccf2e.md",
+  candidate: "RC9",
+  report: "/releases/rc9-01085d2.md",
   platform: "Debian 13 · GNOME · amd64",
-  summary: "RC8 passed live boot, installation and restart from the installed disk with the ISO removed in BIOS and UEFI virtual machines. Physical boot testing is pending.",
+  summary: "RC9 passed automatic Live boot in BIOS and UEFI Secure Boot virtual machines. Both checks reached Mission Control. Physical boot testing is pending.",
 };
 
-// Keep the capture's own candidate label when the newest verified report changes.
 export const bootCapture = {
-  candidate: "RC7",
+  candidate: "RC9",
   url: capture,
-  alt: "NograOS RC7 in a virtual machine with the dark GNOME overview, NograOS wallpaper and application dock",
-  filename: "nograos-rc7-gnome-session.webp",
+  alt: "NograOS RC9 booted in a UEFI Secure Boot virtual machine with the dark GNOME overview, NograOS wallpaper and application dock",
+  filename: "nograos-rc9-gnome-session.webp",
 };
 
 export type IsoDownload = {
@@ -25,10 +22,10 @@ export type IsoDownload = {
 };
 
 export const publishedIso: IsoDownload = {
-  version: "RC8 · amd64",
-  url: "https://nograos.com/downloads/NograOS-RC8-efccf2e-amd64.iso",
+  version: "RC9 · amd64",
+  url: "https://nograos.com/downloads/NograOS-RC9-01085d2-amd64.iso",
   bytes: 2310733824,
-  sha256: "4782bed4a8643a3cc77f83b7f861ae7997a7efcdfad8c56156d168951ac2d3ae",
+  sha256: "2f5c13536199982c278b1f5bbfabf80fc21229e3dd166207c6e6a81c61913ca7",
 };
 
 export function usableIso(download: Partial<IsoDownload> | null): IsoDownload | null {

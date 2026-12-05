@@ -31,8 +31,8 @@ it("opens the product site with separate links to the desktop, mission viewer an
   expect(screen.getByRole("link", { name: /Download ISO/ })).toHaveAttribute("href", publishedIso.url);
   expect(screen.getByText(publishedIso.sha256)).toBeVisible();
   expect(screen.getByRole("heading", { name: `Verified boot evidence · ${verifiedBoot.candidate}` })).toBeVisible();
-  expect(screen.getByRole("img", { name: /NograOS RC7 in a virtual machine/ })).toBeVisible();
-  expect(screen.getByText("RC7 · GNOME running in a virtual machine")).toBeVisible();
+  expect(screen.getByRole("img", { name: bootCapture.alt })).toBeVisible();
+  expect(screen.getByText(`${bootCapture.candidate} · GNOME running in a virtual machine`)).toBeVisible();
   expect(screen.getByText(/Physical boot testing is pending/)).toBeVisible();
   expect(screen.getByText(/Purchases are disabled/)).toBeVisible();
   expect(screen.getByText(/tinybar on Hedera Mainnet/)).toBeVisible();
