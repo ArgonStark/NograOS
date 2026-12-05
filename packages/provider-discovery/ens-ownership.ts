@@ -27,6 +27,18 @@ const abi = parseAbi([
 export interface Reader { readContract(args: any): Promise<unknown> }
 type Value<T> = { state: 'present'; value: T } | { state: 'unreadable' };
 
+/**
+ * `owned` only when the controlling source was read completely. `unowned` when every essential read worked and
+ * no source names a live owner. Anything else is `unknown`: an unreadable call is never turned into an answer.
+ */
+function ownershipStatus(r: { tokenId: Value<bigint>; v2Owner: Value<string>; v2Expiry: Value<bigint>; v2Resolver: Value<string>;
+  registryOwner: Value<string>; source: string; live: (v: Value<string>) => boolean }): 'owned' | 'unowned' | 'unknown' {
+  const v2Complete = [r.tokenId, r.v2Owner, r.v2Expiry, r.v2Resolver].every(v => v.state === 'present');
+  if (r.source === 'ensv2') return v2Complete ? 'owned' : 'unknown';
+  if (r.source === 'ensv1') return 'owned';
+  return v2Complete && r.registryOwner.state === 'present' ? 'unowned' : 'unknown';
+}
+
 export async function readOwnership(client: Reader, name: string, blockNumber: bigint) {
   const match = /^([a-z0-9-]+)\.eth$/.exec(name);
   if (!match) throw new RangeError('name must be a second-level .eth name');
@@ -65,10 +77,12 @@ export async function readOwnership(client: Reader, name: string, blockNumber: b
     // The controlling account comes from ENSv2 when it holds the name, else from the legacy sources.
     controller_source: source,
     controller: source === 'ensv2' ? v2Owner : source === 'ensv1' ? legacyController : { state: 'unreadable' } as Value<string>,
+    status: ownershipStatus({ tokenId, v2Owner, v2Expiry, v2Resolver, registryOwner, source, live }),
   };
 }
 
 if (import.meta.main) {
+  // Exit: 0 owned and canonical, 3 unowned (read completely), 4 unknown (unreadable call, wrong chain, unstable block), 2 usage.
   const [name, ...rest] = process.argv.slice(2);
   const blockFlag = rest[0] === '--block' ? rest[1] : undefined;
   if (!name || (rest.length > 0 && (rest.length !== 2 || blockFlag === undefined || !/^\d+$/.test(blockFlag)))) {
@@ -82,10 +96,13 @@ if (import.meta.main) {
       const block = await client.getBlock({ blockNumber: number });
       const report = await readOwnership(client as unknown as Reader, name, number);
       const again = await client.getBlock({ blockNumber: number });
-      console.log(JSON.stringify({ ...report, block_hash: block.hash, block_timestamp_utc: new Date(Number(block.timestamp) * 1000).toISOString(),
-        still_canonical: again.hash === block.hash, budget: { spent_tinybar: '0', writes: false } }, null, 2));
-      process.exitCode = again.hash === block.hash ? 0 : 4;
+      const stable = again.hash === block.hash;
+      const status = stable ? report.status : 'unknown';
+      console.log(JSON.stringify({ ...report, status, block_hash: block.hash, block_timestamp_utc: new Date(Number(block.timestamp) * 1000).toISOString(),
+        still_canonical: stable, budget: { spent_tinybar: '0', writes: false } }, null, 2));
+      process.exitCode = ({ owned: 0, unowned: 3, unknown: 4 } as const)[status];
     } catch {
+      // Transport errors can carry the RPC address, so none of the error text is printed.
       console.log(JSON.stringify({ status: 'unknown', reason: 'Canonical mainnet evidence unavailable. Check ENS_RPC_URL and the block.' }));
       process.exitCode = 4;
     }
