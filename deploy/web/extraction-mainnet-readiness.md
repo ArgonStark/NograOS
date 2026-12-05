@@ -37,6 +37,31 @@ Keep the operator-owned JSON file private. Write it atomically, starting with ap
 
 PR #94 requires an operator-supplied hosted `/verify` record bound to the same order, original deadline and payment terms. A first order without its matching verification record remains closed, including when obtaining that record requires a separately approved private preflight. The archived response establishes provider acceptance for the terms. The live adapter still verifies the actual proof and the settled attempt still needs independent receipt and delivery evidence. The local client configuration check and the anonymous discovery GET are separate gates, and the report emits only their fixed status codes.
 
+## Obtain the first order's verification evidence
+
+1. Keep `allowNewCheckout` false and the buyer gateway in `challenge` mode. On staging, point it at the private unsigned-only checkout listener on the original intake database. Use the same public origin, merchant pins and worker profile as the guarded listener. The preview listener has rejection paths for signed submissions and can issue only the existing reserved unsigned challenge.
+
+   ```sh
+   node runtime/checkout-http.ts "$ORDERS_DB" "$CHECKOUT_PORT" --challenge-only
+   ```
+
+2. The buyer obtains the order and its unsigned 402 through the usual gateway, with their own bearer in their private session file. Keep that session for the original order and result. The public quote output supplies the order ID and original deadline for the operator. If capacity returns 409, refresh sizing and retry with the same input and session within that deadline.
+
+   ```sh
+   node packages/payments/market-buyer.ts inquire "$BUYER_ORIGIN" "$ORDER_JSON" "$BUYER_SESSION"
+   ```
+
+3. With the wallet holder's authorization, the Lead prepares the verification input privately. The signature file contains the single base64 `Payment-Signature` value produced by the wallet flow and is owned by the operator with mode `0600`. The designated evidence output is a new path in a private directory. The explicit `--hosted-verify` step belongs to the Lead and wallet holder. It authenticates buyer proof against the exact saved challenge and calls the selected provider's `/verify` endpoint. The command compares that challenge with the admitted order, native HBAR network, amount, buyer ceiling, merchant recipient, fee payer, canonical payment URL and original deadline. Verification writes only the minimal #94 observation to the evidence file. Its stdout contains a scope and status code.
+
+   ```sh
+   node runtime/extraction-verify-preflight-cli.ts "$ORDERS_DB" "$ORDER_ID" blocky402 \
+     "$PRIVATE_SIGNATURE_FILE" "$PRIVATE_EVIDENCE_FILE" --hosted-verify
+   ```
+
+4. Point `verifyEvidenceFile` and `approvedOrderId` at that evidence and order. The read-only report can show the provider ready while the overall gate remains `checkout_closed`. The Lead and owner decide when to permit checkout. Replace the preview listener with the guarded one, preserving the original origin, database, buyer ledger and resource path. Keep the buyer gateway in `challenge` while testing the gated unsigned 402. A different order, changed terms or an expired admission requires a fresh authorized preflight on an eligible order.
+
+The operator-only verifier has a `/verify` transport and writes a private observation, with no checkout or settlement action. The challenge-only listener and buyer gateway both reject a signed submission. The rollout stays in challenge-only until the owner deliberately authorizes live checkout. An archive marked `fixture` is rejected by the live readiness check.
+
 ## Rollout and rollback
 
 1. Rehearse on loopback with the tests below, then check the exact release and both catalog copies in staging. Keep the buyer gateway and both intake databases on the reviewed release. Confirm the v1 renewable worker is actively publishing capacity and that the per-order sizing proof covers the approved window.
@@ -50,6 +75,6 @@ PR #94 requires an operator-supplied hosted `/verify` record bound to the same o
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s runtime -p test_extraction_readiness.py -v
 ```
 
-The test command creates a disposable Rust order, enrolls a loopback worker with synthetic observations, invokes the actual read-only CLI with `--fixture`, and exercises the guarded HTTP checkout. It drives a live and expired heartbeat, absent, mismatched and timed-out verifier, and exact replay through a restarted checkout without a payment transport. It checks the buyer-only result and counts one mock settlement and one delivery.
+The test command exercises both paths. The buyer preflight fixture uses the real buyer gateway and the unsigned-only listener, a disposable SDK signature and a loopback `/verify` response. It obtains the same 402 after an explicit fixture approval, rejects evidence for another order and an expired admission, and counts zero settlements. The separate replay fixture drives a live and expired heartbeat, absent, mismatched and timed-out verifier, and exact replay through a restarted checkout. It checks the buyer-only result and counts one mock settlement and one delivery.
 
-For a manual offline check, add `--fixture FILE` to the read-only command. The fixture file supplies `catalogFile`, a `health` object with `service` and `status`, and `providerState` of `verified`, `advertised`, `mismatch`, `timeout` or `absent`. Use a separate disposable admission and config with a synthetic evidence file. The report marks its scope as `fixture`. This flag is unavailable on the hosted listener.
+For a manual offline check, add `--fixture FILE` to the read-only command. The fixture file supplies `catalogFile`, a `health` object with `service` and `status`, and `providerState` of `verified`, `advertised`, `mismatch`, `timeout` or `absent`. Use a disposable admission and a synthetic evidence record with `scope` set to `fixture` and matching order terms. The report marks its scope as `fixture`. The hosted listener reads only live observations.

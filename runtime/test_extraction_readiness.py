@@ -1,15 +1,20 @@
 """Exercise the first Mainnet extraction gates entirely with disposable fixtures."""
 import base64
+from contextlib import contextmanager
 import hashlib
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
+import time
 import unittest
 
 import delivery
 import quote_http
 import test_checkout_http as checkout_fixture
+from test_buyer_gateway import GATEWAY
 from test_capacity import CapacityFixture, ROOT
 from test_settled_dispatch import loopback_server
 from worker_channel import handler_for, publish_capacity
@@ -25,6 +30,36 @@ const gate = orderId => inspectExtractionReadiness(db, orderId, config, 'blocky4
   { ...fixtureReadinessDependencies(fixture, 'blocky402'), forCheckout: true, transportConfigured: true });
 const server = createCheckoutServer(config, facilitator, db, gate);
 ''')
+
+VERIFY_FIXTURE = '''
+import assert from 'node:assert/strict';
+import { createPublicKey } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createHostedVerifyOnly } from './packages/payments/hosted-facilitator.ts';
+import { checkoutConfig } from './runtime/checkout-http.ts';
+import { inspectExtractionReadiness, openReadinessDatabase } from './runtime/extraction-readiness.ts';
+import { fixtureReadinessDependencies } from './runtime/extraction-readiness-fixture.ts';
+import { recordExtractionVerifyEvidence } from './runtime/extraction-verify-preflight.ts';
+const { orderId, signature, publicKey, database, output, port, gateFile, observations } = JSON.parse(readFileSync(0,'utf8'));
+const verify = createHostedVerifyOnly('blocky402', async account => account === '0.0.91' ?
+  createPublicKey({ format: 'jwk', key: publicKey }) : null, async request => {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.url, 'https://api.blocky402.com/verify');
+    const response = await fetch(`http://127.0.0.1:${port}/verify`, { method: 'POST', redirect: 'error', signal: request.signal,
+      headers: { 'content-type': 'application/json' }, body: await request.text() });
+    return new Response(response.body, { status: response.status, headers: response.headers });
+  });
+const db = openReadinessDatabase(database);
+try {
+  const config = checkoutConfig(process.env);
+  const status = await recordExtractionVerifyEvidence(db, orderId, config,
+    'blocky402', signature, output, verify, 'fixture');
+  const readiness = status === 'evidence_saved' ? await inspectExtractionReadiness(db, orderId, config,
+    'blocky402', gateFile, { ...fixtureReadinessDependencies(observations, 'blocky402'), fixture: false,
+      providerCheck: async () => { throw new Error('fixture evidence reached the live reporter'); } }) : null;
+  console.log(JSON.stringify({ scope: 'fixture', status, live_provider_gate: readiness?.gates.provider }));
+} finally { db.close(); }
+'''
 
 
 class ExtractionReadinessTests(CapacityFixture):
@@ -71,14 +106,22 @@ class ExtractionReadinessTests(CapacityFixture):
         self.marker.write_text('a' * 40, encoding='utf-8')
         self.gate_file = directory / 'gate.json'
         self.observations_file = directory / 'observations.json'
-        evidence = directory / 'synthetic-evidence.json'
-        evidence.write_text('{"fixture":"explicit synthetic verifier evidence"}', encoding='utf-8')
+        self.evidence = directory / 'synthetic-evidence.json'
         self.gate = {'version': 1, 'allowNewCheckout': True, 'approvedOrderId': self.order_id,
                      'reviewedRevision': 'a' * 40, 'releaseRevisionFile': str(self.marker),
                      'catalogSha256': hashlib.sha256(catalog.read_bytes()).hexdigest(),
-                     'verifyEvidenceFile': str(evidence)}
+                     'verifyEvidenceFile': str(self.evidence)}
         self.observations = {'catalogFile': str(catalog), 'health': {'service': 'nograos-web', 'status': 'ok'},
                              'providerState': 'verified'}
+        self.evidence.write_text(json.dumps({
+            'scope': 'fixture', 'provider': 'blocky402', 'basis': 'hosted_verify_response',
+            'observedAtUnixS': int(time.time()), 'source': 'synthetic-readiness-test',
+            'terms': {'orderId': self.order_id, 'amount': self.quote['amount_atomic'],
+                      'network': self.quote['network'], 'asset': self.quote['asset'], 'recipient': '0.0.10',
+                      'feePayer': '0.0.20', 'ceiling': self.order['max_amount_atomic'],
+                      'expiresAtUnixS': self.quote['deadline_unix_s'], 'resultPath': self.result_path},
+            'response': {'isValid': True, 'payer': '0.0.91'},
+        }), encoding='utf-8')
         self.write_inputs()
 
     def write_inputs(self):
@@ -97,6 +140,134 @@ class ExtractionReadinessTests(CapacityFixture):
         for secret in (self.buyer, self.operator, self.env['BLOCKY402_API_KEY'], self.order['documents'][0]['text']):
             self.assertNotIn(secret.encode(), result.stdout + result.stderr)
         return json.loads(result.stdout)
+
+    @contextmanager
+    def buyer_gateway(self, checkout):
+        ledger = self.file.with_name('buyer.sqlite3')
+        with loopback_server(self.intake) as intake:
+            args = ['node', '--input-type=module', '-e', GATEWAY, str(ledger), str(intake), str(checkout), 'challenge']
+            with subprocess.Popen(args, cwd=ROOT, env=dict(self.env, NOGRA_INTAKE_TOKEN=self.operator),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as gateway:
+                try:
+                    self.assertTrue(select.select([gateway.stdout], [], [], 5)[0])
+                    yield int(gateway.stdout.readline())
+                finally:
+                    gateway.terminate()
+                    stdout, stderr = gateway.communicate(timeout=5)
+                    for private in (self.buyer, self.operator, self.order['documents'][0]['text']):
+                        self.assertNotIn(private, stdout + stderr)
+
+    def test_buyer_challenge_to_verify_evidence_with_settlement_closed(self):
+        self.evidence.unlink()
+        self.gate['allowNewCheckout'] = False
+        self.write_inputs()
+        settings = {'FIXTURE_READINESS_CONFIG': str(self.gate_file),
+                    'FIXTURE_READINESS_OBSERVATIONS': str(self.observations_file)}
+        buyer = [('Authorization', 'Bearer ' + self.buyer)]
+        self.cli = ['node', 'runtime/checkout-http.ts', str(self.file), '0', '--challenge-only']
+        order_bytes = json.dumps(self.order).encode()
+        with self.listening(hosted=True) as preview, self.buyer_gateway(preview) as gateway:
+            status, _, quote = self.send(gateway, '/api/quotes', headers=buyer + [
+                ('Content-Type', 'application/json'), ('Content-Length', str(len(order_bytes))),
+            ], body=order_bytes)
+            self.assertEqual((status, json.loads(quote)['quote']), (200, self.quote))
+            self.assertEqual(self.send(gateway, self.payment_path, headers=[('Authorization', 'Bearer ' + 'c' * 64)])[0], 404)
+            status, headers, first = self.send(gateway, self.payment_path, headers=buyer)
+            self.assertEqual((status, headers['nogra-checkout-mode']), (402, 'challenge-only'))
+            expected = {'buyerAccount': '0.0.91', 'nodeAccountIds': ['0.0.3'], 'orderId': self.order_id,
+                        'resourceUrl': checkout_fixture.ORIGIN + self.payment_path, 'payTo': '0.0.10',
+                        'feePayer': '0.0.20', 'maxTinybar': self.order['max_amount_atomic']}
+            proofs = json.loads(subprocess.check_output(
+                ['node', 'packages/payments/fixtures/signed-retries.mjs'], cwd=ROOT, timeout=10,
+                input=json.dumps({'challenge': headers['payment-required'], 'expected': expected}).encode()))
+            signature = proofs['original']['signature']
+            signed = [('Payment-Signature', signature)]
+            self.assertEqual(self.send(gateway, self.payment_path, headers=buyer + signed)[0], 503)
+            self.assertEqual(self.send(preview, self.payment_path, headers=signed)[0], 503)
+
+        calls = []
+
+        class Verify(BaseHTTPRequestHandler):
+            def do_POST(self):
+                calls.append(self.path)
+                self.rfile.read(int(self.headers['content-length']))
+                data = b'{"isValid":true,"payer":"0.0.91"}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        with loopback_server(Verify) as provider, self.listening(fixture=GATED_CHECKOUT, **settings) as checkout:
+            self.assertEqual(self.send(checkout, self.payment_path)[0], 503)
+            preflight_input = {'port': provider, 'database': str(self.file), 'output': str(self.evidence),
+                               'orderId': self.order_id, 'signature': signature, 'publicKey': proofs['publicKey'],
+                               'gateFile': str(self.gate_file), 'observations': str(self.observations_file)}
+            env = dict(self.env, BLOCKY402_API_KEY='b402_' + '0' * 64)
+            before = self.file.read_bytes()
+            args = ['node', '--input-type=module', '-e', VERIFY_FIXTURE]
+            observed = subprocess.check_output(args, cwd=ROOT, env=env, timeout=10,
+                                               input=json.dumps(preflight_input).encode())
+            self.assertEqual(json.loads(observed), {'scope': 'fixture', 'status': 'evidence_saved',
+                                                   'live_provider_gate': 'verify_evidence_mismatch'})
+            self.assertEqual(self.file.read_bytes(), before)
+            self.assertEqual(self.evidence.stat().st_mode & 0o777, 0o600)
+            archived = self.evidence.read_bytes()
+            for private in (self.buyer, signature, env['BLOCKY402_API_KEY']):
+                self.assertNotIn(private.encode(), archived + observed)
+            evidence = json.loads(archived)
+            self.assertEqual(evidence['terms']['amount'], self.quote['amount_atomic'])
+            self.assertEqual(evidence['terms']['expiresAtUnixS'], self.quote['deadline_unix_s'])
+            closed = self.inspect(1)
+            self.assertEqual((closed['reason'], closed['gates']['provider']), ('checkout_closed', 'ready'))
+            self.assertEqual(self.send(checkout, self.payment_path, headers=signed)[0], 503)
+            repeated = subprocess.check_output(args, cwd=ROOT, env=env, timeout=10,
+                                               input=json.dumps(preflight_input).encode())
+            self.assertEqual(json.loads(repeated)['status'], 'evidence_output_unavailable')
+            self.assertEqual(self.evidence.read_bytes(), archived)
+
+            self.gate['allowNewCheckout'] = True  # Simulated owner approval; the buyer still uses challenge-only ingress.
+            self.write_inputs()
+            with self.db:
+                self.db.execute('UPDATE context_checks SET fresh_until=0 WHERE order_id=?', (self.order_id,))
+            self.measure(self.db, self.order_id)
+            owner = hashlib.sha256(b'fixture-worker').digest()
+            self.assertTrue(publish_capacity(self.db, owner, 'a' * 64, 'a' * 64, 240))
+            with self.buyer_gateway(checkout) as gateway:
+                status, _, retried = self.send(gateway, self.payment_path, headers=buyer)
+                self.assertEqual((status, retried), (402, first))
+                self.assertEqual(self.send(gateway, self.payment_path, headers=buyer + signed)[0], 503)
+                for field, altered in [('orderId', 'other'), ('amount', '1'), ('recipient', '0.0.99'),
+                                       ('network', 'hedera:testnet'), ('feePayer', '0.0.99'),
+                                       ('expiresAtUnixS', evidence['terms']['expiresAtUnixS'] - 1)]:
+                    with self.subTest(field=field):
+                        self.evidence.write_text(json.dumps({**evidence, 'terms': {**evidence['terms'], field: altered}}),
+                                                 encoding='utf-8')
+                        self.assertEqual(self.inspect(1)['gates']['provider'], 'verify_evidence_mismatch')
+                        status, _, reply = self.send(gateway, self.payment_path, headers=buyer)
+                        self.assertEqual((status, json.loads(reply)['reason']), (503, 'verify_evidence_mismatch'))
+            self.evidence.write_bytes(archived)
+            # Move the admitted clock into the past without extending the saved deadline or terms.
+            snapshot = json.loads(self.db.execute('SELECT snapshot_json FROM admissions WHERE order_id=?',
+                                                  (self.order_id,)).fetchone()[0])
+            snapshot['quote']['deadline_unix_s'] = int(time.time()) - 1
+            snapshot['steps'][0]['at_unix_s'] = snapshot['quote']['deadline_unix_s'] - self.order['delivery_window_secs']
+            with self.db:
+                self.db.execute('UPDATE admissions SET snapshot_json=? WHERE order_id=?', (json.dumps(snapshot), self.order_id))
+            self.assertEqual(self.inspect(1)['gates']['provider'], 'verify_evidence_mismatch')
+            expired = subprocess.check_output(args, cwd=ROOT, env=env, timeout=10,
+                                              input=json.dumps(preflight_input).encode())
+            self.assertEqual(json.loads(expired)['status'], 'quote_expired')
+            self.assertEqual(self.send(checkout, self.payment_path)[0], 503)
+        self.assertEqual(calls, ['/verify'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM payment_attempts').fetchone(), (0,))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM paid_deliveries').fetchone(), (0,))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM fixture_calls').fetchone(), (0,))
+        print(json.dumps({'scope': 'fixture', 'unsigned_challenge': 402, 'verify_only_calls': 1,
+                          'matched_challenge': 402, 'wrong_order_and_expiry': 503, 'settlements': 0}), flush=True)
 
     def test_read_only_probe_names_each_gate_and_never_opens_or_creates_an_order(self):
         ready = self.inspect(0)

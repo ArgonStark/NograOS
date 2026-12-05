@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { previewCheckoutCapacity } from '../packages/payments/checkout-capacity.ts';
+import { InputError } from '../packages/payments/contribution-estimate.ts';
 import { exportQuoteAdmission, isQuoteOrderId } from '../packages/payments/quote-admission.ts';
 import { readEstimateFile } from '../packages/payments/read-estimate-file.ts';
 
 export type Provider = 'blocky402' | 'amnt';
 type Checkout = { origin: string; recipient: string; feePayer: string; expectedProfileSha256: string };
-type ProviderTerms = { network: string; asset: string; recipient: string; feePayer: string; amount: string;
+export type ProviderTerms = { network: string; asset: string; recipient: string; feePayer: string; amount: string;
   ceiling: string; orderId: string; expiresAtUnixS: number; resultPath: string };
 type ProviderCheck = (input: { provider: Provider; expectedFeePayer: string; terms: ProviderTerms;
   evidence: unknown; maxAttempts: number; timeoutMs: number }) => Promise<unknown>;
@@ -37,6 +38,21 @@ export function openReadinessDatabase(file: string) {
   const url = pathToFileURL(file);
   url.searchParams.set('mode', 'ro');
   return new DatabaseSync(url.href, { readOnly: true });
+}
+
+export function readExtractionAdmission(db: DatabaseSync, orderId: string) {
+  const row = db.prepare(`SELECT request_json,snapshot_json FROM admissions WHERE order_id=?
+    AND length(CAST(request_json AS BLOB))<=262144 AND length(CAST(snapshot_json AS BLOB))<=262144`).get(orderId);
+  return row ? exportQuoteAdmission(orderId, String(row.request_json), String(row.snapshot_json)) : null;
+}
+
+export function extractionProviderTerms(admission: ReturnType<typeof exportQuoteAdmission>,
+                                        checkout: Pick<Checkout, 'recipient' | 'feePayer'>): ProviderTerms {
+  const { order_id: orderId, request, snapshot } = admission;
+  const quote = snapshot.quote;
+  return { network: quote.network, asset: quote.asset, recipient: checkout.recipient, feePayer: checkout.feePayer,
+    amount: quote.amount_atomic, ceiling: request.max_amount_atomic, orderId, expiresAtUnixS: quote.deadline_unix_s,
+    resultPath: `/api/orders/${orderId}/result` };
 }
 
 async function bounded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
@@ -86,6 +102,11 @@ async function checkProvider(provider: Provider, checkout: Checkout, terms: Prov
   let evidence: unknown;
   try { evidence = JSON.parse(readEstimateFile(evidenceFile)); }
   catch { return 'verify_evidence_unreadable'; }
+  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) return 'verify_evidence_mismatch';
+  const scope = (evidence as { scope?: unknown }).scope;
+  if (deps.fixture ? scope !== 'fixture' : scope !== undefined && scope !== 'hosted_verify_only') {
+    return 'verify_evidence_mismatch';
+  }
   try {
     const report = await bounded(deps.timeoutMs ?? 4500, () => verify({ provider,
       expectedFeePayer: checkout.feePayer, terms, evidence, maxAttempts: 1, timeoutMs: 3000 })) as {
@@ -120,21 +141,20 @@ function inspectLocalOrder(db: DatabaseSync, orderId: string, checkout: Checkout
       payment: attempt?.status === 'settled' ? 'settled' : attempt?.status === 'pending_reconciliation' ? 'pending_reconciliation' : 'none',
       delivery: ['queued', 'running', 'delivered'].includes(String(delivery?.state)) ? String(delivery?.state) : 'none',
     };
-    const row = db.prepare(`SELECT request_json,snapshot_json FROM admissions WHERE order_id=?
-      AND length(CAST(request_json AS BLOB))<=262144 AND length(CAST(snapshot_json AS BLOB))<=262144`).get(orderId);
-    if (!row) return { order: 'order_unavailable', worker: 'not_checked', recovery };
-    let admission: ReturnType<typeof exportQuoteAdmission>;
-    try { admission = exportQuoteAdmission(orderId, String(row.request_json), String(row.snapshot_json)); }
-    catch { return { order: 'order_invalid', worker: 'not_checked', recovery }; }
+    let admission: ReturnType<typeof readExtractionAdmission>;
+    try { admission = readExtractionAdmission(db, orderId); }
+    catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      return { order: 'order_invalid', worker: 'not_checked', recovery };
+    }
+    if (!admission) return { order: 'order_unavailable', worker: 'not_checked', recovery };
     const { request, snapshot } = admission;
     if (request.version !== 1) return { order: 'not_extraction', worker: 'not_checked', recovery };
     if (snapshot.status !== 'quoted') return { order: 'guard_denied', worker: 'not_checked', recovery };
     if (attempt) return { order: 'payment_already_recorded', worker: 'not_required_for_replay', recovery };
     const quote = snapshot.quote;
     const capacityQuote = { orderId, amountAtomic: quote.amount_atomic, asset: quote.asset };
-    const terms = { network: quote.network, asset: quote.asset, recipient: checkout.recipient, feePayer: checkout.feePayer,
-      amount: quote.amount_atomic, ceiling: request.max_amount_atomic, orderId, expiresAtUnixS: quote.deadline_unix_s,
-      resultPath: `/api/orders/${orderId}/result` };
+    const terms = extractionProviderTerms(admission, checkout);
     return { order: 'ready', worker: previewCheckoutCapacity(db, capacityQuote, checkout.expectedProfileSha256), recovery, terms };
   } finally { db.exec('ROLLBACK'); }
 }
