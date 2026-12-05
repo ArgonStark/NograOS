@@ -58,3 +58,6 @@ userunits=$root/etc/systemd/user
 mkdir -p "$userunits/sockets.target.wants"
 install -m 644 "$src/os/live/nogra-supervisor.socket" "$src/os/live/nogra-supervisor@.service" "$userunits/"
 ln -sf ../nogra-supervisor.socket "$userunits/sockets.target.wants/nogra-supervisor.socket"
+install -d "$userunits/timers.target.wants"
+install -m 644 "$src/os/live/nogra-sentinel.service" "$src/os/live/nogra-sentinel.timer" "$userunits/"
+ln -sf ../nogra-sentinel.timer "$userunits/timers.target.wants/nogra-sentinel.timer"

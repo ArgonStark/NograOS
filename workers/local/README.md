@@ -122,6 +122,26 @@ missions. Model alias and port default to nogra-local and 8080 in the systemd us
 
 On Linux, Run / resume checks memory headroom and the owner model lock before planning and before each model-backed child. A measured shortage or busy slot defers the mission. The same run checks for recovery for up to 30 seconds from the start of the attempt and continues automatically when resources return. Timeline records the deferral reason and the recovery. Completed children keep their results. Cancellation or the original deadline still stops work. If the attempt's wait expires first, the owner can resume the saved mission before its deadline.
 
+### Run a saved mission when model resources are idle
+
+In an installed Linux user session, the owner can arm one new or deferred mission at a time.
+Sentinel checks the model slot and memory headroom through the local governor every 15 seconds
+while the user service manager runs. Its scope is the mission's existing local disk, memory, or
+attached-note grants and its original deadline. Enable it on the mission with the ID returned by `create`.
+
+```sh
+nogra-shell create 'Report free disk space.' --allow-tool disk --lifetime 900
+nogra-shell sentinel-arm 1
+nogra-shell sentinel-status 1
+nogra-shell timeline 1
+```
+
+The saved goal and trigger survive a socket service restart. Timeline shows why Sentinel is waiting,
+when it claims the mission, and whether the owner stops it. `nogra-shell cancel 1` revokes the existing
+mission and stops further steps. An already started local call may take time to return. Manual `resume`
+consumes an unclaimed trigger. After the trigger fires, an interrupted or still deferred mission
+can be recovered with manual `resume` before the original deadline.
+
 Use the same owner socket to list available local tools and inspect a project directory.
 
 ```sh

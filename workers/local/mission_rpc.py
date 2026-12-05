@@ -40,7 +40,8 @@ def call(method, **params):
     if not root or not Path(root).is_absolute():
         raise ValueError("No user runtime directory. Start a login session.")
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(RESUME_RPC_TIMEOUT_S if method in {"resume", "workspace.suggest", "workspace.fix.resume"} else 160)
+        lengthy = {"resume", "workspace.suggest", "workspace.fix.resume", "sentinel.tick"}
+        sock.settimeout(RESUME_RPC_TIMEOUT_S if method in lengthy else 160)
         sock.connect(str(Path(root) / "nogra-supervisor.sock"))
         with sock.makefile("rwb") as stream:
             stream.write(json.dumps({"version":1,"method":method, **params}, ensure_ascii=False).encode()+b"\n")
@@ -117,6 +118,9 @@ def cli(argv=None):
     events.add_argument("--after", type=int, default=0, help="return events after this sequence number")
     for name in ("get", "resume", "cancel"):
         actions.add_parser(name).add_argument("mission_id", type=int)
+    actions.add_parser("sentinel-arm", help="run an existing mission once when its Linux model resources are idle").add_argument("mission_id", type=int)
+    actions.add_parser("sentinel-status", help="read the one-shot trigger for an existing mission").add_argument("mission_id", type=int)
+    actions.add_parser("sentinel-tick", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.action in {"create", "run"}:
         document = read_attachment(args.file) if args.file else None
@@ -147,6 +151,10 @@ def cli(argv=None):
         result = call("mission.budget", mission_id=args.mission_id)
     elif args.action == "timeline":
         result = call("timeline", mission_id=args.mission_id, after=args.after)
+    elif args.action in {"sentinel-arm", "sentinel-status"}:
+        result = call(args.action.replace("-", "."), mission_id=args.mission_id)
+    elif args.action == "sentinel-tick":
+        result = call("sentinel.tick")
     elif args.action == "recall":
         result = call("recall", query=args.query)
     elif args.action == "list":
