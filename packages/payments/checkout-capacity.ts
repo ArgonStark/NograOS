@@ -109,6 +109,10 @@ export function reserveCheckout(db: DatabaseSync, quote: CapacityQuote, profile:
   return checkoutSlot(db, quote, profile, acquire, true);
 }
 
+export function hasReservedCheckout(db: DatabaseSync, quote: CapacityQuote, profile: string) {
+  return checkoutSlot(db, quote, profile, false, false);
+}
+
 export function previewCheckoutCapacity(db: DatabaseSync, quote: CapacityQuote, profile: string) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='worker_offer_heartbeat' AND type='table'").get()) {
     return 'worker_not_enrolled';

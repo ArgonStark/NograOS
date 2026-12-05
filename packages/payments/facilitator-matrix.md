@@ -37,3 +37,5 @@ node packages/payments/provider-readiness-report.ts amnt
 ```
 
 Expected: both exit 3 (`advertised`), `financial.transactions_submitted` 0, `proof_levels.hosted_verify` `none`.
+
+See the [refreshed discovery evidence and official SDK self-host plan](../../deploy/web/native-hbar-self-host.md) for a path independent of hosted Blocky402 credentials.

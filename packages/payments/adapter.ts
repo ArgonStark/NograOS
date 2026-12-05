@@ -44,6 +44,11 @@ type Attempt = {
 const object = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
+const paymentSignatures = new WeakMap<JsonObject, string>();
+
+export function originalPaymentSignature(payment: JsonObject): string | undefined {
+  return paymentSignatures.get(payment);
+}
 
 export function signedPayment(signature: string, resourceUrl: string, requirements: Requirements): JsonObject | null {
   if (signature.length > 65_536) return null;
@@ -65,6 +70,7 @@ export function signedPayment(signature: string, resourceUrl: string, requiremen
       accepted.payTo !== requirements.payTo || accepted.maxTimeoutSeconds !== requirements.maxTimeoutSeconds ||
       extra.feePayer !== requirements.extra.feePayer || extra.orderId !== requirements.extra.orderId ||
       (extra.assetTransferMethod !== undefined && extra.assetTransferMethod !== 'cryptoTransfer')) return null;
+  paymentSignatures.set(payment, signature);
   return payment;
 }
 

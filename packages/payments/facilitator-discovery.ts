@@ -1,5 +1,6 @@
 import { isCanonicalAccountId } from './account-key.ts';
 import { fields, readJsonFields } from './json-response.ts';
+import { privateFacilitatorOrigin, privateFacilitatorToken } from './private-facilitator-config.ts';
 
 export const amntFeePayer = '0.0.10774954';
 export const amntOrigin = 'https://facilitator.amnt.io';
@@ -49,7 +50,14 @@ export function amntPreflight(read: (request: Request) => Promise<Response> = fe
   return discover(amntOrigin + '/supported', amntFeePayer, read, timeoutMs);
 }
 
-async function discover(endpoint: string, expected: string, read: (request: Request) => Promise<Response>, timeoutMs: number) {
+export function privateFacilitatorPreflight(config: { origin: string; token: string; feePayer: string },
+                                            read: (request: Request) => Promise<Response> = fetch, timeoutMs = 5000) {
+  return discover(privateFacilitatorOrigin(config.origin) + '/supported', config.feePayer, read, timeoutMs,
+    privateFacilitatorToken(config.token));
+}
+
+async function discover(endpoint: string, expected: string, read: (request: Request) => Promise<Response>, timeoutMs: number,
+                        privateToken?: string) {
   if (!isCanonicalAccountId(expected)) return { status: 'invalid_expected_fee_payer' };
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw new RangeError('Invalid timeout');
   const controller = new AbortController();
@@ -62,7 +70,7 @@ async function discover(endpoint: string, expected: string, read: (request: Requ
   });
   try {
     const request = new Request(endpoint, {
-      method: 'GET', headers: { accept: 'application/json' }, redirect: 'error',
+      method: 'GET', headers: { accept: 'application/json', ...(privateToken && { authorization: 'Bearer ' + privateToken }) }, redirect: 'error',
       credentials: 'omit', cache: 'no-store', signal: controller.signal,
     });
     const check = read(request).then(response => inspect(response, expected, endpoint));

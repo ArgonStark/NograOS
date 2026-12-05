@@ -6,8 +6,9 @@ import { previewCheckoutCapacity } from '../packages/payments/checkout-capacity.
 import { InputError } from '../packages/payments/contribution-estimate.ts';
 import { exportQuoteAdmission, isQuoteOrderId } from '../packages/payments/quote-admission.ts';
 import { readEstimateFile } from '../packages/payments/read-estimate-file.ts';
+import type { Provider } from '../packages/payments/provider-readiness.ts';
 
-export type Provider = 'blocky402' | 'amnt';
+export type { Provider } from '../packages/payments/provider-readiness.ts';
 type Checkout = { origin: string; recipient: string; feePayer: string; expectedProfileSha256: string };
 export type ProviderTerms = { network: string; asset: string; recipient: string; feePayer: string; amount: string;
   ceiling: string; orderId: string; expiresAtUnixS: number; resultPath: string };
@@ -22,7 +23,7 @@ const providerPath = new URL('../packages/payments/provider-readiness.ts', impor
 const mismatchedDiscoveryStatuses = new Set(['fee_payer_changed', 'kind_missing', 'ambiguous_kind',
   'ambiguous_signers', 'invalid_response', 'invalid_expected_fee_payer']);
 
-function readGateFile(file: string) {
+export function readGateFile(file: string) {
   const config = JSON.parse(readEstimateFile(file));
   if (config?.version !== 1 || typeof config.allowNewCheckout !== 'boolean' ||
       !isQuoteOrderId(config.approvedOrderId) || typeof config.reviewedRevision !== 'string' ||

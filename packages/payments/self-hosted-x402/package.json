@@ -1,0 +1,11 @@
+{
+  "name": "@nograos/self-hosted-x402",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test service.test.ts" },
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@x402/core": "2.33.0",
+    "@x402/hedera": "2.33.0"
+  }
+}
