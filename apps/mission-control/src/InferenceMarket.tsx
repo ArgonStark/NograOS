@@ -2,17 +2,20 @@ import { useEffect, useId, useRef, useState } from "react";
 import { CATALOG, readServices } from "./marketCatalog";
 import { boundedJson, describeLocal, EXTERNAL_LISTINGS, LOCAL_BENCHMARK,
   RHIZO_SOURCE, type LocalListing, type MarketListing } from "./inferenceMarketData";
-import { OpenRouterCatalog } from "./OpenRouterCatalog";
+import { HostedOffer } from "./MarketBuyerGuide";
+import { HOSTED_CATALOG, hostedHaiku, readHostedModels, supplierRate, type HostedListing } from "./hostedModelCatalog";
 import { InferenceQuote } from "./InferenceQuote";
 import "./inferenceMarket.css";
 
 const pageSize = 8;
-const types = { chat: "Text & chat", image: "Image generation", speech: "Speech" } as const;
+const types = { chat: "Text & chat", image: "Image generation", speech: "Speech", video: "Video" } as const;
 const number = new Intl.NumberFormat("en-US");
 const formatLimit = (value: number | null) => value === null ? "—" : number.format(value);
 const typeLabel = (kind: string) => types[kind as keyof typeof types] ?? kind;
 
-function priceLabel(item: MarketListing) {
+type CatalogListing = MarketListing | HostedListing;
+function priceLabel(item: CatalogListing) {
+  if ("hosted" in item) return item.id === hostedHaiku ? "Check HBAR offer" : "Planned";
   if (item.provider === "NograOS") return item.quoteLimits ? `${number.format(BigInt(item.quoteLimits.quote_amount_atomic))} tinybar` : item.quote ? "Dynamic quote · HBAR" : "Local execution";
   return item.price?.usd ? `$${item.price.usd} / ${item.price.unit}` : "Rate unlisted";
 }
@@ -22,8 +25,21 @@ function supplyLabel(item: MarketListing) {
   return item.quote ? "Quote pilot" : "Local runtime";
 }
 
-function ListingDetail({ item, active }: { item: MarketListing; active: boolean }) {
+function ListingDetail({ item, active }: { item: CatalogListing; active: boolean }) {
   const heading = useId();
+  if ("hosted" in item) return <section className="inference-model-detail" aria-labelledby={heading}>
+    <span className="inference-availability">{item.id === hostedHaiku ? "Hosted service" : "Planned hosted service"}</span>
+    <h2 id={heading}>{item.name}</h2><code className="inference-id">{item.id}</code>
+    <dl className="inference-model-facts">
+      <div><dt>Merchant</dt><dd>NograOS</dd></div><div><dt>Workload</dt><dd>{typeLabel(item.kind)}</dd></div>
+      <div><dt>Context window</dt><dd>{item.contextTokens === null ? "Unlisted" : `${formatLimit(item.contextTokens)} tokens`}</dd></div>
+      <div><dt>NograOS HBAR quote</dt><dd>{item.id === hostedHaiku ? "Check current terms" : "Unavailable"}</dd></div>
+      <div><dt>Supplier input estimate</dt><dd>{supplierRate(item.inputPrice)}</dd></div>
+      <div><dt>Supplier output estimate</dt><dd>{supplierRate(item.outputPrice)}</dd></div>
+    </dl>
+    <p className="inference-help">Supplier token rates observed {new Date(item.observedAt).toISOString().slice(0, 16).replace("T", " ")} UTC. Tools and media may carry additional fees.</p>
+    {item.id === hostedHaiku ? <HostedOffer /> : <p className="inference-help">NograOS has no active checkout for this model.</p>}
+  </section>;
   return <section className="inference-model-detail" aria-labelledby={heading}>
     <span className={`inference-availability ${item.provider === "NograOS" ? "inference-native" : ""}`}>
       {supplyLabel(item)}
@@ -33,7 +49,7 @@ function ListingDetail({ item, active }: { item: MarketListing; active: boolean 
     <dl className="inference-model-facts">
       <div><dt>Provider</dt><dd>{item.provider}</dd></div>
       <div><dt>Workload</dt><dd>{typeLabel(item.kind)}</dd></div>
-      <div><dt>Context window</dt><dd>{item.contextTokens === null ? "Unlisted" : `${formatLimit(item.contextTokens)} tokens`}</dd></div>
+      <div><dt>Context window</dt><dd>{item.contextTokens === null ? "Unlisted" : `${item.contextTokens === null ? "Unlisted" : `${formatLimit(item.contextTokens)} tokens`}`}</dd></div>
       <div><dt>Maximum output</dt><dd>{item.completionTokens === null ? "Unlisted" : `${formatLimit(item.completionTokens)} tokens`}</dd></div>
       <div><dt>Pricing</dt><dd>{priceLabel(item)}</dd></div>
     </dl>
@@ -43,9 +59,13 @@ function ListingDetail({ item, active }: { item: MarketListing; active: boolean 
         <div><strong>{LOCAL_BENCHMARK.elapsedMs} ms</strong><span>Local inference time</span></div>
         <div><strong>{LOCAL_BENCHMARK.promptTokens} in · {LOCAL_BENCHMARK.completionTokens} out</strong>
           <span>{LOCAL_BENCHMARK.totalTokens} total tokens</span></div>
-        <p>Single execution on the pinned local profile · {LOCAL_BENCHMARK.date}. Current worker availability
+        <p>Acer execution on the pinned local profile · {LOCAL_BENCHMARK.date}. Current worker availability
           comes from a fresh quote.</p>
         <a href="https://github.com/ArgonStark/NograOS/blob/cdc320de69c65f1ed6314ee5cabdecd39a257237/workers/local/benchmarks/text-inference-acer.json">Benchmark evidence</a>
+      </section>}
+      {item.id === LOCAL_BENCHMARK.modelId && <section className="inference-contract" aria-label="Leader local execution">
+        <h3>Leader · Local Qwen</h3><p>Leader ran the 4,096-token profile with 3,840 prompt tokens and 256 reserved for output. The public quote reports current worker capacity separately.</p>
+        <a href="https://github.com/ArgonStark/NograOS/pull/133">Leader validation</a>
       </section>}
       {item.command && <details className="inference-contract">
         <summary>Local runner and contract</summary>
@@ -77,6 +97,21 @@ function ListingDetail({ item, active }: { item: MarketListing; active: boolean 
 }
 
 export function InferenceMarket() {
+  const [hosted, setHosted] = useState<HostedListing[]>([]);
+  const [hostedFailed, setHostedFailed] = useState(false);
+  const [hostedAttempt, setHostedAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function read() {
+      try {
+        const response = await fetch(HOSTED_CATALOG, { mode: "same-origin", credentials: "omit", redirect: "error", cache: "no-cache",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) });
+        const models = readHostedModels(await boundedJson(response, 2 * 1024 * 1024));
+        if (!controller.signal.aborted) { setHosted(models); setHostedFailed(false); }
+      } catch { if (!controller.signal.aborted) setHostedFailed(true); }
+    }
+    void read(); return () => controller.abort();
+  }, [hostedAttempt]);
   const [local, setLocal] = useState<LocalListing | null>(null);
   const [catalogState, setCatalogState] = useState<"loading" | "ready" | "missing" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
@@ -113,7 +148,7 @@ export function InferenceMarket() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [attempt]);
 
-  const listings = local ? [local, ...EXTERNAL_LISTINGS] : EXTERNAL_LISTINGS;
+  const listings: CatalogListing[] = [...(local ? [local] : []), ...hosted, ...EXTERNAL_LISTINGS];
   const query = search.trim().toLowerCase();
   const matching = listings.filter(item => (!provider || provider === item.provider)
     && (!kind || kind === item.kind) && (!context || (item.contextTokens ?? 0) >= context)
@@ -141,17 +176,16 @@ export function InferenceMarket() {
       <header className="inference-hero">
         <div>
           <h1>Inference Market</h1>
-          <p>Browse live OpenRouter pricing, the NograOS local worker and third-party Rhizo listings.</p>
+          <p>Find NograOS inference services, compare hosted model estimates and request local worker quotes.</p>
         </div>
         <dl className="inference-hero-facts">
           <div><dt>NograOS runtime</dt><dd>{local?.quote ? "Public quote pilot"
             : local ? "Local execution" : "Catalog unconfirmed"}</dd></div>
           <div><dt>Local Qwen purchase</dt><dd>Disabled</dd></div>
-          <div><dt>Rhizo snapshot</dt><dd>{EXTERNAL_LISTINGS.length} advertised</dd></div>
+          <div><dt>NograOS hosted models</dt><dd>{hosted.length || "Checking catalog"}</dd></div>
         </dl>
       </header>
-      <OpenRouterCatalog />
-      <h2 className="inference-local-heading">NograOS worker and Rhizo snapshot</h2>
+      {hostedFailed && <p className="inference-catalog-note" role="status">Hosted model catalog unavailable. <button type="button" onClick={() => setHostedAttempt(n => n + 1)}>Retry hosted models</button></p>}
       {catalogState === "loading" && <p className="inference-catalog-note" role="status">Reading the NograOS catalog…</p>}
       {catalogState === "missing" && <p className="inference-catalog-note" role="status">The NograOS catalog has no inference entry.</p>}
       {catalogState === "error" && <div className="inference-catalog-note" role="status">
@@ -217,11 +251,11 @@ export function InferenceMarket() {
           {local && <div hidden={active?.key !== local.key}>
             <ListingDetail item={local} active={active?.key === local.key} />
           </div>}
-          {active?.provider === "Rhizo" && <ListingDetail key={active.key} item={active} active />}
+          {active && (active.provider === "Rhizo" || "hosted" in active) && <ListingDetail key={active.key} item={active} active />}
         </div>
       </div>
       <footer className="inference-source">
-        Third-party Rhizo advertisements observed {RHIZO_SOURCE.observedAt.slice(0, 10)} at {RHIZO_SOURCE.observedAt.slice(11, 16)} UTC.
+        <span>{EXTERNAL_LISTINGS.length} advertised</span> · Third-party Rhizo listings observed {RHIZO_SOURCE.observedAt.slice(0, 10)} at {RHIZO_SOURCE.observedAt.slice(11, 16)} UTC.
         {" "}<a href={RHIZO_SOURCE.url} rel="noreferrer">Source catalog JSON</a>
       </footer>
     </div>

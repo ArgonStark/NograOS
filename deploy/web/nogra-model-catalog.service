@@ -1,0 +1,15 @@
+[Unit]
+Description=Refresh NograOS hosted inference model metadata
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=nogra-model-catalog
+Group=nogra-model-catalog
+StateDirectory=nogra-model-catalog
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=45
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/nogra-model-catalog/refresh.py /var/lib/nogra-model-catalog/hosted-models.json
