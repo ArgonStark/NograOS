@@ -220,15 +220,54 @@ count are null; `reason` identifies the failed check (CLI exit 1). The optional 
 object retains byte quantities from the capacity probe, including measured host availability
 and the benchmark's required bytes.
 
-The version 1 `memory.search` RPC accepts one explicit `query` (up to 512 UTF-8 bytes).
-It opens the owner's SQLite database read-only and returns up to 20 matching goals from
-newest to oldest. Indexed supervisor goals use a quoted FTS phrase. Legacy terminal requests
-and supervisor goals without index rows use a case-folded literal substring. Both histories
-may have mission 1: retain the pair `(source, mission_id)`. Each match includes the private goal,
-status, creation time and a `checkpoint` with `last_event_seq` and ordered child readings.
-An absent event cursor or an unrecorded child state is null. A retry can add new events while
-keeping completed child results intact. Attachments are outside the search. Stored summary
-results can contain a private excerpt; render them only in the owner's session.
+### Search and forget owner checkpoints
+
+`nogra-shell memory-search QUERY` uses the private owner socket and reads SQLite in one
+snapshot. The default `owner` view includes private and explicitly task-scoped history.
+`--scope private` limits retrieval to private records, including legacy history. To enable
+one mission's task view, the owner selects `--memory-scope task` at creation:
+
+```sh
+nogra-shell create 'Check storage' --allow-tool disk --memory-scope task
+# Use the ID returned by create in place of 12.
+nogra-shell memory-search 'storage' --scope task --mission-id 12
+```
+
+```json
+{"version":1,"method":"memory.search","query":"storage","scope":"task","mission_id":12}
+```
+
+A task view consults only the explicitly opted-in supervisor ID. It closes on cancellation
+or deadline expiry. An unknown ID and a private mission both report that task memory is
+unavailable. The owner can still inspect historical checkpoints. Sources are `supervisor`
+and `agent_terminal`; their numeric IDs can overlap. Terminal records are private. This
+interface uses the local OS owner's authorization; agents, the model and public workers do
+not receive this socket or a new memory tool. A workspace path can be reused and this
+schema has no persistent project identity or membership. Supporting a shared project view
+requires an owner-selected stable ID and a server-verified membership binding.
+
+Search accepts up to 512 UTF-8 bytes and returns at most 20 records, newest first. It
+filters the source and scope before matching. Indexed supervisor goals use a quoted FTS5
+phrase; old, missing or mismatched index rows use a case-folded literal search of the
+stored goal. Persian queries also use literal matching after folding Arabic yeh/kaf and
+mapping half-spaces to word spaces. The response preserves the original writing. Legacy
+terminal requests use the same normalized literal search. Each result names `source`,
+`mission_id`, `memory_scope`, `matched_field`, and `match_reason` (`normalized_literal` or
+`fts_phrase`), and returns the status, creation time and checkpoint. The checkpoint holds
+the last event sequence and ordered child readings. Attachments are outside the search;
+a stored summary can include an excerpt and belongs in the owner's session.
+
+`nogra-shell memory-forget SOURCE MISSION_ID` sends `memory.forget` with `source` and
+`mission_id`. It clears one finished checkpoint's goal, document, error, readings, saved
+workspace proposal, task sharing and FTS entry in one transaction. Retry is idempotent.
+Finish or cancel a resumable supervisor mission first. Numeric IDs, terminal status, tool
+grants, deadlines and transition audit survive. A private terminal checkpoint with the same
+number is separate. This is logical erasure in the active SQLite database. An already-open
+read snapshot, database backups, freed pages, external copies and model caches have their
+own retention lifetimes. Memory text does not feed back into Guard grants or budgets.
+A future cross-agent reader would need an authenticated agent identity bound to a mission.
+Expiring preferences, user-defined retention across backups, embeddings and prompt-token
+budgeting require their own lifecycle and acceptance tests.
 
 Run the fixture suite with `python3 -B -m unittest discover -s workers/local`.
 On the configured Linux owner host, set `NOGRA_MODEL_STATUS_SMOKE=1` to include the actual

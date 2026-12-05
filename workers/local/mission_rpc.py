@@ -68,6 +68,7 @@ def cli(argv=None):
         sub.add_argument("--file", help="Grant this mission a local snapshot of one UTF-8 document (8 KiB)")
         sub.add_argument("--allow-tool", action="append", choices=tuple(supervisor.ROLES),
                          help="Grant only the named tools (repeat for each tool); summary requires --file")
+        sub.add_argument("--memory-scope", choices=("private", "task"), help="Make this checkpoint searchable in its task scope")
         sub.add_argument("--lifetime", type=int, default=900)
     actions.add_parser("list")
     actions.add_parser("discover-service", help="send your explicit query to the public HOL registry").add_argument("query")
@@ -90,11 +91,17 @@ def cli(argv=None):
     suggest.add_argument("filename")
     suggest.add_argument("goal")
     actions.add_parser("recall").add_argument("query")
-    actions.add_parser("memory-search", help="find saved private mission checkpoints").add_argument("query")
     configure = actions.add_parser("configure-model", help="save a verified existing GGUF and loopback endpoint for your user service")
     configure.add_argument("gguf")
     configure.add_argument("--alias", default="nogra-local")
     configure.add_argument("--port", type=int, default=8080)
+    search = actions.add_parser("memory-search", help="find checkpoints in owner-authorized memory")
+    search.add_argument("query")
+    search.add_argument("--scope", choices=("owner", "private", "task"), default="owner")
+    search.add_argument("--mission-id", type=int, help="Required for a task-scoped query")
+    forget = actions.add_parser("memory-forget", help="Clear the saved content of one finished checkpoint")
+    forget.add_argument("source", choices=("supervisor", "agent_terminal"))
+    forget.add_argument("mission_id", type=int)
     readiness = actions.add_parser("model-status", help="check the configured measured loopback profile")
     readiness.add_argument("--output-tokens", type=int, default=supervisor.terminal.MODEL_OUTPUT_TOKENS)
     events = actions.add_parser("timeline", help="read recorded mission transitions")
@@ -106,6 +113,8 @@ def cli(argv=None):
     if args.action in {"create", "run"}:
         document = read_attachment(args.file) if args.file else None
         params = {"goal": args.goal, "document": document, "lifetime": args.lifetime}
+        if args.memory_scope is not None:
+            params["memory_scope"] = args.memory_scope
         if args.allow_tool is not None:
             params["allow_tools"] = args.allow_tool
         result = call("create", **params)
@@ -116,8 +125,11 @@ def cli(argv=None):
         result = supervisor.model_context.save_configuration(args.gguf, args.alias, args.port)
     elif args.action == "model-status":
         result = call("model.status", output_tokens=args.output_tokens)
+    elif args.action == "memory-forget":
+        result = call("memory.forget", source=args.source, mission_id=args.mission_id)
     elif args.action == "memory-search":
-        result = call("memory.search", query=args.query)
+        params = {"mission_id":args.mission_id} if args.mission_id is not None else {}
+        result = call("memory.search", query=args.query, scope=args.scope, **params)
     elif args.action == "timeline":
         result = call("timeline", mission_id=args.mission_id, after=args.after)
     elif args.action == "recall":
