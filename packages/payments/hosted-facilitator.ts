@@ -53,7 +53,7 @@ function hostedFacilitator(
   provider: 'Blocky402' | 'AMNT', resolveKey: AccountKeyResolver,
   send: (request: Request) => Promise<Response>, timeoutMs: number, blockyCredential?: string,
   network: HederaPaymentNetwork = 'hedera:mainnet',
-): Facilitator {
+) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) {
     throw new RangeError(`${provider} timeout must be between 1 and 30000 ms`);
   }

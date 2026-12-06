@@ -1,0 +1,16 @@
+[Unit]
+Description=NograOS enrolled Leader Testnet JSON normalization worker
+Requires=nogra-leader-json-tunnel.service
+After=nogra-leader-json-tunnel.service
+
+[Service]
+EnvironmentFile=%h/.config/nogra-testnet/leader.env
+ExecStart=/usr/bin/python3 -B ${NOGRA_TESTNET_RELEASE}/runtime/leader_json_worker.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+Nice=10
+UMask=0077
+
+[Install]
+WantedBy=default.target
