@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -B
 """GNOME catalog and private sessions for the NograOS unsigned market buyer."""
 from http.client import HTTPException
+import argparse
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,38 @@ import threading
 import time
 
 import economic_mission
-from market_hosted import read_hosted_offers
+from market_hosted import QUOTE_URLS, read_hosted_offers
 from market_sellers import NETWORKS, read_public_directory
 
 LIB = Path(__file__).resolve().parent
 ORIGIN = 'https://nograos.com'
 SELLER_REFRESH_SECONDS = 30
+
+
+def list_offers(argv):
+    parser = argparse.ArgumentParser(prog='nogra-market offers', description='List available Mainnet inference offers as JSON.')
+    parser.add_argument('--max-tinybar', type=int, help='Maximum model price in tinybar, excluding the wallet network fee.')
+    limit = parser.parse_args(argv).max_tinybar
+    if limit is not None and not 0 <= limit <= 2**63 - 1:
+        parser.error('the price ceiling must be between 0 and 9223372036854775807 tinybar')
+    try:
+        offers = read_hosted_offers()
+    except (OSError, ValueError, HTTPException):
+        print('Could not verify the current Mainnet inference offers.', file=sys.stderr)
+        return 1
+    models = []
+    for offer in sorted(offers, key=lambda row: (row.tinybar, row.model)):
+        if limit is not None and offer.tinybar > limit:
+            continue
+        channel = 'hedera_native_transfer' if offer.fee_payer is None else 'x402'
+        models.append({
+            'model': offer.model, 'amount_atomic': str(offer.tinybar),
+            'price_valid_until_unix_s': offer.expires, 'recipient': offer.recipient,
+            'payment_channel': channel, 'fee_payer': offer.fee_payer, 'quote_url': QUOTE_URLS[channel],
+            'max_prompt_bytes': offer.max_bytes, 'max_output_tokens': offer.max_tokens,
+        })
+    print(json.dumps({'network': 'hedera:mainnet', 'asset': '0.0.0', 'unit': 'tinybar', 'models': models}))
+    return 0
 
 
 def state_directory():
@@ -576,6 +603,8 @@ def create_window():
 
 if __name__ == '__main__':
     os.umask(0o077)
+    if sys.argv[1:2] == ['offers']:
+        sys.exit(list_offers(sys.argv[2:]))
     if sys.argv[1:2] == ['mission']:
         sys.exit(economic_mission.cli(state_directory(), inquire, sys.argv[2:]))
     from gi.repository import GLib

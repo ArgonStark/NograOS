@@ -149,6 +149,8 @@ uses temporary owner state for both the fixture and the optional model check.
 
 ## Native inference market
 
+From a terminal, run `nogra-market offers` to print the currently available Mainnet inference models as JSON, sorted by price. For example, `nogra-market offers --max-tinybar 10000000` selects models priced at or below 0.1 HBAR. The ceiling applies to the service price. The wallet fee is separate. This command makes one public read. An empty `models` list means there are no matching offers. A failed read prints an error on stderr and exits with status 1. Use the model's quote URL while its price is valid. [Buyer API guide](https://nograos.com/market/inference-api.md)
+
 Open **NograOS Inference Market** from GNOME Applications. It reads the service catalog packaged with the image and offers a link to the installed Agent Terminal. For evidence extraction, enter your question, document, tinybar ceiling and delivery window, then choose **Request price** to send that workload to the HTTPS buyer gateway. A quote shows its order ID and price in tinybar and HBAR. An unsigned 402 confirms capacity for the quoted terms. A 409 leaves the price visible and offers a retry. The pilot performs no payment or model execution. The public Market webpage provides API instructions; the GNOME application submits your request.
 
 The shared buyer client generates the order ID and a fresh per-order bearer. It keeps the session and workload in owner-only files under `$XDG_STATE_HOME/nograos/market-orders` (default `~/.local/state/nograos/market-orders`). **Retry last saved request** reuses the saved workload, ID and credential, including after reopening the application.
