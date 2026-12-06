@@ -8,6 +8,25 @@ test -s /srv/nograos/current/index.html
 test -r "$conf"
 command -v openssl >/dev/null
 command -v caddy >/dev/null
+command -v ss >/dev/null
+socket_owner() {
+    local expected="$1"
+    python3 - "$expected" <<'SOCKET'
+import re,subprocess,sys
+pid=int(sys.argv[1])
+rows=subprocess.check_output(["ss","-H","-ltnp","sport = :18878"],text=True).splitlines()
+if pid == 0:
+    if rows: sys.exit("Port 18878 is already occupied. Existing listener left intact.")
+elif len(rows)!=1 or rows[0].split()[3]!="127.0.0.1:18878" or set(re.findall(r"pid=(\d+),",rows[0]))!={str(pid)}:
+    sys.exit("Port 18878 is not the loopback socket of the expected systemd main PID.")
+SOCKET
+}
+current_pid=$(systemctl show -p MainPID --value nogra-desktop-relay.service 2>/dev/null || true)
+if test "${current_pid:-0}" -gt 0; then
+    test "$(systemctl show -p FragmentPath --value nogra-desktop-relay.service)" = "$unit"
+    grep -Fq 'NograOS bounded guest relay' "$unit"
+fi
+socket_owner "${current_pid:-0}"
 mkdir -p "$base/releases"
 work=$(mktemp -d "$base/.install.XXXXXXXX")
 chmod 700 "$work"
@@ -37,7 +56,7 @@ After=network.target
 Type=simple
 DynamicUser=yes
 WorkingDirectory=$release
-ExecStart=/usr/bin/python3 -B $release/gateway.py --worker-public-key $release/worker.pub --port 18876
+ExecStart=/usr/bin/python3 -B $release/gateway.py --worker-public-key $release/worker.pub --port 18878
 Restart=on-failure
 RestartSec=3
 PrivateTmp=yes
@@ -56,7 +75,16 @@ import re,sys
 from pathlib import Path
 src,dst=map(Path,sys.argv[1:]);s=src.read_text()
 begin='# NograOS bounded guest relay begin'
-if begin not in s:
+if begin in s:
+    pattern = r"(?ms)^([ \t]*)# NograOS bounded guest relay begin\n(.*?)^\1# NograOS bounded guest relay end$"
+    matches=list(re.finditer(pattern,s))
+    if len(matches)!=1: raise SystemExit("Ambiguous existing desktop relay block")
+    m=matches[0]
+    old=m.group(0)
+    if old.count("reverse_proxy 127.0.0.1:18878")!=1 and old.count("reverse_proxy 127.0.0.1:18876")!=1:
+        raise SystemExit("Unexpected upstream in existing desktop relay block")
+    s=s[:m.start()]+old.replace("reverse_proxy 127.0.0.1:18876","reverse_proxy 127.0.0.1:18878")+s[m.end():]
+else:
     candidates=list(re.finditer(r'(?m)^([ \t]*)handle /healthz\s*\{',s))
     if len(candidates)!=1:raise SystemExit('Expected one existing /healthz handle; current config left intact.')
     m=candidates[0];block='''# NograOS bounded guest relay begin
@@ -64,7 +92,7 @@ handle /api/desktop-demo/* {
     request_body {
         max_size 1450KB
     }
-    reverse_proxy 127.0.0.1:18876 {
+    reverse_proxy 127.0.0.1:18878 {
         header_up X-Nogra-Desktop-Peer {http.request.remote.host}
         header_up -Cookie
         transport http {
@@ -89,17 +117,26 @@ trap 'rollback' HUP INT TERM
 install -m 0644 "$work/unit" "$unit"
 systemctl daemon-reload
 if ! systemctl enable --now nogra-desktop-relay || ! systemctl restart nogra-desktop-relay; then rollback; exit 1; fi
+check_identity() {
+    python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("service")=="nogra-rc9-desktop-relay" and v.get("protocol")==1 and v.get("capacity")==1 and v.get("session_seconds")==150 and v.get("state") in ("starting","ready","busy","offline")'
+}
 healthy=0
 for unused in 1 2 3 4 5; do
-    if curl -fsS --max-time 2 http://127.0.0.1:18876/api/desktop-demo/status | python3 -c 'import json,sys; assert json.load(sys.stdin)["capacity"]==1'; then healthy=1;break;fi
+    pid=$(systemctl show -p MainPID --value nogra-desktop-relay.service)
+    if test "${pid:-0}" -gt 0 && test "$(readlink -f "/proc/$pid/cwd")" = "$release" && socket_owner "$pid" &&
+       curl -fsS --max-time 2 http://127.0.0.1:18878/api/desktop-demo/status -o "$work/status.json" &&
+       check_identity < "$work/status.json"; then healthy=1;break;fi
     sleep 1
 done
-if test "$healthy" != 1; then rollback;exit 1;fi
+if test "$healthy" != 1; then
+    systemctl show nogra-desktop-relay.service -p ActiveState -p SubState -p MainPID -p ExecMainStatus >&2
+    rollback;exit 1
+fi
 cmp "$backup/Caddyfile" "$conf"
 candidate=$(mktemp /etc/caddy/.desktop-relay.XXXXXXXX)
 cp -p "$conf" "$candidate"
 cat "$work/Caddyfile" > "$candidate"
 mv -Tf "$candidate" "$conf"
-if ! systemctl reload caddy || ! curl -fsS --max-time 8 --resolve nograos.com:443:127.0.0.1 https://nograos.com/api/desktop-demo/status | python3 -c 'import json,sys;print(json.load(sys.stdin)["state"])'; then rollback;exit 1;fi
+if ! systemctl reload caddy || ! curl -fsS --max-time 8 --resolve nograos.com:443:127.0.0.1 https://nograos.com/api/desktop-demo/status -o "$work/public-status.json" || ! check_identity < "$work/public-status.json"; then rollback;exit 1;fi
 trap - HUP INT TERM
 printf 'Operational backup %s\nRelay %s\n' "$backup" "$release"

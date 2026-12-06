@@ -209,7 +209,10 @@ class Handler(BaseHTTPRequestHandler):
             room=self.server.room
             mime="application/json";extra=None;status=200
             with room.lock:
-                if method=="GET" and route=="status": data=room.public()
+                if method=="GET" and route=="status":
+                    data=room.public()
+                    if getattr(self.server,"relay",None):
+                        data.update(service="nogra-rc9-desktop-relay",protocol=1)
                 elif method=="POST" and route=="session" and value=={}:
                     peer=self.headers.get("X-Nogra-Desktop-Peer",self.client_address[0])[:80]
                     data=room.enter(peer);status=201
@@ -255,7 +258,7 @@ def main():
     parser.add_argument("--worker-public-key",type=Path)
     parser.add_argument("--runtime",type=Path)
     parser.add_argument("--origin",default="https://nograos.com")
-    parser.add_argument("--port",default=18876,type=int)
+    parser.add_argument("--port",default=18878,type=int)
     args=parser.parse_args()
     if args.origin!="https://nograos.com" and urlsplit(args.origin).hostname!="127.0.0.1": parser.error("unexpected origin")
     os.umask(0o077)

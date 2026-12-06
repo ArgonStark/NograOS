@@ -66,6 +66,16 @@ class HttpTests(unittest.TestCase):
         except HTTPError as e:
             with e:return e.code,e.read()
 
+    def test_status_distinguishes_the_relay_from_local_guest_gateway(self):
+        _,data=self.send("status")
+        self.assertNotIn("service",json.loads(data))
+        self.server.relay=object()
+        _,data=self.send("status")
+        status=json.loads(data)
+        self.assertEqual(status["service"],"nogra-rc9-desktop-relay")
+        self.assertEqual(status["protocol"],1)
+        self.assertEqual(status["capacity"],1)
+
     def test_routes_allowlist_and_token_isolation(self):
         self.assertEqual(self.send("session",{},origin="https://elsewhere.invalid")[0],403)
         status,data=self.send("session",{});self.assertEqual(status,201)
