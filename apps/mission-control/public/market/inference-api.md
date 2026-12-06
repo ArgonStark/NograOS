@@ -11,7 +11,7 @@ The seller is NograOS. This checkout takes native HBAR on **Hedera Mainnet**. Th
 | Claim | POST /orders/{order_id}/claim | The transaction ID of the original buyer-approved transfer |
 | Retrieve | GET /orders/{order_id}/result | Delivered text, SHA-256 and settled receipt |
 
-Only discovery is public. Quotes, claims and results require the same Authorization bearer. Configure HTTPS clients to reject redirects and use fixed-length JSON requests.
+Only discovery is public. Quotes, claims and results require the same Authorization bearer. Configure HTTPS clients to reject redirects and use fixed-length JSON requests. Use the paths verbatim, without a query string.
 
 ## 1. Discover a model and set a budget
 
@@ -44,7 +44,7 @@ jq -e --arg model "$MODEL" '
   | .models[] | select(.model==$model and .available and .payment_channel=="hedera_native_transfer"
     and .recipient=="0.0.10976483" and .fee_payer==null and .price_valid_until_unix_s>now
     and .price_basis.fee_policy=="buyer_pays_network_fee_separately")' offer.json > selected.json || exit 1
-python3 -c 'import json,sys; p=json.load(open("selected.json")); assert 0<int(p["amount_atomic"])<=int(sys.argv[1]) and len(open("prompt.txt","rb").read())<=p["max_prompt_bytes"] and p["max_output_tokens"]>=16' "$CAP" || exit 1
+python3 -I -c 'import json,sys; p=json.load(open("selected.json")); assert 0<int(p["amount_atomic"])<=int(sys.argv[1]) and len(open("prompt.txt","rb").read())<=p["max_prompt_bytes"] and p["max_output_tokens"]>=16' "$CAP" || exit 1
 ID=mn_$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$(openssl rand -hex 32)" > auth.headers
 jq -n --arg id "$ID" --arg model "$MODEL" --arg buyer "$BUYER" --arg cap "$CAP" --rawfile prompt prompt.txt '
@@ -73,7 +73,7 @@ jq -e --slurpfile req request.json --slurpfile selected selected.json '
   | {network, asset, recipient, amount_atomic, memo, fee_payer, price_basis, expires_at_unix_s, claim_by_unix_s}' invoice.json
 ~~~
 
-If validation fails, stop. The owner may independently approve **one native HBAR CryptoTransfer** from buyer_account to recipient for exactly amount_atomic, with the exact UTF-8 memo. The wallet pays the network fee separately. Confirm consensus before expires_at_unix_s, normally 120 seconds after issue. The later claim deadline only allows time to verify a transfer already made inside that window.
+If validation fails, stop. The owner may independently approve **one native HBAR CryptoTransfer** from buyer_account to recipient for exactly amount_atomic, with the exact UTF-8 memo. The buyer must be the transaction payer. Use one direct HBAR transfer with no token transfers, third-party payments, custom fees or staking-reward credits. The wallet pays the network fee separately. Confirm consensus before expires_at_unix_s, normally 120 seconds after issue. The later claim deadline only allows time to verify a transfer already made inside that window.
 
 ## 3. Claim the original transaction and retrieve the result
 
@@ -84,6 +84,7 @@ API=https://nograos.com/api/mainnet/inference
 ID=$(jq -er .order_id request.json)
 # Set TX to the original wallet transaction ID.
 : "${TX:?Original buyer wallet transaction ID is required}"
+python3 -I -c 'import json,re,sys; buyer=json.load(open("request.json"))["buyer_account"]; assert re.fullmatch(re.escape(buyer)+r"@[1-9][0-9]*\.[0-9]{9}",sys.argv[1])' "$TX" || exit 1
 jq -n --arg tx "$TX" '{transaction_id:$tx}' > claim.json
 curl -sS -w 'HTTP %{http_code}\n' -H @auth.headers -H 'Content-Type: application/json' \
   --data-binary @claim.json "$API/orders/$ID/claim" -o response.json
@@ -98,7 +99,7 @@ curl -sS -w 'HTTP %{http_code}\n' -H @auth.headers "$API/orders/$ID/result" -o r
 Check the settled receipt, echoed terms and output checksum before consuming the text.
 
 ~~~sh
-python3 - <<'PY'
+python3 -I - <<'PY'
 import hashlib, json
 from pathlib import Path
 def load(name):
