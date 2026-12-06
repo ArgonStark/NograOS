@@ -1,0 +1,10 @@
+{
+  "proof_sha256": "638bed8af9793b0eca89c48bdf1bbc7ce34d82a6c32b2a8cb1a3d6bddd532b2c",
+  "result": 8388625,
+  "cpu_ns": 4516095,
+  "receipt_replay": true,
+  "realized_cost_tinybar": null,
+  "scope": "recorded_two_device_kvm_run",
+  "service": "compute.sum32.v1",
+  "source": "c0acc12deb07e187ada1b26674b9ec3038ee5bd1"
+}
