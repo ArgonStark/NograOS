@@ -1,0 +1,874 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "NograOS Inference Market",
+    "version": "1.0.0",
+    "description": "Hedera Mainnet native-HBAR checkout. Authenticate directly to nograos.com. A buyer-generated bearer protects one order; no account registration. The discovery-only /market/hosted-models.json catalog does not establish a price or availability."
+  },
+  "servers": [
+    {
+      "url": "https://nograos.com"
+    }
+  ],
+  "security": [
+    {
+      "BuyerBearer": []
+    }
+  ],
+  "paths": {
+    "/api/mainnet/inference/offer": {
+      "get": {
+        "operationId": "discoverInferenceOffers",
+        "summary": "Get admitted models and current prices",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Current terms by model. Read availability, price basis and expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/mainnet/inference/direct/quotes": {
+      "post": {
+        "operationId": "quoteDirectInference",
+        "summary": "Create or replay an unsigned private invoice",
+        "description": "The exact ten keys are required, with no extras or duplicate JSON keys. Generate a new buyer bearer and order ID locally before the first attempt, then save them and the request. The example uses a placeholder public account and illustrative spending ceiling. Substitute your own account, model, order and budget.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteRequest"
+              },
+              "example": {
+                "version": 2,
+                "network": "hedera:mainnet",
+                "asset": "0.0.0",
+                "service_id": "text-inference",
+                "order_id": "mn_example_replace_with_unique_id",
+                "model": "anthropic/claude-haiku-4.5",
+                "prompt": "Return the word ready.",
+                "max_output_tokens": 16,
+                "buyer_account": "0.0.12345",
+                "max_amount_atomic": "20000000"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New invoice. No transfer or delivery has occurred.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quote"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Identical quote replay under the original bearer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid quote input, model, buyer or per-model limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/Expired"
+          },
+          "413": {
+            "description": "Body too large. Send a fixed Content-Length JSON body."
+          },
+          "415": {
+            "description": "Expected application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Buyer principal ceiling below the offered price.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/mainnet/inference/orders/{order_id}/claim": {
+      "parameters": [
+        {
+          "name": "order_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "claimDirectInference",
+        "summary": "Claim an existing independently submitted transfer",
+        "description": "Use the transaction ID from the buyer wallet after the one owner-authorized transfer. Do not send funds a second time. An accepted payment must reach consensus before the invoice expires. Submit the claim promptly before claim_by_unix_s.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Claim"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Delivered"
+          },
+          "202": {
+            "$ref": "#/components/responses/Pending"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/Expired"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Reconcile"
+          },
+          "400": {
+            "description": "Malformed transaction ID, wrong buyer or invalid body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Claim JSON exceeds 256 bytes."
+          },
+          "415": {
+            "description": "Expected application/json.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mainnet/inference/orders/{order_id}/result": {
+      "parameters": [
+        {
+          "name": "order_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDirectInferenceResult",
+        "summary": "Poll or retrieve the original private result",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Delivered"
+          },
+          "202": {
+            "$ref": "#/components/responses/Pending"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "410": {
+            "$ref": "#/components/responses/Expired"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimit"
+          },
+          "503": {
+            "$ref": "#/components/responses/Reconcile"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BuyerBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "64 lowercase hexadecimal characters",
+        "description": "32 cryptographically random bytes generated and kept by the buyer. Reuse for all retries and result recovery. Never include the bearer in URLs."
+      }
+    },
+    "schemas": {
+      "PriceBasis": {
+        "type": "object",
+        "properties": {
+          "exchange_rate_url": {
+            "const": "https://mainnet-public.mirrornode.hedera.com/api/v1/network/exchangerate",
+            "type": "string"
+          },
+          "cent_equivalent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "hbar_equivalent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "rate_expiration_unix_s": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "UTC Unix seconds"
+          },
+          "fee_policy": {
+            "const": "buyer_pays_network_fee_separately",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exchange_rate_url",
+          "cent_equivalent",
+          "hbar_equivalent",
+          "rate_expiration_unix_s",
+          "fee_policy"
+        ]
+      },
+      "ModelOffer": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "amount_atomic": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "description": "Positive signed 64-bit integer, in tinybar. 100,000,000 tinybar = 1 HBAR. Compare as integers."
+          },
+          "recipient": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})\\.(0|[1-9][0-9]{0,18})\\.([1-9][0-9]{0,18})$"
+          },
+          "fee_payer": {
+            "type": "null"
+          },
+          "payment_channel": {
+            "const": "hedera_native_transfer",
+            "type": "string"
+          },
+          "price_basis": {
+            "$ref": "#/components/schemas/PriceBasis"
+          },
+          "max_prompt_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "price_valid_until_unix_s": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "model",
+          "amount_atomic",
+          "recipient",
+          "fee_payer",
+          "payment_channel",
+          "max_prompt_bytes",
+          "max_output_tokens",
+          "available",
+          "price_valid_until_unix_s"
+        ]
+      },
+      "Offer": {
+        "description": "Read models[] for admitted terms. Top-level model fields describe only the first entry. If unavailable, the price and its validity do not authorize a payment.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ModelOffer"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "version": {
+                "const": 1,
+                "type": "integer"
+              },
+              "network": {
+                "const": "hedera:mainnet",
+                "type": "string"
+              },
+              "asset": {
+                "const": "0.0.0",
+                "type": "string"
+              },
+              "service_id": {
+                "const": "text-inference",
+                "type": "string"
+              },
+              "seller": {
+                "const": "NograOS",
+                "type": "string"
+              },
+              "prompt_processing": {
+                "const": "external",
+                "type": "string"
+              },
+              "quote_url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ModelOffer"
+                }
+              }
+            },
+            "required": [
+              "version",
+              "network",
+              "asset",
+              "service_id",
+              "seller",
+              "prompt_processing",
+              "quote_url",
+              "models"
+            ]
+          }
+        ]
+      },
+      "QuoteRequest": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "const": 2,
+            "type": "integer"
+          },
+          "network": {
+            "const": "hedera:mainnet",
+            "type": "string"
+          },
+          "asset": {
+            "const": "0.0.0",
+            "type": "string"
+          },
+          "service_id": {
+            "const": "text-inference",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 169
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Nonblank UTF-8 prompt. Maximum 8192 UTF-8 bytes and the selected offer limit. Paid inference uses external processing."
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256,
+            "description": "Must also fit this model’s offer."
+          },
+          "buyer_account": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})\\.(0|[1-9][0-9]{0,18})\\.([1-9][0-9]{0,18})$"
+          },
+          "max_amount_atomic": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "description": "Positive signed 64-bit integer, in tinybar. 100,000,000 tinybar = 1 HBAR. Compare as integers."
+          }
+        },
+        "required": [
+          "version",
+          "network",
+          "asset",
+          "service_id",
+          "order_id",
+          "model",
+          "prompt",
+          "max_output_tokens",
+          "buyer_account",
+          "max_amount_atomic"
+        ],
+        "additionalProperties": false
+      },
+      "Quote": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "const": 2,
+            "type": "integer"
+          },
+          "service_id": {
+            "const": "text-inference",
+            "type": "string"
+          },
+          "network": {
+            "const": "hedera:mainnet",
+            "type": "string"
+          },
+          "asset": {
+            "const": "0.0.0",
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "recipient": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})\\.(0|[1-9][0-9]{0,18})\\.([1-9][0-9]{0,18})$"
+          },
+          "fee_payer": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})\\.(0|[1-9][0-9]{0,18})\\.([1-9][0-9]{0,18})$"
+          },
+          "prompt_processing": {
+            "const": "external",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "buyer_account": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})\\.(0|[1-9][0-9]{0,18})\\.([1-9][0-9]{0,18})$"
+          },
+          "amount_atomic": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "description": "Positive signed 64-bit integer, in tinybar. 100,000,000 tinybar = 1 HBAR. Compare as integers."
+          },
+          "memo": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "expires_at_unix_s": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "UTC Unix seconds"
+          },
+          "payment_channel": {
+            "const": "hedera_native_transfer",
+            "type": "string"
+          },
+          "price_basis": {
+            "$ref": "#/components/schemas/PriceBasis"
+          },
+          "claim_by_unix_s": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "UTC Unix seconds"
+          },
+          "claim_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "result_url": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "version",
+          "service_id",
+          "network",
+          "asset",
+          "model",
+          "recipient",
+          "fee_payer",
+          "prompt_processing",
+          "order_id",
+          "buyer_account",
+          "amount_atomic",
+          "memo",
+          "expires_at_unix_s",
+          "payment_channel",
+          "price_basis",
+          "claim_by_unix_s",
+          "claim_url",
+          "result_url"
+        ],
+        "description": "Fee payer equals the buyer. Unchanged retries replay the original until expiry. The amount excludes the buyer network fee. The memo equals order_id exactly."
+      },
+      "Claim": {
+        "type": "object",
+        "properties": {
+          "transaction_id": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.([1-9][0-9]*)@[1-9][0-9]*\\.[0-9]{9}$",
+            "description": "Canonical Hedera transaction ID of the buyer, account@seconds.nnnnnnnnn. A hash, consensus timestamp or HashScan URL is insufficient."
+          }
+        },
+        "required": [
+          "transaction_id"
+        ],
+        "additionalProperties": false
+      },
+      "Pending": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "status": {
+            "const": "pending_mainnet_confirmation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "status"
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "properties": {
+          "prompt_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_tokens": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens"
+        ]
+      },
+      "Result": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "const": 2,
+            "type": "integer"
+          },
+          "service_id": {
+            "const": "text-inference",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "output_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "required": [
+          "version",
+          "service_id",
+          "order_id",
+          "model",
+          "output_text",
+          "output_sha256",
+          "usage"
+        ]
+      },
+      "Receipt": {
+        "type": "object",
+        "properties": {
+          "network": {
+            "const": "hedera:mainnet",
+            "type": "string"
+          },
+          "asset": {
+            "const": "0.0.0",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "recipient": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})\\.(0|[1-9][0-9]{0,18})\\.([1-9][0-9]{0,18})$"
+          },
+          "transaction_id": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.([1-9][0-9]*)@[1-9][0-9]*\\.[0-9]{9}$",
+            "description": "Canonical Hedera transaction ID of the buyer, account@seconds.nnnnnnnnn. A hash, consensus timestamp or HashScan URL is insufficient."
+          },
+          "amount_atomic": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "description": "Positive signed 64-bit integer, in tinybar. 100,000,000 tinybar = 1 HBAR. Compare as integers."
+          },
+          "status": {
+            "const": "settled",
+            "type": "string"
+          },
+          "payment_channel": {
+            "const": "hedera_native_transfer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "asset",
+          "order_id",
+          "recipient",
+          "transaction_id",
+          "amount_atomic",
+          "status",
+          "payment_channel"
+        ]
+      },
+      "Delivery": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "network": {
+            "const": "hedera:mainnet",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Result"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/Receipt"
+          }
+        },
+        "required": [
+          "order_id",
+          "network",
+          "result",
+          "receipt"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "Reconciliation": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^mn_[a-zA-Z0-9_-]{1,61}$"
+          },
+          "status": {
+            "const": "delivery_requires_reconciliation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "status"
+        ]
+      }
+    },
+    "responses": {
+      "RateLimit": {
+        "description": "Rate limited. Wait at least Retry-After seconds and repeat the same request.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Temporary unavailability. A gateway can return JSON or an empty body. Retry the identical request with bounded backoff."
+      },
+      "Unauthorized": {
+        "description": "Missing or malformed bearer.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Unknown order, a different bearer, or result requested before the first claim. After a lost claim response, retry the same claim with the saved transaction ID.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Conflicting request or verified transaction. Inspect your saved order and original transaction.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Expired": {
+        "description": "Quote expired, claim window closed or payment still unverified at cutoff. After any transfer, keep the same order and seek reconciliation.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Delivered": {
+        "description": "Authenticated delivery and settlement receipt. Verify output and original purchase terms.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Delivery"
+            }
+          }
+        }
+      },
+      "Pending": {
+        "description": "Claim recorded, payment still awaiting Mirror confirmation. Poll the same result URL.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Pending"
+            }
+          }
+        }
+      },
+      "Reconcile": {
+        "description": "Delivery needs reconciliation, or transient gateway failure (may have no body). Keep the original order, bearer and transaction.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Reconciliation"
+            }
+          }
+        }
+      }
+    }
+  },
+  "externalDocs": {
+    "description": "Agent checkout, recovery, and verification examples",
+    "url": "https://nograos.com/market/inference-api.md"
+  }
+}

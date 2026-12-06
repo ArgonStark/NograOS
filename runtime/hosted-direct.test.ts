@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -189,21 +189,33 @@ print(json.dumps(h.deliver(sys.argv[2],sys.argv[3],os.environ,transport=send)))
     assert.equal(offer.payment_channel, 'hedera_native_transfer');
     assert.ok(offer.available);
     amount = Number(offer.amount_atomic);
+    const api = JSON.parse(readFileSync(new URL(
+      '../apps/mission-control/public/market/inference-openapi.json',
+      import.meta.url,
+    ), 'utf8'));
+    const quoteOperation = api.paths[path + '/direct/quotes'].post;
+    const example = quoteOperation.requestBody.content['application/json'].example;
+    assert.equal(example.model, offer.model);
     const order = {
-      version: 2,
-      network: 'hedera:mainnet',
-      asset: '0.0.0',
-      service_id: 'text-inference',
+      ...example,
       order_id: orderId,
-      model: offer.model,
-      prompt: 'Describe Earthrise.',
-      max_output_tokens: 20,
-      max_amount_atomic: offer.amount_atomic,
       buyer_account: buyer,
+      max_amount_atomic: offer.amount_atomic,
     };
     const quote = await request('/direct/quotes', 'POST', order);
     assert.equal(quote.status, 201);
-    assert.equal((await quote.json()).memo, orderId);
+    const invoice = await quote.json();
+    assert.equal(invoice.memo, orderId);
+    assert.equal(invoice.buyer_account, buyer);
+    assert.equal(invoice.fee_payer, buyer);
+    assert.equal(invoice.amount_atomic, offer.amount_atomic);
+    assert.equal(invoice.claim_url, config.origin + path + '/orders/' + orderId + '/claim');
+    assert.equal(invoice.result_url, config.origin + path + '/orders/' + orderId + '/result');
+    assert.equal(invoice.claim_by_unix_s - invoice.expires_at_unix_s, 1800);
+    for (const key of api.components.schemas.Quote.required) assert.ok(key in invoice, key);
+    const replay = await request('/direct/quotes', 'POST', order);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), invoice);
     assert.equal(
       (await request('/direct/quotes', 'POST', {
         ...order,
@@ -241,6 +253,13 @@ print(json.dumps(h.deliver(sys.argv[2],sys.argv[3],os.environ,transport=send)))
     assert.equal(deliveredResponse.status, 200, JSON.stringify(result));
     assert.equal(result.result.output_text, 'Earthrise.');
     assert.equal(result.receipt.payment_channel, 'hedera_native_transfer');
+    assert.equal(result.receipt.transaction_id, tx);
+    for (const [schema, actual] of [
+      ['Delivery', result], ['Result', result.result], ['Receipt', result.receipt],
+      ['Usage', result.result.usage],
+    ]) {
+      for (const key of api.components.schemas[schema].required) assert.ok(key in actual, key);
+    }
     assert.equal((await request(orderPath + '/result')).status, 200);
     assert.equal(
       Number(db.prepare('SELECT count(*) n FROM spend').get()?.n),

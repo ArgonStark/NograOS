@@ -23,7 +23,14 @@
 .inference-market a { color: var(--inference-blue); text-underline-offset: 3px; }
 .inference-market :focus-visible { outline: 3px solid var(--inference-accent); outline-offset: 2px; }
 .inference-market h1, .inference-market h2, .inference-market h3, .inference-market p { margin: 0; }
-.inference-back { display: inline-block; font-weight: 600; margin-bottom: 15px; }
+.inference-top-links { margin-bottom: 15px; font-weight: 600; }
+.inference-agent-api { display: grid; gap: 12px 24px; margin-top: 16px; }
+.inference-agent-api h2 { font-size: 1.15rem; }
+.inference-agent-api p { color: var(--inference-muted); }
+.inference-agent-api pre { margin-top: 0; }
+@media (min-width: 760px) {
+  .inference-agent-api { grid-template-columns: 1fr 1fr; }
+}
 .inference-hero {
   display: grid;
   align-items: end;
