@@ -19,8 +19,8 @@ afterEach(() => {
 it("opens the product site with separate links to the desktop, mission viewer and boot evidence", async () => {
   render(<MissionControlRouter />);
   expect(await screen.findByRole("heading", { name: "The Autonomous Operating System" })).toBeVisible();
-  expect(screen.getByRole("link", { name: /Launch desktop demo/ })).toHaveAttribute("href", "?view=desktop");
-  expect(screen.getByText(/Browser simulation with a sample mission/)).toBeVisible();
+  expect(screen.getByRole("link", { name: /Try an economic mission/ })).toHaveAttribute("href", "?view=desktop");
+  expect(screen.getByText(/NograOS desktop walkthrough/)).toBeVisible();
   expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", "#download");
   expect(screen.getByRole("link", { name: "Marketplace" })).toHaveAttribute("href", "?view=market");
   expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "?view=docs");
@@ -31,8 +31,8 @@ it("opens the product site with separate links to the desktop, mission viewer an
   expect(screen.getByRole("link", { name: /Download ISO/ })).toHaveAttribute("href", publishedIso.url);
   expect(screen.getByText(publishedIso.sha256)).toBeVisible();
   expect(screen.getByRole("heading", { name: `Verified boot evidence · ${verifiedBoot.candidate}` })).toBeVisible();
-  expect(screen.getByRole("img", { name: /NograOS RC7 in a virtual machine/ })).toBeVisible();
-  expect(screen.getByText("RC7 · GNOME running in a virtual machine")).toBeVisible();
+  expect(screen.getByRole("img", { name: bootCapture.alt })).toBeVisible();
+  expect(screen.getByText(`${bootCapture.candidate} · GNOME running in a virtual machine`)).toBeVisible();
   expect(screen.getByText(/Physical boot testing is pending/)).toBeVisible();
   expect(screen.getByText(/Purchases are disabled/)).toBeVisible();
   expect(screen.getByText(/tinybar on Hedera Mainnet/)).toBeVisible();
@@ -51,18 +51,15 @@ it("offers the checked ISO and checksum independently of the boot screenshot", a
   expect(writeText).toHaveBeenCalledWith(testIso.sha256);
 });
 
-it("focuses the native walkthrough when arriving from the browser demo", async () => {
+it("focuses the economic mission guide and keeps native setup available", async () => {
   window.history.replaceState({}, "", "/#first-mission");
   render(<MissionControlRouter />);
-  const guide = within(await screen.findByRole("region", { name: "Run Disk + Note" }));
-  expect(screen.getByRole("region", { name: "Run Disk + Note" })).toHaveFocus();
-  expect(guide.getByText("On NograOS GNOME")).toBeVisible();
-  expect(guide.getAllByRole("listitem")).toHaveLength(3);
-  expect(guide.getByRole("link", { name: "Check the ISO download" })).toHaveAttribute("href", "#download");
-  expect(guide.getByRole("link", { name: "Set up the local model" })).toHaveAttribute(
-    "href", expect.stringContaining("/workers/local/README.md#remember-a-local-model-for-the-installed-desktop"),
-  );
-  expect(guide.getByRole("link", { name: "Open the GNOME mission guide" })).toHaveAttribute(
+  const region = await screen.findByRole("region", { name: "Explore an economic mission" });
+  expect(region).toHaveFocus();
+  const guide = within(region);
+  expect(guide.getByRole("link", { name: /Open the economic mission tour/ })).toHaveAttribute("href", "?view=desktop");
+  expect(guide.getByRole("link", { name: "check the ISO download" })).toHaveAttribute("href", "#download");
+  expect(guide.getByRole("link", { name: "open the GNOME mission guide" })).toHaveAttribute(
     "href", expect.stringContaining("/os/live/README.md#private-gnome-missions"),
   );
 });

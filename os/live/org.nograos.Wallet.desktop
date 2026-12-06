@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NograOS Wallet
+Comment=Manage a local wallet and review Treasury decisions
+Exec=/usr/bin/python3 -B /usr/local/lib/nogra/mission_view.py --wallet
+Icon=changes-prevent-symbolic
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=org.nograos.Wallet

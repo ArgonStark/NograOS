@@ -10,6 +10,12 @@ node packages/identity/example.ts worker.example.eth 1
 
 The fixture returns `worker.example.eth`, chain ID `1`, resolver `0x1111111111111111111111111111111111111111`, the context `NograOS fixture worker for metered jobs.`, and endpoint `https://worker.example.com/a2a`.
 
+## Native ENS registration preflight
+
+In GNOME, open **Missions → Identity → Check a new .eth name**. Select a normalized parent name, a public EVM recipient address and a term. The address can be entered directly or inspected from the local Wallet. The recipient address stays local. The bridge checks availability, the registrar, the registry and the exact USDC base and premium against one canonical Ethereum Mainnet block. The price is a time-bound observation. [ENS deployment addresses](https://docs.ens.domains/learn/deployments/) · [ETH Registrar pricing and registration](https://docs.ens.domains/ensv2/eth-registrar/)
+
+The next owner-approved flow must keep the commitment secret locally, reconcile the confirmed receipt to the exact commitment using `commitmentAt`, and retest chain, availability, USDC price and allowance before the reveal. Use the canonical commitment block time and the registrar's current limits. The reveal can occur at or after the minimum age and before the maximum age. After a successful reveal, verify the expected registration recipient against the registry in a canonical block. Signature approval and broadcasting are separate from the desktop read-only check. [ETH Registrar contract](https://github.com/ensdomains/contracts-v2/blob/241fa261ebece028d908610f7c1a306efa947a89/contracts/src/registrar/ETHRegistrar.sol)
+
 ## Ethereum mainnet
 
 Set `ENS_RPC_URL` in the environment to your Ethereum mainnet JSON-RPC endpoint. Pass the ENS name as a positional argument or set `ENS_NAME`. The project demo needs a confirmed NograOS name with both `agent-context` and `agent-endpoint[a2a]` populated.

@@ -1,6 +1,6 @@
 # NograOS live desktop
 
-The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake records a local sample quote in SQLite. Open **NograOS Mission Control** from Activities to inspect the sample through the local read-only runtime. The guest can run this flow offline.
+The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake records a local sample quote in SQLite. Open **NograOS Browser Sample** from Activities to inspect the sample through the local read-only runtime. The guest can run this flow offline.
 
 Open **NograOS New Mission Quote** from Activities to quote one document of your own. Enter the question, document text, maximum price in tinybar and delivery window, then select **Get quote**. The Rust intake saves the question, document and Guard decision in your account's `$XDG_STATE_HOME/nograos/desktop-missions/orders.sqlite3` (by default under `~/.local/state`). Select **Open in Mission Control** to inspect the saved decision. Keep the form open while using its read-only viewer. Each new form gets a new order ID. This step requests a quote and incurs no charge. State on a live session lasts for the lifetime of its writable storage.
 
@@ -21,11 +21,13 @@ Boot the live entry. In the serial terminal, check the sample order ID, the quot
 
 In a new GNOME session, check the NograOS wallpaper under Appearance and the Start, Missions, Agent Terminal and Inference Market launchers in the Activities dash. Fresh sessions default to dark appearance. Both wallpapers follow the appearance selected in GNOME. Inspect the defaults with `gsettings get org.gnome.desktop.interface color-scheme`, `gsettings get org.gnome.desktop.background picture-uri`, `gsettings get org.gnome.desktop.background picture-uri-dark` and `gsettings get org.gnome.shell favorite-apps`.
 
+New images built with the NograOS menu hook offer **NograOS Live**, **NograOS Live (safe graphics)** and **Install NograOS (manual)** in BIOS and UEFI. Live starts after eight seconds unless you choose another entry. Safe graphics adds `nomodeset`. The interactive Debian Installer retains graphical, text, speech, expert and rescue choices. The build checks the generated menus and referenced files before producing the ISO checksum. The next image requires independent VM tests for the menu choices and an interactive install to a disposable disk. [Debian Live boot menus](https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-binary.en.html)
+
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual/the-basics.en.html)
 
 On a build host without Node.js, run `npm ci && npm run build` in `apps/mission-control` on a machine with the same source revision. Pass the resulting dist directory as the second argument to `build.sh`.
 
-For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample quote and the local Mission Control HTTP readiness marker, saves the serial log and captures the VM display. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
+For a headless boot test, use the repository's `os/live/test-boot.py ISO NEW_EVIDENCE_DIRECTORY` with Python 3 and QEMU on the build host. It boots a diskless guest, waits up to 15 minutes for the sample quote and the local Mission Control HTTP readiness marker, saves the serial log and captures the VM display. Add `--wait-for-menu-default` to test the automatic Live choice on images built with the menu hook. Inspect the screenshot before recording a successful graphical boot. The default test uses PC BIOS. To exercise UEFI with OVMF, supply its code image and matching variable-store template. The test copies the template to a temporary file before booting.
 
     os/live/test-boot.py --uefi /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd IMAGE.iso NEW_EVIDENCE_DIRECTORY
 
@@ -60,7 +62,7 @@ The image SHA-256 is `a104062eb47716c70ce88ed745967e42ce8cb5aff126fcea86e16518de
 
 Open **NograOS Start** from Activities to check the private supervisor socket and the configured loopback model separately. Use **Open Missions** to inspect saved missions, or **Open Nogra Shell** to use the terminal. The [public Download page](https://nograos.com/#download) identifies the published ISO and its boot report. The [browser desktop](https://nograos.com/?view=desktop) uses its own sample inputs and results.
 
-In **NograOS Missions**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
+In **NograOS Mission Control**, choose **New mission** and enter a goal. Select the permitted tools. Document summary requires an explicit UTF-8 attachment. **Create** saves the goal and grants to the private supervisor. **Run / resume** starts the selected mission or continues an interrupted run. While the mission is active, the window refreshes its snapshot. **Cancel mission** revokes further work and displays the supervisor's recorded state.
 
 For a first Disk + Note mission, attach a short UTF-8 note and grant only **Disk** and **Document summary**. The Shell example creates a disposable note, saves the mission ID and opens that exact record in the native viewer.
 
@@ -151,6 +153,54 @@ Open **NograOS Inference Market** from GNOME Applications. It reads the service 
 
 The shared buyer client generates the order ID and a fresh per-order bearer. It keeps the session and workload in owner-only files under `$XDG_STATE_HOME/nograos/market-orders` (default `~/.local/state/nograos/market-orders`). **Retry last saved request** reuses the saved workload, ID and credential, including after reopening the application.
 
-The image installs Debian's `nodejs` runtime. The image build compiles the unsigned buyer and the read-only HOL search CLI from their original sources. Both run on the image's existing Node runtime. The HOL bundle is installed beside the private owner socket handler. For an offline builder, prepare both artifacts with `npm ci`, `npm run build` and `npm run build:native-buyer` in `apps/mission-control`, then pass `dist` and `native-dist` as the second and third arguments to `os/live/build.sh`. To exercise only the installed market, run `os/live/install-inference-market.sh SOURCE_ROOT TEMP_STAGE NATIVE_BUYER_DIST` and `xvfb-run -a python3 os/live/test-inference-market.py TEMP_STAGE` on Debian with GTK 3 and Node 20 or later. Adding `--live-quote` submits the documented synthetic question once to the public quote pilot.
+Select **text-inference** for an economic mission. It measures the exact prompt on the pinned local Qwen slot and reserves the chosen output budget before local execution. The mission records its route, usage, output digest and external spend. If the local slot is unavailable, the optional supplier quote sends the prompt to the v2 inference gateway only for the current authorized call. This pilot offers unsigned quotes for up to 128 UTF-8 bytes and 32 output tokens. A retry sends the saved prompt again only after confirmation and preserves the original order and bearer. When its quote expires, create a new mission to get a new price.
 
-In the installed **NograOS Inference Market**, select **text-inference** to send a prompt to the dedicated local Qwen3.5-2B slot. Set the output token limit and choose **Run on this device**. The result includes generated text, token usage and elapsed time. The prompt stays on the device. The separate **evidence-extraction** form requests a public price in tinybar.
+From a terminal, send the prompt through stdin. Use the mission ID from the first line to recover the result or retry. `--allow-quote` authorizes sharing the prompt for that invocation. Local execution uses the loopback model port selected by `NOGRA_AGENT_MODEL_PORT` (default 8080).
+
+```sh
+printf '%s\n' 'Summarize this release in one sentence.' | nogra-market mission --max-output-tokens 24
+nogra-market mission --id "$mission_id"
+```
+
+The image installs Debian's `nodejs` runtime. The image build compiles the unsigned buyer, read-only HOL search CLI, encrypted Wallet helper and ENS registration preflight from their original sources for Node 20. The HOL, Wallet and ENS bundles are installed beside the private owner socket handler. For an offline builder, prepare both artifact directories with `npm ci`, `npm run build` and `npm run build:native-buyer` in `apps/mission-control`, then pass `dist` and `native-dist` as the second and third arguments to `os/live/build.sh`. For the native Treasury transaction helper, install the locked payments dependencies with `npm ci --prefix packages/payments --ignore-scripts` from the repository root and run `npm --prefix apps/mission-control run build:native-treasury`. The normal image build includes it. A prebuilt directory with just the buyer bundle gives the installed image a read-only Treasury preview. To exercise only the installed market, run `os/live/install-inference-market.sh SOURCE_ROOT TEMP_STAGE NATIVE_BUYER_DIST` and `xvfb-run -a python3 os/live/test-inference-market.py TEMP_STAGE` on Debian with GTK 3 and Node 20 or later. Adding `--live-quote` submits the documented synthetic question once to the public quote pilot.
+
+## Native Wallet and ENS
+
+In GNOME, open **Missions → Wallet → Create local wallet**. Confirm and enter a passphrase twice to create a private encrypted key under `$XDG_STATE_HOME/nograos/wallet` or the default user state directory. The passphrase travels only over the local helper's stdin. Later opens display a public EVM address with the key locked. Account registration, funding, recovery and transaction signing are separate actions. To connect an existing single-key Hedera Mainnet ECDSA account, choose **Missions → Wallet → Connect Hedera account** and enter its numeric account ID, 64-digit hexadecimal key, and a new local passphrase in the native dialog. **Restore encrypted wallet** imports a NograOS encrypted backup. The installed helper checks the derived public key against Hedera Mirror before storing it. The attached account reopens locked and its encrypted file is separate from the local EVM key. In **Treasury**, enter a HBAR ceiling and preview the decision for the attached account. An eligible swap opens an owner confirmation with the principal, fee cap, minimum output and recipient. Enter the displayed phrase and the local wallet passphrase to allow one re-quoted and simulated SaucerSwap transaction within those terms. After submission, **Check saved receipt** checks the same transaction against Hedera Mirror and shows its HashScan link when available.
+
+Run `python3 -B -m unittest discover -s os/live -p test_wallet_view.py` after building the helper to verify the local bridge with disposable state and synthetic inputs.
+
+In **Missions → Identity**, choose **Check a new .eth name**. Enter a public recipient address or use the locked local Wallet's public address. The preflight reads current Ethereum Mainnet availability and the registration price at a pinned block. It prepares no registration transaction. Ownership, commit, reveal and live registration require separate evidence and owner action.
+
+## Record the installed GNOME acceptance check
+
+This captures the offline desktop acceptance mission. The product demo requires a separate recording of the economic mission.
+
+Use a new offline QA VM installed from the exact accepted ISO. Boot its test disk after removing the installer ISO. Keep QEMU's display and monitor local and use `-nic none`. Use a fresh GNOME test account and synthetic inputs during capture. Set the display to at least 1280×800 so the graph, permissions and timeline fit. Retain the build provenance, ISO checksum and installed-disk acceptance privately.
+
+Add these arguments to the installed guest's QEMU invocation. The host paths should be in a private directory. The read-only share should contain only `test-native-missions.py` from the QA checkout.
+
+```sh
+-qmp "unix:$QA_DIR/monitor.sock,server=on,wait=off" \
+-device virtio-serial-pci \
+-chardev "file,id=nogra-capture,path=$QA_DIR/native-witness.jsonl" \
+-device "virtserialport,chardev=nogra-capture,name=org.nograos.qa.capture" \
+-virtfs "local,path=$QA_TOOLS,mount_tag=nogra-qa,security_model=none,readonly=on"
+```
+
+Generate a fresh 24-character hexadecimal capture nonce with `openssl rand -hex 12`. Run the following on the host after guest boot, with the full accepted source commit and SHA-256 from the exact ISO build. Wait for the recorder's ready message.
+
+```sh
+python3 -B os/live/record-native-demo.py "$ISO" "$QA_DIR/native-capture" \
+  --qmp "$QA_DIR/monitor.sock" --witness "$QA_DIR/native-witness.jsonl" \
+  --source "$ISO_SOURCE" --sha256 "$ISO_SHA256" --version "$ISO_VERSION" --nonce "$CAPTURE_NONCE"
+```
+
+In the disposable GNOME session, use its guest administrator to mount `nogra-qa` read-only under `/mnt/nogra-qa` (`mount -t 9p -o ro,trans=virtio nogra-qa /mnt/nogra-qa`). Give the QA user write access to this run's dedicated virtio capture device with `chown "$QA_UID" "$(readlink -f /dev/virtio-ports/org.nograos.qa.capture)"` from an authorized guest shell, with `QA_UID` set to the QA user's numeric UID. Then run the probe from a GNOME terminal **as the QA user** on the active display, with the same nonce as the host. The fixture runs on guest loopback and exercises the real installed Shell, supervisor, GTK graph, stored results and timeline.
+
+```sh
+NOGRA_DISPOSABLE_DEBIAN_QA=1 NOGRA_NATIVE_DEMO_NONCE="$CAPTURE_NONCE" \
+  python3 -B /mnt/nogra-qa/test-native-missions.py
+```
+
+Check for the `acceptance` marker and inspect both screenshots for the expected mission ID, statuses and guest display boundaries. The host tool makes `nativeDemoCapture.json` only after receiving both screenshots and the final acceptance marker. Its own output records the accepted ISO checksum, git source, mission ID and each PNG checksum. Follow [the recording attachment steps](../../deploy/web/README.md#native-gnome-demo-recording) after review.

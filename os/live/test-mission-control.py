@@ -41,6 +41,12 @@ def main():
         launcher.read(root / "usr/share/applications/nogra-mission-control.desktop")
         command, launch_url = shlex.split(launcher["Desktop Entry"]["Exec"])
         assert (command, launch_url) == ("xdg-open", "http://127.0.0.1:8765/?order=sample-001")
+        assert launcher["Desktop Entry"]["Name"] == "NograOS Browser Sample"
+        native = configparser.ConfigParser(interpolation=None)
+        native.read(root / "usr/share/applications/nogra-mission-view.desktop")
+        entry = native["Desktop Entry"]
+        assert entry["Name"] == "NograOS Mission Control"
+        assert shlex.split(entry["Exec"]) == ["/usr/bin/python3", "-B", "/usr/local/lib/nogra/mission_view.py"]
         units = root / "etc/systemd/system"
         assert (units / "multi-user.target.wants/nogra-mission-control.service").resolve() == (
             units / "nogra-mission-control.service"

@@ -1,0 +1,13 @@
+{
+  "source": "mainnet_read_only",
+  "block": 103165529,
+  "decision": "hold",
+  "market_posture": "cautious",
+  "source_count": 12,
+  "reasons": [
+    "deferred_by_market_events",
+    "hbar_reserve_floor",
+    "usdc_not_associated"
+  ],
+  "evidence_sha256": "789127d5c6d9c735562c22457fada725846d62ac805ef2312edbf9523cabd4c2"
+}

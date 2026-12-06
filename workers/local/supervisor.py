@@ -573,6 +573,7 @@ def dispatch(request):
               "mission.budget": {"mission_id"},
               "sentinel.arm": {"mission_id"}, "sentinel.status": {"mission_id"}, "sentinel.tick": set(),
               "tools.list": set(), "model.status": {"output_tokens", "context", "prompt_tokens"},
+              "collaboration.local": {"phase", "text"},
               "memory.search": {"query","scope","mission_id"},
               "memory.forget": {"source","mission_id"}}
     if not isinstance(method, str):
@@ -589,6 +590,10 @@ def dispatch(request):
     if method == "model.status":
         return model_context.owner_status(request.get("output_tokens", terminal.MODEL_OUTPUT_TOKENS),
                                           request.get("context"), request.get("prompt_tokens", 0))
+    if method == "collaboration.local":
+        from external_review import measured_local_text
+
+        return measured_local_text(request.get("phase"), request.get("text"))
     if method == "memory.forget":
         return mission_memory.forget(request.get("source"), request.get("mission_id"))
     if method == "memory.search":

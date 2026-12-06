@@ -1,11 +1,37 @@
 #!/usr/bin/env python3
 """Check the Mission Control release input before copying it into the live filesystem."""
 import filecmp
+import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
 import sys
+
+
+def recording_frames(src):
+    base = src / "apps/mission-control/src"
+    manifest_path = base / "nativeDemoCapture.json"
+    if not manifest_path.is_file():
+        return {}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest is None:
+        return {}
+    if not isinstance(manifest, dict) or not re.fullmatch(r"[a-f0-9]{40}", str(manifest.get("source"))):
+        raise ValueError("Invalid native GNOME recording source")
+    frames = manifest.get("frames")
+    if not isinstance(frames, list) or len(frames) != 2:
+        raise ValueError("Invalid native GNOME recording frames")
+    allowed = {}
+    for frame, scene in zip(frames, ("running", "completed")):
+        stem = f"gnome-{manifest['source'][:7]}-{scene}"
+        if not isinstance(frame, dict) or frame.get("file") != f"{stem}.png" or frame.get("scene") != scene:
+            raise ValueError("Invalid native GNOME recording filename")
+        image = base / "media/native-demo" / frame["file"]
+        if image.is_symlink() or not image.is_file() or hashlib.sha256(image.read_bytes()).hexdigest() != frame.get("sha256"):
+            raise ValueError("Native GNOME recording checksum mismatch")
+        allowed[stem] = image
+    return allowed
 
 
 def stage(src, dist, target):
@@ -14,12 +40,13 @@ def stage(src, dist, target):
     fonts = src / "apps/mission-control/public/fonts"
     for font in [fonts / "OFL.txt", fonts / "Inter-OFL.txt", *fonts.glob("*.woff2")]:
         public[Path("fonts") / font.name] = font
-    # Brand files: the page logo and the favicon. They ship from the app's public/ folder.
     app_public = src / "apps/mission-control/public"
-    for name in ("brand/nogra-mark.svg", "favicon.svg", "favicon-32.png"):
+    for name in ("brand/nogra-mark.svg", "favicon.svg", "favicon-32.png",
+                 "market/hosted-models.json", "releases/rc9-01085d2.md"):
         public[Path(name)] = app_public / name
     directories = {Path("assets"), *(parent for path in public for parent in path.parents)}
 
+    recorded = recording_frames(src)
     files = []
 
     def visit(directory):
@@ -31,6 +58,9 @@ def stage(src, dist, target):
                 visit(path)
             elif path.is_file() and (name == Path("index.html") or
                     re.fullmatch(r"assets/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.(?:js|css)", name.as_posix())):
+                files.append(name)
+            elif (frame := re.fullmatch(r"assets/(gnome-[a-f0-9]{7}-(?:running|completed))-[A-Za-z0-9_-]{8}\.png", name.as_posix())) \
+                    and frame.group(1) in recorded and path.is_file() and filecmp.cmp(path, recorded[frame.group(1)], shallow=False):
                 files.append(name)
             elif name in public and path.is_file() and filecmp.cmp(path, public[name], shallow=False):
                 files.append(name)
