@@ -1,5 +1,8 @@
 # NograOS live desktop
 
+For new source builds, [the OS version](../VERSION) becomes the ISO application identifier (for example, `NograOS 0.9.0-rc.9`) and is installed at `/usr/share/nogra/os-version`. To verify the published RC9 image, compare its checksum with the [RC9 build record](../../apps/mission-control/public/releases/rc9-01085d2.md).
+
+
 The live desktop uses GNOME with GDM on Debian 13 amd64. At boot the Rust intake records a local sample quote in SQLite. Open **NograOS Browser Sample** from Activities to inspect the sample through the local read-only runtime. The guest can run this flow offline.
 
 Open **NograOS New Mission Quote** from Activities to quote one document of your own. Enter the question, document text, maximum price in tinybar and delivery window, then select **Get quote**. The Rust intake saves the question, document and Guard decision in your account's `$XDG_STATE_HOME/nograos/desktop-missions/orders.sqlite3` (by default under `~/.local/state`). Select **Open in Mission Control** to inspect the saved decision. Keep the form open while using its read-only viewer. Each new form gets a new order ID. This step requests a quote and incurs no charge. State on a live session lasts for the lifetime of its writable storage.

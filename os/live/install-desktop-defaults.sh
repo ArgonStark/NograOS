@@ -16,7 +16,8 @@ schemas=$share/glib-2.0/schemas
 hooks=$config/hooks/normal
 shell_extension=nogra-shell@nograos.com
 shell_dir=$share/gnome-shell/extensions/$shell_extension
-install -d "$backgrounds" "$icons" "$wallpapers" "$schemas" "$hooks" "$shell_dir"
+install -d "$share/nogra" "$backgrounds" "$icons" "$wallpapers" "$schemas" "$hooks" "$shell_dir"
+install -m 644 "$1/os/VERSION" "$share/nogra/os-version"
 install -m 644 "$assets/nogra-light.svg" "$assets/nogra-dark.svg" "$assets/nogra-orbit.jpg" "$backgrounds/"
 install -m 644 "$assets/nogra-os.svg" "$icons/"
 install -m 644 "$assets/nogra-wallpapers.xml" "$wallpapers/"

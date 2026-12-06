@@ -19,6 +19,7 @@ for tool in cargo cc lb sudo sha256sum python3; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
 src=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+os_version=$(cat "$src/os/VERSION")
 web="$src/apps/mission-control"
 if [ "$#" -ge 2 ]; then
     web_dist=$(CDPATH= cd -- "$2" && pwd)
@@ -53,7 +54,7 @@ lb config --ignore-system-defaults --distribution trixie --architectures amd64 \
     --parent-mirror-debian-installer "$mirror" --mirror-debian-installer "$mirror" \
     --debian-installer live --debian-installer-gui true \
     --binary-image iso-hybrid --bootloaders "syslinux grub-efi" \
-    --archive-areas "main non-free-firmware" --iso-application NograOS \
+    --archive-areas "main non-free-firmware" --iso-application "NograOS $os_version" \
     --iso-volume NOGRAOS_LIVE --iso-publisher "NograOS team" \
     --bootappend-live "boot=live components hostname=nogra-live console=tty0 console=ttyS0,115200" \
     --bootappend-live-failsafe "boot=live components hostname=nogra-live nomodeset console=tty0 console=ttyS0,115200"
