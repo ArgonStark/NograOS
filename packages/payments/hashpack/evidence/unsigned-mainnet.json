@@ -1,0 +1,140 @@
+{
+  "kind": "read_only_mainnet_model_and_simulation",
+  "network": "hedera:mainnet",
+  "model": "nogra-local",
+  "model_input_sha256": "1bb9b54037b6ac92ad13d27ee4ae5421469a590c3cf40d2efdc047f5f05146ce",
+  "model_choice": {
+    "choice": "ALLOCATE_3100000000",
+    "primary_reason": "fund_working_capital",
+    "reason": "Fund the USDC operating reserve. With 31 HBAR allocated, the execution guard selects saucerswap-v2 for at least 1.509296 USDC. At the maximum network fee the wallet retains 24.17968253 HBAR against its 10 HBAR floor."
+  },
+  "block": {
+    "number": 103194077,
+    "hash": "0x6210484e519ba8b346e3b766b5ee8073bf92dbe7bd42bc69465cd9108ce7b75c238c7c30078b109054d4bd9e82912398",
+    "timestamp": "1796554846.311642592"
+  },
+  "model_context": {
+    "cash_now_HBAR": 56.17968253,
+    "goal_USDC": 1.5,
+    "usdc_now": 0,
+    "required_cash_left_HBAR": 10,
+    "market": "cautious",
+    "spend_limit_HBAR": 32,
+    "slippage_cap_bps": 25,
+    "HOLD": {
+      "cash_left_HBAR": 56.17968253,
+      "USDC_after": 0,
+      "network_fee_HBAR": 0
+    },
+    "choices": [
+      {
+        "choice": "ALLOCATE_3100000000",
+        "amount_HBAR": 31,
+        "protected_USDC": 1.509296,
+        "after_fee_cap_HBAR": 24.17968253,
+        "estimated_fee_HBAR": 0.4524,
+        "eligible_venues": [
+          {
+            "name": "saucerswap-v2",
+            "protected_USDC": 1.509296,
+            "impact_bps": 0
+          },
+          {
+            "name": "saucerswap-v1",
+            "protected_USDC": 1.505497,
+            "impact_bps": 1
+          }
+        ]
+      }
+    ],
+    "excluded": [
+      {
+        "venue": "saucerswap-v1",
+        "amount_HBAR": 10,
+        "reasons": [
+          "target_shortfall",
+          "net_below_floor"
+        ]
+      },
+      {
+        "venue": "saucerswap-v2",
+        "amount_HBAR": 10,
+        "reasons": [
+          "target_shortfall",
+          "net_below_floor"
+        ]
+      },
+      {
+        "venue": "saucerswap-v1",
+        "amount_HBAR": 20,
+        "reasons": [
+          "target_shortfall",
+          "policy_limits_met"
+        ]
+      },
+      {
+        "venue": "saucerswap-v2",
+        "amount_HBAR": 20,
+        "reasons": [
+          "target_shortfall",
+          "policy_limits_met"
+        ]
+      },
+      {
+        "venue": "bonzo_supply_hbar",
+        "amount_HBAR": null,
+        "reasons": [
+          "reserve_frozen"
+        ]
+      }
+    ]
+  },
+  "decision_evidence_sha256": "8c4baad059a061c527cbdca9901a735f1cbbccd58a5bf67bb23f1e7aa3e8b709",
+  "intent": {
+    "scope": "mainnet_read_only",
+    "action": "swap_exact_hbar_for_usdc",
+    "venue": "saucerswap-v2",
+    "network": "hedera:mainnet",
+    "router": "0.0.3949434",
+    "pool": "0xc5b707348da504e9be1bd4e21525459830e7b11d",
+    "input_asset": "0.0.0",
+    "output_asset": "0.0.456858",
+    "amount_in_tinybar": "3100000000",
+    "maximum_network_fee_tinybar": "100000000",
+    "maximum_total_debit_tinybar": "3200000000",
+    "minimum_out_usdc_atomic": "1509296",
+    "recipient": "0.0.10976483",
+    "deadline_unix_s": 1796554876,
+    "quote_block_hash": "0x6210484e519ba8b346e3b766b5ee8073bf92dbe7bd42bc69465cd9108ce7b75c238c7c30078b109054d4bd9e82912398",
+    "payer_account": "0.0.10976483",
+    "recipient_evm": "0xba352eb479b3daa58a84fb3dbc1a2d1068b540e3"
+  },
+  "preflight": {
+    "kind": "unsigned_read_only_preflight",
+    "model_block": 103194077,
+    "block": 103194083,
+    "method": "hedera_signTransaction",
+    "account": "hedera:mainnet:0.0.10976483",
+    "simulation": {
+      "ok": true,
+      "amount_out_usdc_atomic": "1513078"
+    },
+    "minimum_atomic": "1511187",
+    "router": "0.0.3949434",
+    "wallet_review_seconds": 95,
+    "broadcast_guard_block": 103194085,
+    "broadcast_guard_floor": "1509296",
+    "broadcast_guard_simulation": {
+      "ok": true,
+      "amount_out_usdc_atomic": "1513078"
+    },
+    "mainnet_broadcast": false
+  },
+  "association": {
+    "network": "hedera:mainnet",
+    "transaction_id": "0.0.10976483-1796554260-396599310",
+    "status": "SUCCESS",
+    "charged_fee_tinybar": "102639194",
+    "consensus_timestamp": "1796554267.143478398"
+  }
+}
