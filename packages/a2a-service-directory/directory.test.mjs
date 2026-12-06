@@ -93,6 +93,7 @@ test('an independent SDK client discovers the skill and receives the canonical s
   const client = await new ClientFactory().createFromUrl(origin);
   const card = await client.getAgentCard();
   assert.deepEqual(card.skills.map(skill => skill.id), ['list-available-services']);
+  assert.deepEqual(card.skills[0].examples, ['list available services', 'list marketplace offers']);
   const reply = await client.sendMessage(SendMessageRequest.fromJSON({
     message: query, configuration: { acceptedOutputModes: ['application/json'] },
   }));
@@ -106,6 +107,27 @@ test('an independent SDK client discovers the skill and receives the canonical s
   assert.deepEqual(ids, ['evidence-extraction', 'csv-to-records', 'text-inference']);
   const buy = SendMessageRequest.fromJSON({ message: { ...query, messageId: 'buy-1', parts: [{ text: 'buy csv-to-records' }] } });
   await assert.rejects(client.sendMessage(buy), { envelopeCode: -32004 });
+});
+
+test('a standard SDK client discovers live offer URLs without confusing availability or networks', async () => {
+  const client = await new ClientFactory().createFromUrl(origin);
+  const request = SendMessageRequest.fromJSON({
+    message: { ...query, messageId: 'market-1', parts: [{ text: 'List marketplace offers' }] },
+  });
+  const reply = Message.toJSON(await client.sendMessage(request));
+  assert.deepEqual(reply.parts, [{
+    mediaType: 'application/json',
+    data: {
+      version: 1,
+      buyer_guide: origin + '/?view=market&catalog=buyers',
+      offers: [
+        { id: 'hosted-text-inference', network: 'hedera:mainnet', kind: 'text-inference',
+          offer_url: origin + '/api/mainnet/inference/offer', availability: 'check_offer' },
+        { id: 'json-normalize', network: 'hedera:testnet', kind: 'json-normalize',
+          offer_url: origin + '/api/testnet/json/offer', availability: 'check_offer' },
+      ],
+    },
+  }]);
 });
 
 test('the documented smoke client reports the catalog purchase flags', async () => {
