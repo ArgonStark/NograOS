@@ -18,6 +18,22 @@ def store(name, data):
     temporary.replace(ROOT / name)
 
 
+def should_collect(history, now):
+    if not history:
+        return True
+    latest = history[-1]
+    if latest.get("status") == "verified":
+        # Preserve half the short quote window for acquisition and remote verification.
+        return latest.get("valid_until_ms", 0) <= (now + 15) * 1000
+    failures = 0
+    for entry in reversed(history):
+        if entry.get("status") != "unavailable":
+            break
+        failures += 1
+    wait = min(120, 15 * 2 ** min(3, max(0, failures - 1)))
+    return now >= latest["finished_unix_s"] + wait
+
+
 def main():
     node, account, source_ip, host_key_alias, destination = sys.argv[1:]
     with (ROOT / "publisher.lock").open("a") as lock:
@@ -26,9 +42,13 @@ def main():
         except BlockingIOError:
             return
         started = int(time.time())
-        record = {"started_unix_s": started, "status": "unavailable"}
+        history = ROOT / "history.json"
+        saved = json.loads(history.read_bytes())[-11:] if history.exists() else []
+        if not should_collect(saved, time.time()):
+            return
+        record = {"started_unix_s": started, "status": "unavailable", "stage": "public_observation"}
         try:
-            checked = subprocess.run([node, ROOT / "leader-observer.mjs", "collect", account],
+            checked = subprocess.run([node, ROOT / "leader-observer.mjs", "collect", account, ROOT / "last-snapshot.json"],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=70,
                                      env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"})
             packet = json.loads(checked.stdout)
@@ -45,6 +65,7 @@ cat > "$partial"
 mv "$partial" input.json
 systemctl --user start nogra-treasury-observer.service
 cat state/last-verified.json"""
+            record["stage"] = "remote_review"
             reply = subprocess.run(["/usr/bin/ssh", "-b", source_ip, "-o", "HostKeyAlias=" + host_key_alias,
                                     "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=6",
                                     "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", destination, command],
@@ -56,17 +77,18 @@ cat state/last-verified.json"""
                     or review["approval_status"] != "observation_only" or review["account"] != account
                     or review["valid_until_unix_ms"] <= time.time()*1000):
                 raise ValueError("Physical review mismatched or expired")
+            record["stage"] = "independent_verification"
             store("evidence.json", json.dumps(ev, ensure_ascii=False).encode())
             subprocess.run([node, ROOT / "verify-leader-treasury.mjs", ROOT / "evidence.json", account],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=5)
             store("last-snapshot.json", checked.stdout)
             store("last-verified.json", reply.stdout)
-            record.update(status="verified", block=ev["report"]["block"]["number"], decision=review["decision"],
+            del record["stage"]
+            record.update(status="verified", valid_until_ms=review["valid_until_unix_ms"],
+                          events_scanned_at=packet["value"]["events"]["scanned_at"], block=ev["report"]["block"]["number"], decision=review["decision"],
                           evidence_sha256=review["evidence_sha256"], snapshot_sha256=packet["sha256"])
         finally:
             record["finished_unix_s"] = int(time.time())
-            history = ROOT / "history.json"
-            saved = json.loads(history.read_bytes())[-11:] if history.exists() else []
             store("history.json", json.dumps([*saved, record]).encode())
 
 

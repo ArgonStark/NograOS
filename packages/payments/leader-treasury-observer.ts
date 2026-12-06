@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { isCanonicalAccountId } from './account-key.ts';
 import { decideTreasury, explain, sha256, tightenPolicy, verifyEvidence } from './treasury-agent.ts';
 import { readPolicy } from './treasury-decision.ts';
+import { previousEvents } from './treasury-events-cache.ts';
 import { scanMarketEvents } from './treasury-events.ts';
 import { observeTreasury } from './treasury-observer.ts';
 import example from './examples/treasury-agent-policy.example.json' with { type: 'json' };
@@ -13,9 +14,10 @@ function terms(account: string) {
 }
 const amounts = ['1000000000', '2000000000'];
 const target = '1500000';
-async function collect(account: string) {
+async function collect(account: string, previous?: string) {
   const policy = terms(account);
-  const events = await scanMarketEvents(Date.now());
+  const cached = previous && previousEvents(previous, account, Date.now());
+  const events = cached || await scanMarketEvents(Date.now());
   const limits = tightenPolicy(policy, events);
   const observation = await observeTreasury(account, amounts, undefined, fetch, 8000, {
     targetUsdcAtomic: target,
@@ -81,8 +83,8 @@ function review(account: string, input: Snapshot, now: number) {
 }
 const [mode, account, input, out, ...extra] = process.argv.slice(2);
 try {
-  if (mode === 'collect' && account && input === undefined) {
-    console.log(JSON.stringify(await collect(account)));
+  if (mode === 'collect' && account && out === undefined && !extra.length) {
+    console.log(JSON.stringify(await collect(account, input)));
   } else if (mode === 'review' && account && input && out && !extra.length) {
     mkdirSync(out, { mode: 0o700, recursive: true });
     const result = review(account, safeRead(input, 1536 * 1024), Date.now());
