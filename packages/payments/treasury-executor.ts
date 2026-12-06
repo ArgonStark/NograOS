@@ -139,7 +139,7 @@ async function currentMarket(evidence: Evidence, calendar?: string) {
 
 // Re-decide with the approved policy and size; the fresh quote may only tighten the approved minimum.
 export function freshIntent(approval: Approval, evidence: Evidence, observation: TreasuryObservation, nowMs: number,
-  events: MarketEvents | null = null) {
+  events: MarketEvents | null = null, retainApprovedMinimum = false) {
   if (nowMs >= approval.expires_at_unix_s * 1000) fail('approval_expired');
   checkCalendar(evidence.report.market_events, events);
   const target = approvedTarget(evidence);
@@ -156,12 +156,22 @@ export function freshIntent(approval: Approval, evidence: Evidence, observation:
   if (intent.recipient_evm !== approval.recipient_evm || intent.router !== approval.router ||
       intent.amount_in_tinybar !== approval.amount_in_tinybar) fail('route_changed');
   if (BigInt(intent.maximum_total_debit_tinybar) > BigInt(approval.maximum_total_debit_tinybar)) fail('spend_above_approval');
-  if (BigInt(intent.minimum_out_usdc_atomic) < BigInt(approval.minimum_out_usdc_atomic)) fail('price_below_approval');
+  let protectedMinimum = intent.minimum_out_usdc_atomic;
+  if (BigInt(protectedMinimum) < BigInt(approval.minimum_out_usdc_atomic)) {
+    const candidate = report.options.find(option => 'venue' in option && option.venue === venue &&
+      'amount_in_tinybar' in option && option.amount_in_tinybar === approval.amount_in_tinybar);
+    const estimate = candidate && 'estimate' in candidate ? candidate.estimate : null;
+    if (!retainApprovedMinimum || !estimate || BigInt(estimate.quoted_out_usdc_atomic) < BigInt(approval.minimum_out_usdc_atomic)) {
+      fail('price_below_approval');
+    }
+    // A wallet path may keep the full original financial floor and simulate the exact stricter calldata.
+    protectedMinimum = approval.minimum_out_usdc_atomic;
+  }
   const eventDeadline = events?.posture.execute_before?.starts_at;
   const deadline = Math.min(intent.deadline_unix_s, approval.expires_at_unix_s,
     eventDeadline ? Math.floor(Date.parse(eventDeadline) / 1000) : Infinity);
   if (!Number.isSafeInteger(deadline) || nowMs >= deadline * 1000) fail('swap_deadline_passed');
-  return { intent: { ...intent, deadline_unix_s: deadline }, report };
+  return { intent: { ...intent, minimum_out_usdc_atomic: protectedMinimum, deadline_unix_s: deadline }, report };
 }
 
 const word = (value: bigint | string) => BigInt(value).toString(16).padStart(64, '0');

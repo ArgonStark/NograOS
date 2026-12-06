@@ -117,7 +117,7 @@ export async function execute(model, client, session, onState) {
     Math.floor(Date.now() / 1000),
   );
   const { observation, events } = await collectOne(approval.amount_in_tinybar);
-  const { intent, report } = freshIntent(approval, evidence, observation, Date.now(), events);
+  const { intent, report } = freshIntent(approval, evidence, observation, Date.now(), events, true);
   if (intent.recipient_evm.toLowerCase() !== evm || BigInt(intent.minimum_out_usdc_atomic) < 1500000n)
     throw Error('Current terms fall below the owner mandate');
   const preparedAt = Date.now();
@@ -160,7 +160,7 @@ export async function execute(model, client, session, onState) {
   onState({ stage: 'rechecking', transaction_id: prepared.transaction_id });
   // No execution can occur on the stale pre-wallet quote. Fetch and simulate the signed data again.
   const last = await collectOne(approval.amount_in_tinybar);
-  const after = freshIntent(approval, evidence, last.observation, Date.now(), last.events);
+  const after = freshIntent(approval, evidence, last.observation, Date.now(), last.events, true);
   checkAggregate(prepared, last.observation.gas_price_tinybar);
   const actual = await simulateSwap(prepared, evm);
   checkAtBroadcast(prepared, after.intent, actual, last.events, Date.now());

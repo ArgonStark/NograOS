@@ -69,6 +69,9 @@ test('execution re-decides and may only tighten the approved bounds', async () =
   assert.notEqual(code(() => freshIntent(approval, evidence, lower as typeof observation, fixtureNow)), 'no_error');
   const tighter = { ...approval, minimum_out_usdc_atomic: '9919162' };
   assert.equal(code(() => freshIntent(tighter, evidence, observation, fixtureNow)), 'price_below_approval');
+  assert.equal(freshIntent(tighter, evidence, observation, fixtureNow, null, true).intent.minimum_out_usdc_atomic, '9919162');
+  const impossible = { ...approval, minimum_out_usdc_atomic: '9969007' };
+  assert.equal(code(() => freshIntent(impossible, evidence, observation, fixtureNow, null, true)), 'price_below_approval');
   const poorer = { ...observation, account: { ...(observation.account as object), hbar_tinybar: '1' } };
   assert.equal(code(() => freshIntent(approval, evidence, poorer as typeof observation, fixtureNow)), 'fresh_decision_hold');
 });
