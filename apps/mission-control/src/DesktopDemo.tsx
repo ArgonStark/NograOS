@@ -5,7 +5,9 @@ import result from "../../../contracts/examples/result.json";
 import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
 import NativeDemoRecording, { nativeRecording } from "./NativeDemoRecording";
-import LiveDesktop from "./LiveDesktop";
+import RecordedGuest from "./RecordedGuest";
+import MarketMission from "./MarketMission";
+import "./LiveDesktop.css";
 import EconomicTour from "./EconomicTour";
 import "./DesktopDemo.css";
 
@@ -159,10 +161,21 @@ function Sidebar({ step, open }: { step: number; open: (id: App) => void }) {
 type Point = { x: number; y: number };
 
 export default function DesktopDemo() {
-  const [view, setView] = useState<"live" | "tour" | "walkthrough" | "recording">(new URLSearchParams(location.search).get("mode") === "tour" ? "tour" : "live");
+  const [view, setView] = useState<"overview" | "tour" | "walkthrough" | "recording">(new URLSearchParams(location.search).get("mode") === "tour" ? "tour" : "overview");
   const walkthrough = () => setView("walkthrough");
   const recording = nativeRecording ? () => setView("recording") : undefined;
-  if (view === "live") return <LiveDesktop openTour={() => setView("tour")} />;
+  if (view === "overview") return <main className="live-desktop">
+    <header>
+      <a href="./" aria-label="NograOS home"><img src="/brand/nogra-mark.svg" width="32" height="32" alt="" />NograOS</a>
+      <nav aria-label="Desktop links"><a href="#market-mission">Run a market check</a><a href={publishedIso.url}>Download RC9</a></nav>
+    </header>
+    <div className="live-heading"><h1>NograOS GNOME desktop</h1><p>Explore Mission Control, the agent graph and a budgeted economic mission in RC9.</p></div>
+    <div className="desktop-workspace">
+      <div className="live-console"><RecordedGuest /></div>
+      <MarketMission />
+    </div>
+    <footer><button type="button" onClick={() => setView("tour")}>Open guided economic tour</button></footer>
+  </main>;
   if (view === "recording" && nativeRecording) {
     return <NativeDemoRecording recording={nativeRecording} openWalkthrough={walkthrough} />;
   }
