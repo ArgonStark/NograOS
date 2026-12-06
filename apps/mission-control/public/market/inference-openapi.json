@@ -345,7 +345,8 @@
           },
           "price_valid_until_unix_s": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "UTC Unix seconds. Zero means no usable price. Buy only when available is true and the deadline is in the future."
           }
         },
         "required": [
@@ -358,10 +359,27 @@
           "max_output_tokens",
           "available",
           "price_valid_until_unix_s"
-        ]
+        ],
+        "if": {
+          "properties": {
+            "available": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "price_basis"
+          ],
+          "properties": {
+            "price_valid_until_unix_s": {
+              "minimum": 1
+            }
+          }
+        }
       },
       "Offer": {
-        "description": "Read models[] for admitted terms. Top-level model fields describe only the first entry. If unavailable, the price and its validity do not authorize a payment.",
+        "description": "Read every entry in models[] independently. The top-level model fields describe only the first entry. An unavailable model may have a zero deadline and no price basis. Select an available entry with a future deadline and official exchange rate covering that deadline. When none qualify, refresh discovery before requesting a quote.",
         "allOf": [
           {
             "$ref": "#/components/schemas/ModelOffer"

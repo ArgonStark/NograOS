@@ -17,8 +17,8 @@ const formatLimit = (value: number | null) => value === null ? "—" : number.fo
 const typeLabel = (kind: string) => types[kind as keyof typeof types] ?? kind;
 
 type CatalogListing = MarketListing | HostedListing;
-function priceLabel(item: CatalogListing, offer?: Offer) {
-  if ("hosted" in item) return offer ? `${hbar(offer.amount)} · Available` : "Planned";
+function priceLabel(item: CatalogListing, offer?: Offer, admitted = false) {
+  if ("hosted" in item) return offer ? `${hbar(offer.amount)} · Available` : admitted ? "Temporarily unavailable" : "Planned";
   if (item.provider === "NograOS") return item.quoteLimits ? `${number.format(BigInt(item.quoteLimits.quote_amount_atomic))} tinybar` : item.quote ? "Dynamic quote · HBAR" : "Local execution";
   return item.price?.usd ? `$${item.price.usd} / ${item.price.unit}` : "Rate unlisted";
 }
@@ -28,10 +28,10 @@ function supplyLabel(item: MarketListing) {
   return item.quote ? "Quote pilot" : "Local runtime";
 }
 
-function ListingDetail({ item, active, offer }: { item: CatalogListing; active: boolean; offer?: Offer }) {
+function ListingDetail({ item, active, offer, admitted }: { item: CatalogListing; active: boolean; offer?: Offer; admitted?: boolean }) {
   const heading = useId();
   if ("hosted" in item) return <section className="inference-model-detail" aria-labelledby={heading}>
-    <span className="inference-availability">{offer ? "Available hosted service" : "Planned hosted service"}</span>
+    <span className="inference-availability">{offer ? "Available hosted service" : admitted ? "Hosted service temporarily unavailable" : "Planned hosted service"}</span>
     <h2 id={heading}>{item.name}</h2><code className="inference-id">{item.id}</code>
     <dl className="inference-model-facts">
       <div><dt>Merchant</dt><dd>NograOS</dd></div><div><dt>Workload</dt><dd>{typeLabel(item.kind)}</dd></div>
@@ -101,8 +101,7 @@ function ListingDetail({ item, active, offer }: { item: CatalogListing; active: 
 
 export function InferenceMarket() {
   const [availableOnly,setAvailableOnly] = useState(false);
-  const [availabilityKnown,setAvailabilityKnown] = useState(false);
-  const [offers, setOffers] = useState<Offer[]>([]);
+  const [admission, setAdmission] = useState<ReturnType<typeof readOffers>>();
   const [offerAttempt, setOfferAttempt] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
   async function copyDiscovery() {
@@ -122,10 +121,10 @@ export function InferenceMarket() {
         const response = await fetch(hostedOfferPath, { mode: "same-origin", redirect: "error", credentials: "omit", cache: "no-store",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
         const verified = readOffers(await boundedJson(response, 512 * 1024));
-        if (!controller.signal.aborted) { setOffers(verified); setAvailabilityKnown(true); }
-        for (const o of verified) refreshIn = Math.min(refreshIn, Math.max(1000, o.until * 1000 - Date.now()));
-      } catch { if (!controller.signal.aborted) { setOffers([]); setAvailabilityKnown(false); } }
-      if (!controller.signal.aborted) next = window.setTimeout(() => { setOffers([]); void read(); }, refreshIn);
+        if (!controller.signal.aborted) { setAdmission(verified); }
+        for (const o of verified.offers) refreshIn = Math.min(refreshIn, Math.max(1000, o.until * 1000 - Date.now()));
+      } catch { if (!controller.signal.aborted) { setAdmission(undefined); } }
+      if (!controller.signal.aborted) next = window.setTimeout(() => { setAdmission(undefined); void read(); }, refreshIn);
     }
     void read(); return () => { controller.abort(); window.clearTimeout(next); };
   }, [offerAttempt]);
@@ -180,7 +179,8 @@ export function InferenceMarket() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [attempt]);
 
-  const byModel = new Map(offers.filter(o => o.until * 1000 > Date.now()).map(o => [o.model, o]));
+  const byModel = new Map((admission?.offers ?? []).filter(o => o.until * 1000 > Date.now()).map(o => [o.model, o]));
+  const availableCount = hosted.filter(model => byModel.has(model.id)).length;
   const ordered = [...hosted].sort((a,b) => Number(byModel.has(b.id)) - Number(byModel.has(a.id)));
   const listings: CatalogListing[] = [...(local ? [local] : []), ...ordered, ...EXTERNAL_LISTINGS];
   const query = search.trim().toLowerCase();
@@ -239,7 +239,7 @@ export function InferenceMarket() {
           <p className="inference-help">Keep the order ID and private bearer. Claim the original transaction and recover the result with the same bearer.</p>
         </div>
       </section>
-      <div className="inference-actions hosted-offer-check"><span>{availabilityKnown ? `${hosted.filter(model => byModel.has(model.id)).length} hosted models accepting Mainnet orders` : "Hosted Mainnet availability unconfirmed"}</span>
+      <div className="inference-actions hosted-offer-check"><span>{admission ? `${availableCount} hosted model${availableCount === 1 ? "" : "s"} accepting Mainnet orders` : "Hosted Mainnet availability unconfirmed"}</span>
         <button type="button" aria-pressed={availableOnly} onClick={() => { reset(); setAvailableOnly(!availableOnly); }}>{availableOnly ? "Show all models" : "Show available hosted models"}</button>
         <button type="button" onClick={() => setOfferAttempt(value => value + 1)}>Refresh hosted offers</button></div>
       {hostedFailed && <p className="inference-catalog-note" role="status">Hosted model catalog unavailable. <button type="button" onClick={() => setHostedAttempt(n => n + 1)}>Retry hosted models</button></p>}
@@ -293,7 +293,7 @@ export function InferenceMarket() {
                 </span>
                 <span className="inference-listing-measures">
                   <span>{item.contextTokens ? formatLimit(item.contextTokens) + " ctx" : "—"}</span>
-                  <span>{priceLabel(item, "hosted" in item ? byModel.get(item.id) : undefined)}</span>
+                  <span>{priceLabel(item, "hosted" in item ? byModel.get(item.id) : undefined, admission?.admitted.has(item.id))}</span>
                 </span>
               </button>
             </li>)}
@@ -308,7 +308,7 @@ export function InferenceMarket() {
           {local && <div hidden={active?.key !== local.key}>
             <ListingDetail item={local} active={active?.key === local.key} />
           </div>}
-          {active && (active.provider === "Rhizo" || "hosted" in active) && <ListingDetail key={active.key} item={active} active offer={"hosted" in active ? byModel.get(active.id) : undefined} />}
+          {active && (active.provider === "Rhizo" || "hosted" in active) && <ListingDetail key={active.key} item={active} active admitted={admission?.admitted.has(active.id)} offer={"hosted" in active ? byModel.get(active.id) : undefined} />}
         </div>
       </div>
       <HostedCheckout offer={active && "hosted" in active ? byModel.get(active.id) : undefined} />

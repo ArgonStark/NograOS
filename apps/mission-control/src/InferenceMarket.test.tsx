@@ -246,6 +246,45 @@ it("unifies planned hosted models and local evidence under one search and one ve
   expect(document.body.innerText ?? document.body.textContent).not.toMatch(/openrouter/i);
 });
 
+it("selects the priced model when the first row is paused, then reports zero when both pause", async () => {
+  const until = Math.floor(Date.now() / 1000) + 600;
+  const paused = {
+    model: "vendor/text", available: false, amount_atomic: "1",
+    fee_payer: null, recipient: "0.0.10976483", payment_channel: "hedera_native_transfer",
+    max_prompt_bytes: 256, max_output_tokens: 32, price_valid_until_unix_s: 0,
+  };
+  const model = "anthropic/claude-haiku-4.5";
+  let rows = [paused, { ...paused, model, available: true, amount_atomic: "12000000", price_valid_until_unix_s: until,
+    price_basis: { cent_equivalent: 147540, hbar_equivalent: 30000, rate_expiration_unix_s: until,
+      fee_policy: "buyer_pays_network_fee_separately",
+      exchange_rate_url: "https://mainnet-public.mirrornode.hedera.com/api/v1/network/exchangerate" },
+  }];
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    expect(init?.method ?? "GET").toBe("GET");
+    if (url === HOSTED_CATALOG) return reply(hostedSample);
+    if (url === "/contracts/services.json") return reply(catalog);
+    if (url === "/api/mainnet/inference/offer") return reply({
+      ...rows[0], version: 1, network: "hedera:mainnet", asset: "0.0.0", seller: "NograOS",
+      service_id: "text-inference", prompt_processing: "external", models: rows,
+      quote_url: location.origin + "/api/mainnet/inference/direct/quotes",
+    });
+    throw new Error("Unexpected request");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+  await screen.findByText("1 hosted model accepting Mainnet orders");
+  fireEvent.click(screen.getByRole("button", { name: "Show available hosted models" }));
+  expect(await screen.findByRole("region", { name: "Claude Haiku 4.5" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Request hosted quote" })).toBeVisible();
+  rows = [paused, { ...paused, model }];
+  fireEvent.click(screen.getByRole("button", { name: "Refresh hosted offers" }));
+  expect(await screen.findByText("0 hosted models accepting Mainnet orders")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Request hosted quote" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show all models" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "Find a model" }), { target: { value: model } });
+  expect(await screen.findByText("Hosted service temporarily unavailable")).toBeVisible();
+});
+
 it("links the buyer contract and copies only a free discovery GET", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));

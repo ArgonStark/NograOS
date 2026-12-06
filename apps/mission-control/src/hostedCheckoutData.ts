@@ -42,7 +42,7 @@ const abs = (path: string) => location.origin + path;
 function invalid(): never {
   throw new Error("The response differs from the accepted Mainnet terms.");
 }
-function isOffer(value: unknown): value is Offer {
+function isOffer(value: unknown, minUntil = 1): value is Offer {
   const row = record(value);
   return (
     !!row &&
@@ -59,10 +59,17 @@ function isOffer(value: unknown): value is Offer {
       (row.channel === "hedera_native_transfer" && row.feePayer === null)) &&
     whole(row.maxBytes, 1, 8192) &&
     whole(row.maxOutput, 1, 256) &&
-    whole(row.until, 1, Number.MAX_SAFE_INTEGER)
+    whole(row.until, minUntil, Number.MAX_SAFE_INTEGER)
   );
 }
-export function readOffers(value: unknown): Offer[] {
+function hasCurrentBasis(value: unknown, until: number) {
+  const basis = record(value);
+  return !!basis && basis.exchange_rate_url === "https://mainnet-public.mirrornode.hedera.com/api/v1/network/exchangerate" &&
+    basis.fee_policy === "buyer_pays_network_fee_separately" &&
+    whole(basis.cent_equivalent, 1, 2147483647) && whole(basis.hbar_equivalent, 1, 2147483647) &&
+    whole(basis.rate_expiration_unix_s, until, Number.MAX_SAFE_INTEGER);
+}
+export function readOffers(value: unknown) {
   const data = record(value);
   if (
     !data ||
@@ -81,6 +88,7 @@ export function readOffers(value: unknown): Offer[] {
     return invalid();
   const offers: Offer[] = [];
   const seen = new Set<string>();
+  const at = now();
   for (const raw of data.models) {
     const row = record(raw);
     if (!row || typeof row.available !== "boolean" || (row.payment_channel ?? channel) !== channel) return invalid();
@@ -94,11 +102,12 @@ export function readOffers(value: unknown): Offer[] {
       maxOutput: row.max_output_tokens,
       until: row.price_valid_until_unix_s,
     };
-    if (!isOffer(offer) || seen.has(offer.model)) return invalid();
+    if (!isOffer(offer, row.available ? 1 : 0) || seen.has(offer.model)) return invalid();
     seen.add(offer.model);
-    if (row.available && offer.until > now() && offer.until <= now() + 900) offers.push(offer);
+    if (row.available && offer.until > at && offer.until <= at + 900 &&
+      (channel === "x402" || hasCurrentBasis(row.price_basis, offer.until))) offers.push(offer);
   }
-  return offers;
+  return { offers, admitted: seen };
 }
 export function isOrder(value: unknown): value is Order {
   const o = record(value);
@@ -182,7 +191,7 @@ export async function quoteOrder(o: Order) {
     q.result_url !== abs(orderPath(o.id, "result")) ||
     !whole(q.expires_at_unix_s, now() + 1, Math.min(offer.until, now() + 125)) ||
     (direct
-      ? q.memo !== o.id || q.buyer_account !== o.buyer || q.claim_url !== abs(orderPath(o.id, "claim"))
+      ? !hasCurrentBasis(q.price_basis, q.expires_at_unix_s) || q.memo !== o.id || q.buyer_account !== o.buyer || q.claim_url !== abs(orderPath(o.id, "claim"))
       : q.payment_url !== abs(orderPath(o.id, "payment")))
   )
     return invalid();
