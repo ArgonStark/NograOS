@@ -245,3 +245,19 @@ it("unifies planned hosted models and local evidence under one search and one ve
   expect(fetcher.mock.calls.every(([url]) => url.startsWith("/"))).toBe(true);
   expect(document.body.innerText ?? document.body.textContent).not.toMatch(/openrouter/i);
 });
+
+it("links the buyer contract and copies only a free discovery GET", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  const fetcher = vi.fn(async () => new Response("", { status: 503 }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<InferenceMarket />);
+  const api = within(screen.getByRole("region", { name: "Agent API" }));
+  expect(screen.getByRole("link", { name: "Agent API" })).toHaveAttribute("href", "#agent-api");
+  expect(api.getByRole("link", { name: "OpenAPI specification" })).toHaveAttribute("href", "/market/inference-openapi.json");
+  expect(api.getByRole("link", { name: "Buyer guide" })).toHaveAttribute("href", "/market/inference-api.md");
+  fireEvent.click(api.getByRole("button", { name: "Copy discovery command" }));
+  expect(await api.findByText("Command copied.")).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith("curl -fsS https://nograos.com/api/mainnet/inference/offer");
+  expect(fetcher.mock.calls.every((args: unknown[]) => !(args[1] as RequestInit)?.body)).toBe(true);
+});

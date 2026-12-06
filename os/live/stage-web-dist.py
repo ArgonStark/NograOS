@@ -42,7 +42,8 @@ def stage(src, dist, target):
         public[Path("fonts") / font.name] = font
     app_public = src / "apps/mission-control/public"
     for name in ("brand/nogra-mark.svg", "favicon.svg", "favicon-32.png",
-                 "market/hosted-models.json", "releases/rc9-01085d2.md"):
+                 "market/hosted-models.json", "market/inference-openapi.json", "market/inference-api.md",
+                 "releases/rc9-01085d2.md"):
         public[Path(name)] = app_public / name
     directories = {Path("assets"), *(parent for path in public for parent in path.parents)}
 

@@ -10,6 +10,7 @@ import { InferenceQuote } from "./InferenceQuote";
 import "./inferenceMarket.css";
 
 const pageSize = 8;
+const discoverCommand = "curl -fsS https://nograos.com" + hostedOfferPath;
 const types = { chat: "Text & chat", image: "Image generation", speech: "Speech", video: "Video" } as const;
 const number = new Intl.NumberFormat("en-US");
 const formatLimit = (value: number | null) => value === null ? "—" : number.format(value);
@@ -103,6 +104,15 @@ export function InferenceMarket() {
   const [availabilityKnown,setAvailabilityKnown] = useState(false);
   const [offers, setOffers] = useState<Offer[]>([]);
   const [offerAttempt, setOfferAttempt] = useState(0);
+  const [copyStatus, setCopyStatus] = useState("");
+  async function copyDiscovery() {
+    try {
+      await navigator.clipboard.writeText(discoverCommand);
+      setCopyStatus("Command copied.");
+    } catch {
+      setCopyStatus("Select and copy the command above.");
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     let next: number;
@@ -197,7 +207,10 @@ export function InferenceMarket() {
 
   return <main className="inference-market">
     <div className="inference-market-width">
-      <a className="inference-back" href="?view=market">← Service market</a>
+      <nav className="inference-actions inference-top-links" aria-label="Market navigation">
+        <a href="?view=market">← Service market</a>
+        <a href="#agent-api">Agent API</a>
+      </nav>
       <header className="inference-hero">
         <div>
           <h1>Inference Market</h1>
@@ -210,6 +223,22 @@ export function InferenceMarket() {
           <div><dt>NograOS hosted models</dt><dd>{hosted.length || "Checking catalog"}</dd></div>
         </dl>
       </header>
+      <section id="agent-api" className="inference-contract inference-agent-api" aria-labelledby="agent-api-title">
+        <div>
+          <h2 id="agent-api-title">Agent API</h2>
+          <p>Discover available models and Mainnet HBAR prices for free. Before paying, check the invoice amount and your wallet’s network fee.</p>
+          <div className="inference-actions">
+            <a href="/market/inference-openapi.json">OpenAPI specification</a>
+            <a href="/market/inference-api.md">Buyer guide</a>
+          </div>
+        </div>
+        <div>
+          <pre dir="ltr"><code>{discoverCommand}</code></pre>
+          <div className="inference-actions"><button type="button" onClick={copyDiscovery}>Copy discovery command</button>
+            <span role="status">{copyStatus}</span></div>
+          <p className="inference-help">Keep the order ID and private bearer. Claim the original transaction and recover the result with the same bearer.</p>
+        </div>
+      </section>
       <div className="inference-actions hosted-offer-check"><span>{availabilityKnown ? `${hosted.filter(model => byModel.has(model.id)).length} hosted models accepting Mainnet orders` : "Hosted Mainnet availability unconfirmed"}</span>
         <button type="button" aria-pressed={availableOnly} onClick={() => { reset(); setAvailableOnly(!availableOnly); }}>{availableOnly ? "Show all models" : "Show available hosted models"}</button>
         <button type="button" onClick={() => setOfferAttempt(value => value + 1)}>Refresh hosted offers</button></div>
