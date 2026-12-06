@@ -10,3 +10,13 @@
 .live-frame{background:#0b0e16;display:grid;place-items:center;min-height:170px}.live-frame img{display:block;width:100%;height:auto;max-height:70vh;object-fit:contain}
 .live-frame p{padding:2rem;text-align:center}.live-desktop footer{padding:1rem 0}
 @media(max-width:600px){.live-desktop{padding:1rem}.live-heading{margin:1.7rem 0 1rem}.live-actions{gap:.4rem}.live-actions button{font-size:.875rem}}
+
+.recorded-guest{background:#101724}
+.recorded-heading,.recorded-scenes{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.8rem 1rem}
+.recorded-heading{justify-content:space-between;border-top:1px solid #39425a}
+.recorded-heading h2{margin:0;font-size:1.04rem}
+.recorded-guest figure{margin:0}
+.recorded-guest figure img{display:block;width:100%;height:auto;max-height:62vh;object-fit:contain;background:#080d17}
+.recorded-guest figcaption{display:flex;align-items:baseline;gap:.65rem;flex-wrap:wrap;padding:.8rem 1rem .15rem;line-height:1.5}
+.recorded-guest figcaption span{color:#c3cedf}
+.recorded-scenes button[aria-pressed=true]{border-color:#a1caff;background:#344a6a}

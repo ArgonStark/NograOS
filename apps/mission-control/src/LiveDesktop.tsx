@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import RecordedGuest from "./RecordedGuest";
 import { publishedIso } from "./releaseStatus";
 import "./LiveDesktop.css";
 
@@ -57,6 +58,7 @@ export default function LiveDesktop({ openTour }: { openTour: () => void }) {
     let image = "";
     let sequence = 0;
     function clearImage() {
+      clearTimeout(stale);
       if (image) URL.revokeObjectURL(image);
       image = "";
       setFrame("");
@@ -81,7 +83,7 @@ export default function LiveDesktop({ openTour }: { openTour: () => void }) {
           clearImage(); setPhase("connecting");
         } else if (state.state === "live" && Number.isInteger(state.frame) && state.frame > 0) {
           setRemaining(state.remaining_seconds);
-          if (!image || state.frame > sequence) {
+          if (state.frame > sequence) {
             const answer = await request("frame", token, undefined, signal);
             if (!answer.ok || answer.headers.get("Content-Type") !== "image/jpeg") throw Error();
             const next = Number(answer.headers.get("X-Frame-Sequence"));
@@ -132,7 +134,7 @@ export default function LiveDesktop({ openTour }: { openTour: () => void }) {
 
   function end() {
     if (credential.current) release(credential.current);
-    credential.current = ""; setToken(""); setFrame(""); setFeedback("Your guest session has ended."); refresh(n=>n+1);
+    credential.current = ""; setToken(""); setFrame(""); setPhase("ended"); setFeedback("Your guest session has ended."); refresh(n=>n+1);
   }
   const descriptions: Record<Phase,string> = {
     checking:"Checking guest availability…", ready:"Guest available", starting:"Starting a fresh guest…",
@@ -143,14 +145,16 @@ export default function LiveDesktop({ openTour }: { openTour: () => void }) {
   return <main className="live-desktop">
     <header><a href="./" aria-label="NograOS home"><img src="/brand/nogra-mark.svg" width="32" height="32" alt="" />NograOS</a>
       <a href={publishedIso.url}>Download RC9</a></header>
-    <div className="live-heading"><h1>Live GNOME desktop</h1><p>Open the installed apps in a disposable NograOS RC9 guest. One visitor controls the guest at a time.</p></div>
-    <section className="live-console" aria-label="Live guest">
+    <div className="live-heading"><h1>NograOS GNOME desktop</h1><p>Explore Mission Control, the agent graph and a budgeted economic mission in RC9.</p></div>
+    <section className="live-console" aria-label="GNOME guest">
       <div className="live-toolbar"><span role="status">{descriptions[phase]}</span>
         {token ? <button onClick={end}>End session</button> : <button disabled={phase === "checking" || phase === "joining" || phase === "offline"} onClick={()=>void enter()}>{phase === "busy" || phase === "starting" ? "Join queue" : "Start live session"}</button>}
       </div>
-      <div className="live-frame">{frame && phase === "live" ? <img src={frame} alt="Current framebuffer of the disposable NograOS GNOME guest" />
-        : <p>{phase === "offline" ? "The guest is not sending fresh frames." : token ? descriptions[phase] : "Start a session to see the guest’s current screen."}</p>}</div>
-      <div className="live-actions">{actions.map(([id,label])=><button key={id} onClick={()=>void act(id)} disabled={phase!=="live" || sending}>{label}</button>)}</div>
+      {frame && phase === "live" ? <>
+        <div className="live-frame"><img src={frame} alt="Current framebuffer of the disposable NograOS GNOME guest"
+          onError={() => { setFrame(""); setPhase("offline"); }} /></div>
+        <div className="live-actions">{actions.map(([id,label])=><button key={id} onClick={()=>void act(id)} disabled={sending}>{label}</button>)}</div>
+      </> : <RecordedGuest />}
     </section>
     {feedback && <p role="status">{feedback}</p>}
     <footer><span>Guest network disconnected · No payments</span><button onClick={openTour}>Open guided economic tour</button></footer>
