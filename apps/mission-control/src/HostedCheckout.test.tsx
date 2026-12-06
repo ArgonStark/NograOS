@@ -28,6 +28,13 @@ function offer(channel: Channel = "hedera_native_transfer"): Offer {
     until: clock() + 600,
   };
 }
+function basis(o: Offer) {
+  return {
+    exchange_rate_url: "https://mainnet-public.mirrornode.hedera.com/api/v1/network/exchangerate",
+    cent_equivalent: 147540, hbar_equivalent: 30000, rate_expiration_unix_s: o.until,
+    fee_policy: "buyer_pays_network_fee_separately",
+  };
+}
 function envelope(o: Offer) {
   return {
     version: 1,
@@ -45,6 +52,7 @@ function envelope(o: Offer) {
         fee_payer: o.feePayer,
         recipient: o.recipient,
         available: true,
+        ...(o.channel === "hedera_native_transfer" ? { price_basis: basis(o) } : {}),
         max_prompt_bytes: o.maxBytes,
         max_output_tokens: o.maxOutput,
         price_valid_until_unix_s: o.until,
@@ -70,7 +78,7 @@ function quote(o: Offer, id: string) {
     result_url: endpoint + "/result",
     ...(o.channel === "x402"
       ? { payment_url: endpoint + "/payment" }
-      : { buyer_account: buyer, memo: id, claim_url: endpoint + "/claim", claim_by_unix_s: clock() + 1900 }),
+      : { price_basis: basis(o), buyer_account: buyer, memo: id, claim_url: endpoint + "/claim", claim_by_unix_s: clock() + 1900 }),
   };
 }
 async function delivery(o: Offer, id: string, transaction = tx) {
@@ -179,12 +187,30 @@ it("recovers a native invoice in the same tab, claims the buyer transfer, and ve
   ]);
 });
 
+it("handles an unpriced admitted row independently while rejecting unusable native prices", () => {
+  const valid = offer();
+  const data = envelope(valid);
+  const ready = data.models[0];
+  const paused = { ...ready, model: "vendor/paused", available: false, price_valid_until_unix_s: 0, price_basis: undefined };
+  const discover = (rows: unknown[]) => readOffers({ ...data, ...paused, models: rows });
+  expect(discover([paused])).toEqual({ admitted: new Set([paused.model]), offers: [] });
+  for (const rows of [[paused, ready], [ready, paused]]) {
+    expect(discover(rows).offers).toEqual([valid]);
+  }
+  expect(discover([{ ...paused, price_valid_until_unix_s: valid.until, price_basis: basis(valid) }]).offers).toEqual([]);
+  expect(discover([{ ...ready, price_valid_until_unix_s: clock() }]).offers).toEqual([]);
+  expect(discover([{ ...ready, price_basis: { ...basis(valid), rate_expiration_unix_s: clock() } }]).offers).toEqual([]);
+  expect(() => discover([paused, paused])).toThrow();
+  expect(() => discover([{ ...paused, price_valid_until_unix_s: -1 }])).toThrow();
+  expect(() => newOrder({ ...valid, until: clock() }, buyer, valid.amount, "p", 1)).toThrow();
+});
+
 it("rejects missing admission, substituted route, account, model, memo, amount, fee owner and private output", async () => {
   const terms = offer(),
     advertised = envelope(terms);
-  expect(readOffers(advertised)).toEqual([terms]);
+  expect(readOffers(advertised).offers).toEqual([terms]);
   expect(() => readOffers({ ...advertised, quote_url: "https://other.invalid" })).toThrow();
-  expect(readOffers({ ...advertised, models: [{ ...advertised.models[0], available: false }] })).toEqual([]);
+  expect(readOffers({ ...advertised, models: [{ ...advertised.models[0], available: false }] }).offers).toEqual([]);
   expect(() => newOrder(terms, buyer, "1", "p", 1)).toThrow();
   const o = newOrder(terms, buyer, terms.amount, "p", 1);
   for (const patch of [
@@ -192,6 +218,8 @@ it("rejects missing admission, substituted route, account, model, memo, amount, 
     { amount_atomic: "1" },
     { fee_payer: "0.0.53" },
     { memo: "wrong" },
+    { expires_at_unix_s: clock() - 1 },
+    { price_basis: { ...basis(terms), rate_expiration_unix_s: clock() - 1 } },
     { buyer_account: "0.0.51" },
     { model: "other/model" },
     { claim_url: "https://other.invalid" },

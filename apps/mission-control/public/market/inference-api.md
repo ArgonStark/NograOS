@@ -26,7 +26,7 @@ curl -fsS "$API/offer" -o offer.json
 jq '.models[] | {model, available, amount_atomic, max_prompt_bytes, max_output_tokens, price_valid_until_unix_s}' offer.json
 ~~~
 
-The admitted models at publication are **anthropic/claude-haiku-4.5** and **openai/gpt-4.1-mini**. Use an available entry in the current response. The larger [discovery catalog](https://nograos.com/market/hosted-models.json) also contains models that cannot be purchased. Ignore prices on unavailable or expired entries. One HBAR is 100,000,000 tinybar.
+The admitted models at publication are **anthropic/claude-haiku-4.5** and **openai/gpt-4.1-mini**. Use an available entry in the current response. The larger [discovery catalog](https://nograos.com/market/hosted-models.json) also contains models that cannot be purchased. The top-level model is the first entry and may be unavailable while another is ready. Skip unavailable and expired entries, including a zero price deadline; refresh discovery if no entry qualifies. One HBAR is 100,000,000 tinybar.
 
 ## 2. Request an unsigned invoice
 
@@ -34,17 +34,23 @@ Set BUYER to your wallet's public Mainnet account. Set CAP to the most tinybar y
 
 ~~~sh
 BUYER=0.0.12345          # Replace with your own Mainnet account.
-MODEL=openai/gpt-4.1-mini
+MODEL=                   # Optional exact ID; leave empty to select any eligible model.
 CAP=10000000
 printf '%s' 'Return the word ready.' > prompt.txt
-jq -e --arg model "$MODEL" '
+jq -e --arg model "$MODEL" --arg cap "$CAP" --argjson bytes "$(wc -c < prompt.txt)" '
+  def decimal_order: [length, .];
   select(.version==1 and .seller=="NograOS" and .network=="hedera:mainnet"
     and .service_id=="text-inference" and .asset=="0.0.0" and .prompt_processing=="external"
     and .quote_url=="https://nograos.com/api/mainnet/inference/direct/quotes")
-  | .models[] | select(.model==$model and .available and .payment_channel=="hedera_native_transfer"
+  | first(.models[] | select(($model=="" or .model==$model) and .available==true and .payment_channel=="hedera_native_transfer"
+    and (.amount_atomic | test("^[1-9][0-9]{0,18}$")) and ((.amount_atomic | decimal_order) <= ($cap | decimal_order))
+    and .max_prompt_bytes >= $bytes and .max_output_tokens >= 16
     and .recipient=="0.0.10976483" and .fee_payer==null and .price_valid_until_unix_s>now
-    and .price_basis.fee_policy=="buyer_pays_network_fee_separately")' offer.json > selected.json || exit 1
+    and .price_basis.exchange_rate_url=="https://mainnet-public.mirrornode.hedera.com/api/v1/network/exchangerate"
+    and .price_basis.rate_expiration_unix_s>=.price_valid_until_unix_s
+    and .price_basis.fee_policy=="buyer_pays_network_fee_separately"))' offer.json > selected.json || exit 1
 python3 -I -c 'import json,sys; p=json.load(open("selected.json")); assert 0<int(p["amount_atomic"])<=int(sys.argv[1]) and len(open("prompt.txt","rb").read())<=p["max_prompt_bytes"] and p["max_output_tokens"]>=16' "$CAP" || exit 1
+MODEL=$(jq -er .model selected.json) || exit 1
 ID=mn_$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$(openssl rand -hex 32)" > auth.headers
 jq -n --arg id "$ID" --arg model "$MODEL" --arg buyer "$BUYER" --arg cap "$CAP" --rawfile prompt prompt.txt '
@@ -66,14 +72,15 @@ jq -e --slurpfile req request.json --slurpfile selected selected.json '
     and .amount_atomic==$s.amount_atomic and .payment_channel=="hedera_native_transfer"
     and .buyer_account==$r.buyer_account and .fee_payer==$r.buyer_account
     and .price_basis.fee_policy=="buyer_pays_network_fee_separately"
-    and .price_basis.rate_expiration_unix_s>=.expires_at_unix_s
+    and .price_basis.exchange_rate_url=="https://mainnet-public.mirrornode.hedera.com/api/v1/network/exchangerate"
+    and .expires_at_unix_s<=$s.price_valid_until_unix_s and .price_basis.rate_expiration_unix_s>=.expires_at_unix_s
     and .expires_at_unix_s>now and .claim_by_unix_s>.expires_at_unix_s
     and .claim_url==("https://nograos.com/api/mainnet/inference/orders/"+.order_id+"/claim")
     and .result_url==("https://nograos.com/api/mainnet/inference/orders/"+.order_id+"/result"))
   | {network, asset, recipient, amount_atomic, memo, fee_payer, price_basis, expires_at_unix_s, claim_by_unix_s}' invoice.json
 ~~~
 
-If validation fails, stop. The owner may independently approve **one native HBAR CryptoTransfer** from buyer_account to recipient for exactly amount_atomic, with the exact UTF-8 memo. The buyer must be the transaction payer. Use one direct HBAR transfer with no token transfers, third-party payments, custom fees or staking-reward credits. The wallet pays the network fee separately. Confirm consensus before expires_at_unix_s, normally 120 seconds after issue. The later claim deadline only allows time to verify a transfer already made inside that window.
+If validation fails, stop. The owner may independently approve **one native HBAR CryptoTransfer** from buyer_account to recipient for exactly amount_atomic, with the exact UTF-8 memo. The buyer must be the transaction payer. Use one direct HBAR transfer with no token transfers, third-party payments, custom fees or staking-reward credits. The wallet pays the network fee separately. Confirm consensus before expires_at_unix_s, 30 to 120 seconds after issue. The later claim deadline only allows time to verify a transfer already made inside that window.
 
 ## 3. Claim the original transaction and retrieve the result
 
