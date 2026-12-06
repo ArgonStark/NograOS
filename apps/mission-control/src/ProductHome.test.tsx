@@ -57,7 +57,7 @@ it("focuses the economic mission guide and keeps native setup available", async 
   const region = await screen.findByRole("region", { name: "Explore an economic mission" });
   expect(region).toHaveFocus();
   const guide = within(region);
-  expect(guide.getByRole("link", { name: /Open the economic mission tour/ })).toHaveAttribute("href", "?view=desktop");
+  expect(guide.getByRole("link", { name: /Open the economic mission tour/ })).toHaveAttribute("href", "?view=desktop&mode=tour");
   expect(guide.getByRole("link", { name: "check the ISO download" })).toHaveAttribute("href", "#download");
   expect(guide.getByRole("link", { name: "open the GNOME mission guide" })).toHaveAttribute(
     "href", expect.stringContaining("/os/live/README.md#private-gnome-missions"),

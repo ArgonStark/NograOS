@@ -73,7 +73,7 @@ export default function ProductHome({ download = publishedIso }: { download?: Pa
         <section id="first-mission" className="os-first-mission os-site-width" tabIndex={-1} aria-labelledby="first-mission-heading">
           <h2 id="first-mission-heading">Explore an economic mission</h2>
           <p>Compare a compute offer with the mission budget, inspect why Guard refuses it, and preview the action an owner would approve in Wallet.</p>
-          <a className="product-button" href="?view=desktop">Open the economic mission tour <span aria-hidden="true">→</span></a>
+          <a className="product-button" href="?view=desktop&mode=tour">Open the economic mission tour <span aria-hidden="true">→</span></a>
           <p>For installation and a local runtime check, <a href="#download">check the ISO download</a> and <a href={gnomeGuide}>open the GNOME mission guide</a>.</p>
         </section>
         <section id="download" className="os-build os-site-width" aria-labelledby="build-heading">

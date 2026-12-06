@@ -5,6 +5,7 @@ import result from "../../../contracts/examples/result.json";
 import desktopWallpaper from "../../../os/live/branding/nogra-orbit.jpg?inline";
 import { publishedIso, verifiedBoot } from "./releaseStatus";
 import NativeDemoRecording, { nativeRecording } from "./NativeDemoRecording";
+import LiveDesktop from "./LiveDesktop";
 import EconomicTour from "./EconomicTour";
 import "./DesktopDemo.css";
 
@@ -158,9 +159,10 @@ function Sidebar({ step, open }: { step: number; open: (id: App) => void }) {
 type Point = { x: number; y: number };
 
 export default function DesktopDemo() {
-  const [view, setView] = useState<"tour" | "walkthrough" | "recording">("tour");
+  const [view, setView] = useState<"live" | "tour" | "walkthrough" | "recording">(new URLSearchParams(location.search).get("mode") === "tour" ? "tour" : "live");
   const walkthrough = () => setView("walkthrough");
   const recording = nativeRecording ? () => setView("recording") : undefined;
+  if (view === "live") return <LiveDesktop openTour={() => setView("tour")} />;
   if (view === "recording" && nativeRecording) {
     return <NativeDemoRecording recording={nativeRecording} openWalkthrough={walkthrough} />;
   }
