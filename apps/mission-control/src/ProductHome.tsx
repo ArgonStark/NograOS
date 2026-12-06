@@ -6,11 +6,10 @@ import "./ProductHome.css";
 
 const source = "https://github.com/ArgonStark/NograOS";
 const gnomeGuide = source + "/blob/main/os/live/README.md#private-gnome-missions";
-const modelGuide = source + "/blob/main/workers/local/README.md#remember-a-local-model-for-the-installed-desktop";
 
 const features = [
   { icon: "⊞", title: "Mission Control", copy: "Inspect each mission, from the Guard decision to the worker’s result.", href: "?view=mission", label: "Inspect a mission" },
-  { icon: ">_", title: "Nogra Shell", copy: "Give a local agent a goal and choose the tools it can use.", href: "#first-mission", label: "Run your first mission" },
+  { icon: ">_", title: "Nogra Shell", copy: "Give a local agent a goal and choose the tools it can use.", href: "#first-mission", label: "Explore a mission" },
   { icon: "▦", title: "Marketplace", copy: "Discover services and request an extraction quote in tinybar on Hedera Mainnet. Purchases are disabled.", href: "?view=market", label: "Browse services and quote guide" },
   { icon: "◇", title: "Wallet & Identity", copy: "Read the agent’s Ethereum name and published service records.", href: "?view=identity", label: "View identity" },
 ];
@@ -47,12 +46,12 @@ export default function ProductHome({ download = publishedIso }: { download?: Pa
             <p className="os-intro-copy">An AI-native desktop for running agent workflows, inspecting their decisions, and discovering services.</p>
             <div className="os-actions">
               <a className="product-button" href="#system">Explore NograOS <span aria-hidden="true">→</span></a>
-              <a className="product-button os-outline-button" href="?view=desktop">Launch desktop demo <span aria-hidden="true">▷</span></a>
+              <a className="product-button os-outline-button" href="?view=desktop">Try an economic mission <span aria-hidden="true">▷</span></a>
             </div>
           </div>
           <figure className="os-desktop-shot os-hero-preview">
-            <a href="?view=desktop" aria-label="Open the interactive desktop preview"><img src={desktopPreview} alt="The NograOS browser desktop with Agent Terminal open" width="1280" height="800" /></a>
-            <figcaption>Browser simulation with a sample mission</figcaption>
+            <a href="?view=desktop" aria-label="Open the economic mission tour"><img src={desktopPreview} alt="The NograOS browser desktop with Agent Terminal open" width="1280" height="800" /></a>
+            <figcaption>NograOS desktop walkthrough</figcaption>
           </figure>
         </section>
         <section id="system" className="os-system os-site-width" aria-labelledby="system-heading">
@@ -72,15 +71,10 @@ export default function ProductHome({ download = publishedIso }: { download?: Pa
           </div>
         </section>
         <section id="first-mission" className="os-first-mission os-site-width" tabIndex={-1} aria-labelledby="first-mission-heading">
-          <p className="os-kicker">On NograOS GNOME</p>
-          <h2 id="first-mission-heading">Run Disk + Note</h2>
-          <ol>
-            <li><strong>Start.</strong> <a href="#download">Check the ISO download</a> and boot NograOS. In <strong>NograOS Start</strong>, check the supervisor and local model, then choose <strong>Open Missions</strong>.</li>
-            <li><strong>Create.</strong> In <strong>NograOS Missions</strong>, choose <strong>New mission</strong> and ask for free disk space and a summary of your note. Select <strong>Disk</strong> and <strong>Document summary</strong>, attach a short UTF-8 note, then choose <strong>Create</strong> and <strong>Run / resume</strong>.</li>
-            <li><strong>Inspect.</strong> Keep the same mission ID in <strong>Agent graph</strong> and <strong>Timeline</strong>. A completed two-tool run shows disk bytes, a summary with a source excerpt, and zero external spend. Check <strong>Model tokens</strong> when the tab is available.</li>
-          </ol>
-          <p>Model unavailable? <a href={modelGuide}>Set up the local model</a>, then resume the saved mission before its deadline.</p>
-          <a href={gnomeGuide}>Open the GNOME mission guide</a>
+          <h2 id="first-mission-heading">Explore an economic mission</h2>
+          <p>Compare a compute offer with the mission budget, inspect why Guard refuses it, and preview the action an owner would approve in Wallet.</p>
+          <a className="product-button" href="?view=desktop">Open the economic mission tour <span aria-hidden="true">→</span></a>
+          <p>For installation and a local runtime check, <a href="#download">check the ISO download</a> and <a href={gnomeGuide}>open the GNOME mission guide</a>.</p>
         </section>
         <section id="download" className="os-build os-site-width" aria-labelledby="build-heading">
           <div className="os-build-copy">

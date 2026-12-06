@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -B
 """GNOME catalog and private sessions for the NograOS unsigned market buyer."""
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+
+import economic_mission
+from market_hosted import read_hosted_offers
+from market_sellers import NETWORKS, read_public_directory
 
 LIB = Path(__file__).resolve().parent
 ORIGIN = 'https://nograos.com'
+SELLER_REFRESH_SECONDS = 30
 
 
 def state_directory():
@@ -72,20 +79,6 @@ def description(reply):
     return header + '\n' + detail
 
 
-def generate(prompt, limit):
-    if not prompt.strip() or len(prompt.encode('utf-8')) > 8192:
-        return 'Enter a prompt of up to 8192 UTF-8 bytes.'
-    request = {'model': 'nogra-local', 'prompt': prompt, 'max_output_tokens': limit}
-    proc = subprocess.run([sys.executable, '-B', LIB/'text_inference.py'], input=json.dumps(request).encode(),
-                          capture_output=True, timeout=65)
-    if proc.returncode:
-        return 'Could not run this prompt. Check the local model profile, available slot and context length.'
-    result = json.loads(proc.stdout)
-    usage = result['usage']
-    return (f"{result['model_id']} · {result['elapsed_ms']} ms · {usage['prompt_tokens']} input / "
-            f"{usage['completion_tokens']} output tokens · {result['finish_reason']}\n\n{result['text']}")
-
-
 def create_window():
     import gi
     gi.require_version('Gtk', '3.0')
@@ -95,7 +88,7 @@ def create_window():
 
     services = json.loads((LIB/'market-services.json').read_text())['services']
     window = Gtk.Window(title='NograOS Inference Market')
-    window.set_default_size(720, 660)
+    window.set_default_size(892, 690)
     Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', True)
     style_window(window, Gtk)
     scroll = Gtk.ScrolledWindow()
@@ -112,7 +105,7 @@ def create_window():
 
     def panel():
         box = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7), 'nogra-panel')
-        winbox.pack_start(box, False, False, 0)
+        installed.pack_start(box, False, False, 0)
         return box
 
     def field(parent, title, widget):
@@ -133,20 +126,66 @@ def create_window():
 
     heading = Gtk.Box(spacing=10)
     heading.pack_start(brand_mark(Gtk, 36), False, False, 0)
-    label(heading, 'Inference Market', 'nogra-heading')
+    label(heading, 'Marketplace', 'nogra-heading')
     winbox.pack_start(heading, False, False, 0)
+    tabs = Gtk.Notebook()
+    winbox.pack_start(tabs, True, True, 0)
+    installed = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12), 'nogra-tab-content')
+    directory = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12), 'nogra-tab-content')
+    tabs.append_page(installed, Gtk.Label(label='Local services'))
+    tabs.append_page(directory, Gtk.Label(label='Network sellers'))
+
+    hosted = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=12), 'nogra-tab-content')
+    hosted_page = tabs.append_page(hosted, Gtk.Label(label='Hosted inference'))
+    hosted_header = Gtk.Box(spacing=8)
+    hosted.pack_start(hosted_header, False, False, 0)
+    label(hosted_header, 'NograOS hosted inference', 'nogra-section-title')
+    hosted_refresh = Gtk.Button(label='Refresh offers')
+    hosted_header.pack_end(hosted_refresh, False, False, 0)
+    label(hosted, 'Hedera Mainnet · Hosted prompts may be processed by external inference services.', 'nogra-muted')
+    hosted_status = label(hosted, '', 'nogra-muted')
+    hosted_status.get_accessible().set_name('Hosted inference status')
+    hosted_cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    hosted.pack_start(hosted_cards, False, False, 0)
+    guide = Gtk.LinkButton.new_with_label(ORIGIN + '/?view=market&catalog=buyers', 'Open web buyer guide')
+    guide.set_halign(Gtk.Align.START)
+    hosted.pack_start(guide, False, False, 0)
 
     catalog = panel()
-    label(catalog, 'Installed services', 'nogra-section-title')
-    picker = Gtk.Box(spacing=8)
-    catalog.pack_start(picker, False, False, 0)
-    selector = Gtk.ComboBoxText()
-    selector.get_accessible().set_name('Installed services')
-    for service in services:
-        selector.append(service['id'], service['id'])
-    picker.pack_start(selector, True, True, 0)
+    head = Gtk.Box(spacing=8)
+    catalog.pack_start(head, False, False, 0)
+    label(head, 'Installed services', 'nogra-section-title')
     local = Gtk.Button(label='Open local Agent Terminal')
-    picker.pack_start(local, False, False, 0)
+    head.pack_end(local, False, False, 0)
+    picker = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
+                         row_spacing=8, min_children_per_line=1, max_children_per_line=3)
+    picker.get_accessible().set_name('Installed services')
+    catalog.pack_start(picker, False, False, 0)
+    names = {
+        'evidence-extraction': ('Evidence extraction', 'text-x-generic-symbolic', 'Quote pilot'),
+        'csv-to-records': ('CSV to records', 'view-grid-symbolic', 'Local tool'),
+        'text-inference': ('Text inference', 'applications-science-symbolic', 'Local model'),
+    }
+    cards = {}
+    group = None
+    for service in services:
+        key = service['id']
+        title, icon, mode = names.get(key, (key, 'application-x-executable-symbolic', 'Installed service'))
+        card = styled(Gtk.RadioButton.new_from_widget(group), 'nogra-service-card')
+        card.set_mode(False)
+        card.set_size_request(154, -1)
+        card.get_accessible().set_name(key)
+        cards[key] = card
+        group = card
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        pictogram = styled(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DND), 'nogra-fact-icon')
+        pictogram.set_halign(Gtk.Align.START)
+        content.pack_start(pictogram, False, False, 0)
+        label(content, title, 'nogra-section-title')
+        label(content, mode, 'nogra-muted')
+        card.add(content)
+        picker.add(card)
+        card.get_parent().set_can_focus(False)
     details = label(catalog, '', 'nogra-muted')
 
     form = panel()
@@ -178,31 +217,240 @@ def create_window():
     actions.pack_start(resume, False, False, 0)
 
     inference = panel()
-    label(inference, 'Local prompt · Qwen3.5-2B', 'nogra-section-title')
-    label(inference, 'Your prompt runs on this device using its idle model slot.', 'nogra-muted')
-    prompt = editor(inference, 'Prompt', 112)
+    label(inference, 'Economic mission', 'nogra-section-title')
+    label(inference, 'Runs on this device when the measured model has room. You can authorize an unsigned quote if local capacity is unavailable.',
+          'nogra-muted')
+    browse_hosted = Gtk.Button(label='Browse hosted inference')
+    browse_hosted.set_halign(Gtk.Align.START)
+    browse_hosted.connect('clicked', lambda _button: tabs.set_current_page(hosted_page))
+    inference.pack_start(browse_hosted, False, False, 0)
+    prompt = editor(inference, 'Mission prompt', 92)
+    input_budget = label(inference, '0 / 8192 UTF-8 bytes', 'nogra-muted')
+    prompt.get_buffer().connect('changed', lambda buffer: input_budget.set_text(
+        f'{len(buffer.get_text(*buffer.get_bounds(), False).encode())} / 8192 UTF-8 bytes'))
     tokens = Gtk.SpinButton.new_with_range(1, 256, 1)
-    tokens.set_value(64)
+    tokens.set_value(32)
     field(inference, 'Maximum output tokens', tokens)
-    execute = styled(Gtk.Button(label='Run on this device', halign=Gtk.Align.START), 'nogra-primary')
-    inference.pack_start(execute, False, False, 0)
+    allow_quote = Gtk.CheckButton(label='Share this prompt with nograos.com for an unsigned supplier quote')
+    inference.pack_start(allow_quote, False, False, 0)
+    quote_budget = Gtk.Entry(text='16000')
+    field(inference, 'Supplier quote ceiling in tinybar', quote_budget)
+    quote_seconds = Gtk.SpinButton.new_with_range(60, 120, 1)
+    quote_seconds.set_value(60)
+    field(inference, 'Supplier quote window in seconds', quote_seconds)
+    route_actions = Gtk.Box(spacing=8)
+    execute = styled(Gtk.Button(label='Run mission'), 'nogra-primary')
+    retry_mission = Gtk.Button(label='Retry last mission')
+    route_actions.pack_start(execute, False, False, 0)
+    route_actions.pack_start(retry_mission, False, False, 0)
+    inference.pack_start(route_actions, False, False, 0)
 
-    status = label(winbox, '')
+    status = label(installed, '')
     status.set_selectable(True)
     busy = False
-    last = max((p for p in state_directory().glob('order-*') if (p/'order.json').is_file() and not p.is_symlink()),
+    closed = False
+
+    hosted_busy = False
+    hosted_timer = None
+    hosted_expiry_timer = None
+    hosted_offers = None
+
+    def render_offers():
+        nonlocal hosted_expiry_timer
+        if hosted_expiry_timer is not None:
+            GLib.source_remove(hosted_expiry_timer)
+            hosted_expiry_timer = None
+        for card in hosted_cards.get_children():
+            card.destroy()
+        now = time.time()
+        current = [offer for offer in hosted_offers or () if now < offer.expires <= now + 900]
+        for offer in current:
+            card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), 'nogra-panel')
+            label(card, offer.model, 'nogra-section-title')
+            label(card, f'{offer.hbar} HBAR per order · {offer.tinybar:,} tinybar')
+            label(card, f'Recipient {offer.recipient}').set_selectable(True)
+            fees = f'x402 · Network fee payer {offer.fee_payer}' if offer.fee_payer else 'Native HBAR transfer · Buyer pays network fee'
+            label(card, fees, 'nogra-muted')
+            deadline = time.strftime('%H:%M:%S UTC', time.gmtime(offer.expires))
+            label(card, f'Up to {offer.max_bytes:,} prompt bytes · {offer.max_tokens} output tokens · Price valid until {deadline}', 'nogra-muted')
+            hosted_cards.pack_start(card, False, False, 0)
+        hosted_cards.show_all()
+        if current:
+            hosted_status.set_text('Available for a Mainnet quote')
+            nearest = min(offer.expires for offer in current)
+            hosted_expiry_timer = GLib.timeout_add(max(1, int((nearest - now) * 1000) + 1), expire_offers)
+        elif hosted_offers is None:
+            hosted_status.set_text('Could not verify hosted offers. Refresh to try again.')
+        else:
+            hosted_status.set_text('No hosted inference offers currently available.')
+
+    def expire_offers():
+        nonlocal hosted_expiry_timer
+        hosted_expiry_timer = None
+        render_offers()
+        return GLib.SOURCE_REMOVE
+
+    def load_offers():
+        nonlocal hosted_busy
+        if hosted_busy:
+            return GLib.SOURCE_CONTINUE
+        hosted_busy = True
+        hosted_refresh.set_sensitive(False)
+        if hosted_offers is None:
+            hosted_status.set_text('Checking hosted offers…')
+
+        def finish(offers):
+            nonlocal hosted_busy, hosted_offers
+            hosted_busy = False
+            if not closed:
+                hosted_offers = offers
+                hosted_refresh.set_sensitive(True)
+                if hosted.get_mapped():
+                    render_offers()
+            return GLib.SOURCE_REMOVE
+
+        def worker():
+            try:
+                offers = read_hosted_offers()
+            except (OSError, ValueError, RecursionError, HTTPException):
+                offers = None
+            GLib.idle_add(finish, offers)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return GLib.SOURCE_CONTINUE
+
+    def start_hosted(_widget):
+        nonlocal hosted_timer
+        render_offers()
+        load_offers()
+        hosted_timer = GLib.timeout_add_seconds(SELLER_REFRESH_SECONDS, load_offers)
+
+    def stop_hosted(_widget):
+        nonlocal hosted_timer, hosted_expiry_timer
+        for source in (hosted_timer, hosted_expiry_timer):
+            if source is not None:
+                GLib.source_remove(source)
+        hosted_timer = hosted_expiry_timer = None
+
+    hosted.connect('map', start_hosted)
+    hosted.connect('unmap', stop_hosted)
+    hosted_refresh.connect('clicked', lambda _button: load_offers())
+
+    directory_header = Gtk.Box(spacing=8)
+    directory.pack_start(directory_header, False, False, 0)
+    label(directory_header, 'Seller directory', 'nogra-section-title')
+    seller_refresh = Gtk.Button(label='Refresh listings')
+    seller_next = Gtk.Button(label='Next page')
+    seller_next.set_sensitive(False)
+    directory_header.pack_end(seller_next, False, False, 0)
+    directory_header.pack_end(seller_refresh, False, False, 0)
+    seller_status = label(directory, '', 'nogra-muted')
+    seller_status.get_accessible().set_name('Seller directory status')
+    seller_cards = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8,
+                               row_spacing=8, min_children_per_line=1, max_children_per_line=2)
+    seller_cards.get_accessible().set_name('Published seller listings')
+    directory.pack_start(seller_cards, False, False, 0)
+    seller_cursor = None
+    seller_after = None
+    seller_listings = None
+    seller_timer = None
+    seller_busy = False
+    seller_page = 0
+
+    def render_sellers(listings):
+        for card in seller_cards.get_children():
+            seller_cards.remove(card)
+        for listing in listings:
+            card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 'nogra-panel')
+            label(card, listing.name, 'nogra-section-title')
+            label(card, listing.description)
+            label(card, f'{listing.service_id} · Revision {listing.revision} · {listing.capability}', 'nogra-muted')
+            seller_name = label(card, f'Seller {listing.seller_id[:18]}…{listing.seller_id[-6:]}', 'nogra-muted')
+            seller_name.set_tooltip_text(listing.seller_id)
+            label(card, f'{int(listing.price_tinybar):,} tinybar · {NETWORKS[listing.network]}', 'nogra-muted')
+            label(card, 'Seller signature checked · Pending review', 'nogra-caption')
+            seller_cards.add(card)
+            card.get_parent().set_can_focus(False)
+        seller_cards.show_all()
+
+    def load_sellers(after, page_number):
+        nonlocal seller_busy
+        if seller_busy:
+            return
+        seller_busy = True
+        seller_refresh.set_sensitive(False)
+        seller_next.set_sensitive(False)
+        if seller_listings is None:
+            seller_status.set_text('Reading the public seller directory…')
+
+        def finish(page):
+            nonlocal seller_busy, seller_listings, seller_cursor, seller_after, seller_page
+            seller_busy = False
+            if closed:
+                return False
+            seller_refresh.set_sensitive(True)
+            if page is None:
+                seller_status.set_text(f'Could not refresh the directory. Showing page {seller_page}.' if seller_listings is not None
+                                       else 'Seller directory unavailable. Local services are available.')
+            else:
+                seller_after = after
+                seller_cursor = page.next_after
+                seller_page = page_number
+                if page.listings != seller_listings:
+                    render_sellers(page.listings)
+                    seller_listings = page.listings
+                seller_status.set_text(f'Page {seller_page} · {len(page.listings)} listings · Checkout unavailable'
+                                       if page.listings else ('No seller listings published yet.' if seller_page == 1
+                                                              else f'Page {seller_page} · No listings on this page.'))
+            seller_next.set_sensitive(seller_cursor is not None)
+            return False
+
+        def worker():
+            try:
+                page = read_public_directory(after)
+            except (OSError, ValueError, RecursionError):
+                page = None
+            GLib.idle_add(finish, page)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def refresh_current_page():
+        load_sellers(seller_after, seller_page or 1)
+        return GLib.SOURCE_CONTINUE
+
+    def start_refresh(_directory):
+        nonlocal seller_timer
+        refresh_current_page()
+        seller_timer = GLib.timeout_add_seconds(SELLER_REFRESH_SECONDS, refresh_current_page)
+
+    def stop_refresh(_directory):
+        nonlocal seller_timer
+        if seller_timer is not None:
+            GLib.source_remove(seller_timer)
+            seller_timer = None
+
+    seller_refresh.connect('clicked', lambda _button: load_sellers(None, 1))
+    seller_next.connect('clicked', lambda _button: load_sellers(seller_cursor, seller_page + 1))
+    directory.connect('map', start_refresh)
+    directory.connect('unmap', stop_refresh)
+
+    root = state_directory()
+    last_mission = economic_mission.latest(root)
+    last = max((p for p in root.glob('order-*') if (p/'order.json').is_file() and not p.is_symlink()),
                key=lambda p: p.stat().st_mtime, default=None)
     resume.set_sensitive(last is not None)
+    retry_mission.set_sensitive(last_mission is not None)
 
-    def selected(*_):
-        service = next(item for item in services if item['id'] == selector.get_active_id())
+    def selected(card, service):
+        if not card.get_active():
+            return
         terms = service.get('public_quote') or {}
         can_quote = (service['id'] == 'evidence-extraction' and terms.get('mode') == 'quote-only'
                      and terms.get('url') == ORIGIN + '/api/quotes')
         details.set_text(service['description'] + ('\nLocal requirements: ' + ', '.join(service['local_requirements'])))
         form.set_visible(can_quote)
         inference.set_visible(service['id'] == 'text-inference')
-        status.set_text('' if can_quote else 'This service has no public quote or checkout.')
+        status.set_text('' if can_quote or service['id'] == 'text-inference' else 'This service has no public quote or checkout.')
 
     def run(_button, retry=False):
         nonlocal last, busy
@@ -221,12 +469,43 @@ def create_window():
         background('Requesting a price and checking worker capacity…', lambda: description(inquire(job)),
                    'Could not verify the gateway response. You can retry the saved request.')
 
-    def run_prompt(_):
+    def run_mission(_button, retry=False):
+        if busy or (retry and last_mission is None):
+            return
         buf = prompt.get_buffer()
-        text = buf.get_text(*buf.get_bounds(), False)
-        limit = tokens.get_value_as_int()
-        background('Generating text on this device…', lambda: generate(text, limit),
-                   'Local inference did not complete. Check the local model and retry.')
+        goal = None if retry else buf.get_text(*buf.get_bounds(), False)
+        limit, ceiling, window_secs = tokens.get_value_as_int(), quote_budget.get_text(), quote_seconds.get_value_as_int()
+        consent = allow_quote.get_active()
+        allow_quote.set_active(False)
+        approved_request = None
+        if not retry:
+            try:
+                economic_mission.request(goal, limit, ceiling, window_secs)
+            except ValueError as exc:
+                status.set_text(str(exc))
+                return
+        mid = last_mission if retry else None
+        if retry and consent:
+            try:
+                approved_request = economic_mission.quote_preview(root, mid)
+            except (OSError, ValueError, KeyError, TypeError):
+                status.set_text('Could not read the prompt and terms for this saved mission.')
+                return
+            dialog = Gtk.MessageDialog(transient_for=window, modal=True, destroy_with_parent=True,
+                                       buttons=Gtk.ButtonsType.OK_CANCEL, text='Share this saved prompt for a quote?')
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            dialog.format_secondary_text(approved_request['prompt'])
+            accepted = dialog.run() == Gtk.ResponseType.OK
+            dialog.destroy()
+            if not accepted:
+                return
+
+        def action():
+            state = economic_mission.run(root, inquire, goal=goal, mid=mid, limit=limit, budget=ceiling,
+                                         seconds=window_secs, allow_quote=consent, approved_request=approved_request)
+            return economic_mission.summary(state)
+
+        background('Selecting a route for this mission…', action, 'The economic mission is unavailable. Try the saved mission again.')
 
     def background(pending, action, error):
         nonlocal busy
@@ -235,17 +514,21 @@ def create_window():
         busy = True
         form.set_sensitive(False)
         inference.set_sensitive(False)
-        selector.set_sensitive(False)
+        picker.set_sensitive(False)
         status.set_text(pending)
 
         def complete(message):
-            nonlocal busy
+            nonlocal busy, last_mission
             busy = False
+            if closed:
+                return False
             status.set_text(message)
             form.set_sensitive(True)
             inference.set_sensitive(True)
-            selector.set_sensitive(True)
+            picker.set_sensitive(True)
             resume.set_sensitive(last is not None)
+            last_mission = economic_mission.latest(root)
+            retry_mission.set_sensitive(last_mission is not None)
             return False
 
         def work():
@@ -266,22 +549,39 @@ def create_window():
         except GLib.Error:
             status.set_text('Could not open the local Agent Terminal.')
 
-    execute.connect('clicked', run_prompt)
+    def mark_closed(_window):
+        nonlocal closed
+        closed = True
+
+    execute.connect('clicked', run_mission)
+    retry_mission.connect('clicked', run_mission, True)
     submit.connect('clicked', run)
     resume.connect('clicked', run, True)
     local.connect('clicked', open_agent)
-    selector.connect('changed', selected)
+    for service in services:
+        cards[service['id']].connect('toggled', selected, service)
+    window.connect('destroy', mark_closed)
     window.show_all()
-    selector.set_active_id('evidence-extraction')
+    if services:
+        default = next((service for service in services if service['id'] == 'evidence-extraction'), services[0])
+        card = cards[default['id']]
+        card.set_active(True)
+        selected(card, default)
+    else:
+        form.hide()
+        inference.hide()
+        status.set_text('No installed services.')
     return window
 
 
 if __name__ == '__main__':
+    os.umask(0o077)
+    if sys.argv[1:2] == ['mission']:
+        sys.exit(economic_mission.cli(state_directory(), inquire, sys.argv[2:]))
     from gi.repository import GLib
     import gi
     gi.require_version('Gtk', '3.0')
     from gi.repository import Gtk
-    os.umask(0o077)
     GLib.set_prgname('nogra-market')
     app = create_window()
     app.connect('destroy', Gtk.main_quit)

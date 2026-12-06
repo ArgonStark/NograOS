@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import sys
 
+import capability_grants
 import supervisor
 from agent_terminal import unique_object
 
@@ -40,7 +41,7 @@ def call(method, **params):
     if not root or not Path(root).is_absolute():
         raise ValueError("No user runtime directory. Start a login session.")
     with socket.socket(socket.AF_UNIX) as sock:
-        lengthy = {"resume", "workspace.suggest", "workspace.fix.resume", "sentinel.tick"}
+        lengthy = {"resume", "workspace.suggest", "workspace.fix.resume", "sentinel.tick", "collaboration.local"}
         sock.settimeout(RESUME_RPC_TIMEOUT_S if method in lengthy else 160)
         sock.connect(str(Path(root) / "nogra-supervisor.sock"))
         with sock.makefile("rwb") as stream:
@@ -121,8 +122,32 @@ def cli(argv=None):
     actions.add_parser("sentinel-arm", help="run an existing mission once when its Linux model resources are idle").add_argument("mission_id", type=int)
     actions.add_parser("sentinel-status", help="read the one-shot trigger for an existing mission").add_argument("mission_id", type=int)
     actions.add_parser("sentinel-tick", help=argparse.SUPPRESS)
+    grant = actions.add_parser("grant-create", help="grant a named capability profile with typed ceilings")
+    grant.add_argument("profile", choices=tuple(capability_grants.PROFILES))
+    grant.add_argument("--action-name", action="append", choices=tuple(capability_grants.ACTIONS),
+                       help="approve only these profile actions (repeatable)")
+    grant.add_argument("--root", type=Path, help="workspace root for workspace/lab actions")
+    grant.add_argument("--max-calls", type=int, default=8)
+    grant.add_argument("--quote-ceiling", default="0", help="tinybar ceiling for economic.quote")
+    grant.add_argument("--lifetime", type=int, default=900)
+    for name in ("grant-get", "grant-revoke"):
+        actions.add_parser(name).add_argument("grant_id", type=int)
+    gtl = actions.add_parser("grant-timeline")
+    gtl.add_argument("grant_id", type=int)
+    gtl.add_argument("--after", type=int, default=0)
+    grun = actions.add_parser("grant-run", help="run JSON steps; each child is checked against the grant")
+    grun.add_argument("grant_id", type=int)
+    grun.add_argument("plan", help="JSON step array, or - to read the plan from standard input")
     args = parser.parse_args(argv)
-    if args.action in {"create", "run"}:
+    if args.action.startswith("grant-"):
+        if args.action == "grant-run" and args.plan == "-":
+            args.plan = sys.stdin.buffer.read(capability_grants.MAX_PLAN_BYTES + 1).decode("utf-8")
+        result = capability_grants.cli_dispatch(args.action, args, call)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.action == "grant-run":
+            return int(any(c["status"] != "completed" for c in result["children"]))
+        return 0
+    elif args.action in {"create", "run"}:
         document = read_attachment(args.file) if args.file else None
         params = {"goal": args.goal, "document": document, "lifetime": args.lifetime}
         if args.memory_scope is not None:
@@ -201,5 +226,5 @@ if __name__ == "__main__":
     else:
         try:
             sys.exit(cli())
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, sqlite3.Error, RecursionError) as exc:
             sys.exit(str(exc))

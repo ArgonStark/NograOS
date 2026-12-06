@@ -122,6 +122,22 @@ missions. Model alias and port default to nogra-local and 8080 in the systemd us
 
 On Linux, Run / resume checks memory headroom and the owner model lock before planning and before each model-backed child. A measured shortage or busy slot defers the mission. The same run checks for recovery for up to 30 seconds from the start of the attempt and continues automatically when resources return. Timeline records the deferral reason and the recovery. Completed children keep their results. Cancellation or the original deadline still stops work. If the attempt's wait expires first, the owner can resume the saved mission before its deadline.
 
+### Run typed steps with an owner grant
+
+Create a named grant for a workspace, research, or market-scout plan. The grant records the allowed actions, call limit, and expiration. A workspace action additionally checks the real path against the owner's directory. The owner can revoke a grant while it is active. Revocation blocks subsequent calls. An action already dispatched can finish.
+
+The example below grants workspace inspection only, runs it through the private supervisor socket, and returns the steps' outcomes. Replace `1` with the grant ID printed by `grant-create`.
+
+```sh
+nogra-shell grant-create lab-coder --action-name workspace.read --root "$PWD" --max-calls 2
+python3 -c 'import json, os; print(json.dumps([{"action": "workspace.read", "params": {"path": os.getcwd()}}]))' |
+  nogra-shell grant-run 1 -
+nogra-shell grant-timeline 1
+nogra-shell grant-revoke 1
+```
+
+Running a plan with `public.discover` or `public.wikipedia` can send its query to the named public service. The grant records child start, denial, completion, and revocation without retaining the query or result. Use `grant-get` to see the current profile and remaining calls. Use `grant-timeline --after SEQ` to page through its events. A grant ID identifies this CLI workflow and has its own timeline. Device missions created with `nogra-shell create` continue using their existing capability snapshots. The quote hook enforces a ceiling but the installed grant workflow has no supplier quote adapter or wallet signer.
+
 ### Run a saved mission when model resources are idle
 
 In an installed Linux user session, the owner can arm one new or deferred mission at a time.
@@ -230,6 +246,23 @@ To exercise user-service restart on Linux, set `NOGRA_CONTINUITY_SMOKE=1` and
 `python3 -B -m unittest discover -s workers/local -p test_model_continuity.py`.
 This optional test uses a unique transient user service, a temporary configuration and private
 socket, and one real local disk mission.
+
+### Review a draft with a local and external model
+
+Open **Mission Control → Core → External collaborators**. Choose Anthropic, OpenAI or OpenRouter and enter a model ID. Set the outbound request byte ceiling and the model's output token limit. **Save provider** stores those settings in your private NograOS configuration. The API key can be entered in the masked field for one review or read from GNOME Keyring when the field is empty. Install `libsecret-tools` if you want to configure the optional keyring from a terminal.
+
+Enter a brief and draft with the local model. The window shows the exact request, destination, byte count and SHA-256. After you approve that request, the external reviewer returns a text critique and the local model produces a revision. The draft, critique, revision and provider-reported token usage are saved privately with one collaboration mission ID. Each authorization sends at most one external request. The collaboration can offer ideas about market or treasury work, and that text has no capability to issue orders, sign or broadcast transactions.
+
+You can configure an external A2A 1.0 text reviewer instead. Discover agents with `nogra-shell discover-service "agent category"`, verify the chosen agent supports text review and enter its exact public JSON-RPC HTTPS endpoint. NograOS sends the approved text to that endpoint without any model-provider key. It accepts completed text replies and does not follow links or URLs supplied in replies.
+
+From a terminal, configure and run the same workflow. The terminal asks for the printed SHA-256 before sending.
+
+```sh
+nogra-review configure anthropic MODEL_ID --max-input-bytes 16384 --max-output-tokens 1024
+nogra-review run 'Compare two execution plans and suggest a smaller first step.'
+```
+
+The provider protocols are [Anthropic Messages](https://platform.claude.com/docs/en/api/messages), [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat), [OpenRouter Chat Completions](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request) and [A2A 1.0](https://a2a-protocol.org/latest/specification/).
 
 ### Read model readiness and saved mission checkpoints
 

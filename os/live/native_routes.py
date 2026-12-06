@@ -1,4 +1,4 @@
-"""Offline Wallet and Identity views and the installed Market entry point."""
+"""Wallet and Identity views and the installed Market entry point."""
 from datetime import datetime, timezone
 import json
 import os
@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import stat
 
+from ens_registration_view import add_ens_registration
 from native_style import brand_mark, style_window, styled
+from treasury_view import add_treasury_preview
+from wallet_view import add_local_wallet
 
 
 EXTERNAL_VIEWS = {route: f"https://nograos.com/?view={route}" for route in ("market", "wallet", "identity")}
@@ -99,7 +102,7 @@ def launch_market(Gio, GLib):
         return False
 
 
-def open_route(route, parent, Gtk, Gio, GLib):
+def open_route(route, parent, Gtk, Gio, GLib, *, application=None):
     if route == "market":
         if launch_market(Gio, GLib):
             return
@@ -114,29 +117,69 @@ def open_route(route, parent, Gtk, Gio, GLib):
     else:
         return
 
-    dialog = Gtk.Dialog(title=f"NograOS {title}", transient_for=parent, modal=True, destroy_with_parent=True)
-    dialog.set_default_size(565, -1)
+    dialog = Gtk.Dialog(title=f"NograOS {title}", transient_for=parent, modal=parent is not None,
+                        destroy_with_parent=parent is not None)
+    if application is not None:
+        application.add_window(dialog)
+    dialog.set_default_size(800, 570)
+    dialog.set_size_request(570, 360)
     style_window(dialog, Gtk)
     dialog.add_buttons("Close", Gtk.ResponseType.CLOSE, "Open public website", WEB_RESPONSE)
     dialog.set_default_response(Gtk.ResponseType.CLOSE)
     body = dialog.get_content_area()
     body.set_spacing(12)
-    body.set_border_width(18)
-    brand = styled(Gtk.Box(spacing=10), "nogra-brand-header")
-    brand.pack_start(brand_mark(Gtk, 29), False, False, 0)
-    brand.pack_start(styled(Gtk.Label(label=title, xalign=0), "nogra-heading"), True, True, 0)
-    body.pack_start(brand, False, False, 0)
+    body.set_border_width(14)
+    content = Gtk.Box(spacing=14)
+    body.pack_start(content, True, True, 0)
+    stack = Gtk.Stack()
+    stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+    stack.set_vhomogeneous(False)
+    stack.set_hhomogeneous(False)
+    if route in ("wallet", "identity"):
+        side = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), "nogra-sidebar")
+        side.set_size_request(155, -1)
+        mark = styled(Gtk.Box(spacing=8), "nogra-brand-header")
+        mark.pack_start(brand_mark(Gtk, 23), False, False, 0)
+        mark.pack_start(styled(Gtk.Label(label="NograOS", xalign=0), "nogra-brand"), False, False, 0)
+        side.pack_start(mark, False, False, 0)
+        nav = styled(Gtk.StackSidebar(stack=stack), "nogra-section-nav")
+        nav.get_accessible().set_name(f"{title} sections")
+        side.pack_start(nav, True, True, 0)
+        content.pack_start(side, False, False, 0)
+    content.pack_start(stack, True, True, 0)
+
+    def page(identifier, name, heading):
+        area = Gtk.ScrolledWindow()
+        area.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11)
+        area.add(column)
+        column.pack_start(styled(Gtk.Label(label=heading, xalign=0), "nogra-heading"), False, False, 0)
+        stack.add_titled(area, identifier, name)
+        return column
+
+    overview = page("overview", "Overview", title)
     card = styled(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9), "nogra-panel")
-    body.pack_start(card, False, False, 0)
+    overview.pack_start(card, False, False, 0)
     card.pack_start(styled(Gtk.Label(label=state, xalign=0, wrap=True), "nogra-section-title"), False, False, 0)
     if rows:
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
         for index, (name, value) in enumerate(rows):
             grid.attach(styled(Gtk.Label(label=name, xalign=0), "nogra-muted"), 0, index, 1, 1)
-            grid.attach(Gtk.Label(label=value, xalign=0, selectable=True), 1, index, 1, 1)
+            field = Gtk.Label(label=value, xalign=0, selectable=True, wrap=True)
+            field.set_max_width_chars(40)
+            grid.attach(field, 1, index, 1, 1)
         card.pack_start(grid, False, False, 0)
     description = styled(Gtk.Label(label=note, xalign=0, wrap=True, max_width_chars=58), "nogra-muted")
     card.pack_start(description, False, False, 0)
+    if route == "wallet":
+        account = page("account", "Accounts", "Wallet accounts")
+        add_local_wallet(dialog, account, Gtk, GLib)
+        treasury = page("treasury", "Treasury", "Treasury policy")
+        configured_account = dict(rows).get("Public account", "")
+        add_treasury_preview(dialog, treasury, Gtk, GLib, configured_account)
+    if route == "identity":
+        identity = page("ens-tools", "ENS tools", "Ethereum Name Service")
+        add_ens_registration(dialog, identity, Gtk, GLib)
     error = Gtk.Label(label="A web browser could not be opened.", xalign=0, wrap=True)
     error.set_no_show_all(True)
     body.pack_start(error, False, False, 0)

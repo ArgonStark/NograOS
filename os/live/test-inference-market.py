@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -63,11 +64,39 @@ def main():
     assert entry['Desktop Entry']['Name'] == 'NograOS Inference Market' and not entry['Desktop Entry'].getboolean('Terminal')
     executable = args.stage/entry['Desktop Entry']['Exec'].lstrip('/')
     assert os.access(executable, os.X_OK)
+    sys.path.insert(0, str(executable.resolve().parent))
     spec = importlib.util.spec_from_file_location('marketplace', executable.resolve()); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {'XDG_STATE_HOME': state}), gateway_fixture() as (origin, seen):
         if not args.live_quote:
             inquire = module.inquire
             module.inquire = lambda job: inquire(job, origin=origin)
+        from market_sellers import SellerListing, SellerPage
+        cursor = "1" * 64
+        seller_reads = []
+        revision = 1
+        offline = False
+        def read_catalog(after=None):
+            seller_reads.append(after)
+            if offline:
+                raise OSError("fixture seller directory offline")
+            listing = SellerListing(after or cursor, "ed25519:" + "2" * 64, "fixture-seller", revision,
+                                    f"Demo listing {revision}", "Native signed listing fixture.", "inference",
+                                    "http:json", "4200", "hedera:mainnet")
+            return SellerPage((listing,), cursor if after is None else None)
+        from market_hosted import HostedOffer
+        hosted_reads = []
+        hosted_offline = False
+        hosted_expiry = None
+
+        def read_offers():
+            hosted_reads.append(True)
+            if hosted_offline:
+                raise OSError("fixture offers offline")
+            return (HostedOffer("lab/model-1", 1, "0.0.123", None, 2048, 128, hosted_expiry),)
+
+        module.read_hosted_offers = read_offers
+        module.read_public_directory = read_catalog
+        module.SELLER_REFRESH_SECONDS = 1
         window = module.create_window()
         widgets = []
 
@@ -76,11 +105,14 @@ def main():
             if isinstance(widget, Gtk.Container):
                 for child in widget.get_children(): inspect(child)
         inspect(window)
-        selector, = [w for w in widgets if isinstance(w, Gtk.ComboBoxText)]
+        selector, = [w for w in widgets if isinstance(w, Gtk.FlowBox)
+                     and w.get_accessible().get_name() == 'Installed services']
+        cards = {w.get_accessible().get_name(): w for w in widgets if isinstance(w, Gtk.RadioButton)}
+        assert {'evidence-extraction', 'csv-to-records', 'text-inference'} <= cards.keys()
         submit, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Request price']
         retry, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Retry last saved request']
-        selector.set_active_id('csv-to-records'); assert not submit.is_visible()
-        selector.set_active_id('evidence-extraction'); assert submit.is_visible()
+        cards['csv-to-records'].clicked(); assert not submit.is_visible()
+        cards['evidence-extraction'].clicked(); assert submit.is_visible()
         question, = [w for w in widgets if type(w) is Gtk.Entry and w.get_text() == '']
         question.set_text('When does the workshop open?')
         text, = [w for w in widgets if isinstance(w, Gtk.TextView) and w.is_visible()]
@@ -103,21 +135,95 @@ def main():
             assert '4,200 tinybar (0.00004200 HBAR)' in status and 'capacity is unavailable' in status
             assert click(retry) == status and len(seen) == 2 and seen[0] == seen[1]
         print('GTK from installed desktop entry:', status, '\nPrivate session 0600; order 0600; directory 0700.')
-        selector.set_active_id('text-inference')
+        cards['text-inference'].clicked()
         assert not submit.is_visible() and not retry.is_visible()
-        execute, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Run on this device']
+        execute, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Run mission']
         assert execute.is_visible()
         prompt, = [w for w in widgets if isinstance(w, Gtk.TextView) and w.is_visible()]
         assert click(execute, 'Enter a prompt') and len(sessions) == 1
         if args.live_model:
             prompt.get_buffer().set_text('Reply with the single word READY.')
-            limit, = [w for w in widgets if isinstance(w, Gtk.SpinButton) and w.is_visible()]
+            limit, = [w for w in widgets if isinstance(w, Gtk.SpinButton)
+                      and w.get_accessible().get_name() == 'Maximum output tokens']
             limit.set_value(16)
-            result = click(execute, 'unsloth/')
+            result = click(execute, 'mission-')
             assert 'READY' in result and 'output tokens' in result
             print('GTK local model:', result)
         assert len(list(Path(state).rglob('session.json'))) == 1
-        selector.set_active_id('csv-to-records'); assert not execute.is_visible()
+        cards['csv-to-records'].clicked(); assert not execute.is_visible()
+        assert seller_reads == []
+        tabs, = [w for w in widgets if isinstance(w, Gtk.Notebook)]
+        seller_status, = [w for w in widgets if w.get_accessible().get_name() == 'Seller directory status']
+
+        def wait_until(check):
+            until = time.monotonic() + 4
+            while not check() and time.monotonic() < until:
+                while Gtk.events_pending():
+                    Gtk.main_iteration_do(False)
+                time.sleep(.02)
+            assert check(), (seller_status.get_text(), seller_reads)
+
+        def has_label(text):
+            widgets.clear()
+            inspect(window)
+            return any(isinstance(w, Gtk.Label) and w.get_text() == text for w in widgets)
+
+        tabs.set_current_page(1)
+        wait_until(lambda: seller_status.get_text().startswith('Page 1'))
+        assert seller_reads == [None]
+        assert has_label('Seller signature checked · Pending review')
+        refresh, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Refresh listings']
+        next_page, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Next page']
+        next_page.clicked()
+        wait_until(lambda: seller_status.get_text().startswith('Page 2'))
+        revision = 2
+        wait_until(lambda: has_label('Demo listing 2'))
+        assert seller_reads[-2:] == [cursor, cursor] and seller_status.get_text().startswith('Page 2')
+        tabs.set_current_page(0)
+        hidden_reads = len(seller_reads)
+        until = time.monotonic() + 2.2
+        wait_until(lambda: time.monotonic() >= until)
+        assert len(seller_reads) == hidden_reads
+        revision = 3
+        tabs.set_current_page(1)
+        wait_until(lambda: has_label('Demo listing 3'))
+        assert seller_reads[-1] == cursor and seller_status.get_text().startswith('Page 2')
+        offline = True
+        refresh.clicked()
+        wait_until(lambda: seller_status.get_text().startswith('Could not refresh'))
+        assert has_label('Demo listing 3') and not next_page.get_sensitive()
+        offline = False
+        refresh.clicked()
+        wait_until(lambda: seller_status.get_text().startswith('Page 1'))
+        assert seller_reads[-1] is None and next_page.get_sensitive()
+        tabs.set_current_page(0)
+        cards['evidence-extraction'].clicked()
+        assert submit.is_visible()
+        assert hosted_reads == []
+        cards['text-inference'].clicked()
+        browse, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Browse hosted inference']
+        hosted_status, = [w for w in widgets if w.get_accessible().get_name() == 'Hosted inference status']
+        hosted_refresh, = [w for w in widgets if isinstance(w, Gtk.Button) and w.get_label() == 'Refresh offers']
+        guide, = [w for w in widgets if isinstance(w, Gtk.LinkButton)]
+        assert guide.get_uri() == 'https://nograos.com/?view=market&catalog=buyers'
+        hosted_expiry = int(time.time()) + 2
+        module.SELLER_REFRESH_SECONDS = 30
+        browse.clicked()
+        wait_until(lambda: has_label('Available for a Mainnet quote'))
+        assert has_label('0.00000001 HBAR per order · 1 tinybar') and has_label('Recipient 0.0.123')
+        assert has_label('Native HBAR transfer · Buyer pays network fee')
+        wait_until(lambda: hosted_status.get_text().startswith('No hosted inference offers'))
+        assert not has_label('lab/model-1') and len(hosted_reads) == 1
+        hosted_expiry = int(time.time()) + 90
+        hosted_refresh.clicked()
+        wait_until(lambda: has_label('lab/model-1'))
+        hosted_offline = True
+        hosted_refresh.clicked()
+        wait_until(lambda: hosted_status.get_text().startswith('Could not verify'))
+        assert not has_label('lab/model-1')
+        tabs.set_current_page(0)
+        assert browse.is_visible() and len(list(Path(state).rglob('session.json'))) == 1
+        print('GTK hosted offers: native navigation, HBAR and fee terms, expiry, refresh, offline clearing.')
         window.destroy()
 
 
