@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@walletconnect/sign-client": "^2.22.4"
+  }
+}

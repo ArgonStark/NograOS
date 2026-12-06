@@ -1,0 +1,10 @@
+node_modules/
+client/node_modules/
+walletconnect.sqlite/
+claims/
+owner-mission.claim
+*.json
+*.jsonl
+*.new
+!client/package.json
+!client/package-lock.json
