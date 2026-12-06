@@ -1,0 +1,28 @@
+[Unit]
+Description=NograOS read-only market mission preview
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Group=caddy
+RuntimeDirectory=nogra-mission-preview
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/bin/python3 -B /opt/nogra-mission-preview/current/mission_preview.py --socket /run/nogra-mission-preview/preview.sock
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+MemoryMax=96M
+TasksMax=8
+
+[Install]
+WantedBy=multi-user.target
