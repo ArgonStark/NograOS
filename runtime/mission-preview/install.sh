@@ -18,7 +18,7 @@ test -s /srv/nograos/current/index.html
 getent group caddy >/dev/null
 test ! -e "$unit" && test ! -L "$unit" || { echo "Existing unit requires review" >&2; exit 1; }
 test ! -e "$base/current" && test ! -L "$base/current" || { echo "Existing service requires review" >&2; exit 1; }
-if grep -Fq '@nograMissionPreview' "$conf"; then echo "Existing route requires review" >&2; exit 1; fi
+if grep -Fq '/api/mission-preview/v1/' "$conf"; then echo "Existing route requires review" >&2; exit 1; fi
 mkdir -p "$base/releases"
 work=$(mktemp -d "$base/install.XXXXXXXX")
 chmod 700 "$work"

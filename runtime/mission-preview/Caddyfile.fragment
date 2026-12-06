@@ -1,5 +1,5 @@
-@nograMissionPreview path /api/mission-preview/v1/budget /api/mission-preview/v1/capacity /api/mission-preview/v1/zero
-handle @nograMissionPreview {
+# NograOS read-only market preview
+handle /api/mission-preview/v1/* {
     reverse_proxy unix//run/nogra-mission-preview/preview.sock {
         header_up -Authorization
         header_up -Cookie
