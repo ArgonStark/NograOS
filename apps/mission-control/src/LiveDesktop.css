@@ -20,3 +20,18 @@
 .recorded-guest figcaption{display:flex;align-items:baseline;gap:.65rem;flex-wrap:wrap;padding:.8rem 1rem .15rem;line-height:1.5}
 .recorded-guest figcaption span{color:#c3cedf}
 .recorded-scenes button[aria-pressed=true]{border-color:#a1caff;background:#344a6a}
+.desktop-workspace{display:grid;grid-template-columns:minmax(0,2fr) minmax(17rem,1fr);align-items:start;gap:1rem}
+.market-mission{box-sizing:border-box;min-width:0;border:1px solid #39425a;border-radius:12px;padding:1.2rem;background:#1a2030;line-height:1.5}
+.market-mission h2{margin:0;font-size:1.22rem}
+.market-mission p{margin:.65rem 0;color:#c3cedf}
+.market-mission label{display:grid;gap:.35rem}
+.market-mission select{padding:.5rem;border:1px solid #566481;border-radius:6px;color:#edf1fa;background:#101724;font:inherit}
+.market-mission select:focus-visible{outline:2px solid #9dc5ff}
+.market-mission ul{list-style:none;padding:0;margin:.6rem 0}
+.market-mission li{border-top:1px solid #39425a;padding:.55rem 0;font-size:.92rem}
+.market-mission li strong,.market-mission li span,.market-mission [role=status] strong{display:block;overflow-wrap:anywhere}
+.market-mission [role=status]:not(:empty){margin-top:.7rem}
+.market-mission code{font-size:.75rem;overflow-wrap:anywhere}
+@media(max-width:800px){.desktop-workspace{grid-template-columns:minmax(0,1fr)}}
+
+.live-desktop header nav{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
