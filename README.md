@@ -10,6 +10,8 @@ NograOS is a Debian 13 and GNOME operating system for running agents with explic
 - Download the amd64 [RC9 ISO and checksum](https://nograos.com/#download). Choose **Live** to open GNOME, or use the installer on a separate target disk. The [release notes](https://nograos.com/releases/rc9-01085d2.md) identify the exact image and source commit.
 - From GNOME, open **NograOS Missions** to create a mission. Mission Control shows the child agents, their tool decisions and their results. See the [GNOME and Shell guide](os/live/README.md) and [local model setup](workers/local/README.md).
 
+The [agent namespace permission check](https://nograos.com/ens/) reads the ENSv2 registry on Ethereum Mainnet. Enter an agent name and an account to see whether it can attach a subregistry. Leaving the account blank checks the registered owner. The result includes its block and current A2A record.
+
 ## How it fits together
 
 | Layer | Responsibility |
