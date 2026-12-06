@@ -1,0 +1,78 @@
+{
+  "name": "nograos.eth",
+  "network": "Ethereum Mainnet",
+  "chain_id": 1,
+  "registry_v2": "0xf60aba43e1f7f3dab1186ff03b561401c9df85e2",
+  "publication": {
+    "transaction": "0x587abcd76eab08794596fd93d185f41f0511b02fd5acbf19c296f7329b1316b1",
+    "block": 26570548,
+    "block_hash": "0x4299283bbbc7617d763bdea59a2c19f96aaf3a566de8d45b5a922be1dd00a7c8",
+    "status": "success",
+    "owner": "0xdc848f8ce25bfadd7105dd902bcb162f656cf044",
+    "resolver": "0x0be51aafb425aa1747cdde84aa3ad01e0b493277",
+    "finalized_observation": {
+      "block": "26570571",
+      "block_hash": "0xd203606a26cc2103aeaa98dd68803f5b98203d4b4a2817d609a0b76a29a704f9",
+      "replayed_records_match": true
+    }
+  },
+  "records": {
+    "agent-endpoint[a2a]": "https://nograos.com/a2a/v1",
+    "agent-context": "https://hol.org/registry/agent/uaid:aid:7Y6WngXKasQKneXgi2XLKWnQ6ipaMxzwatkPeueUb8PQiMi3YoWfApRey3RbAm96RT"
+  },
+  "buyer_discovery": {
+    "observed": "2026-12-06T10:30:40.294475+00:00",
+    "name": "nograos.eth",
+    "chain_id": 1,
+    "block": "26570564",
+    "block_hash": "0x56243bd345253d0460956af3a7e61cc841bbe28f9aff34485b4bb64b6e48d2ee",
+    "resolved_endpoint": "https://nograos.com/a2a/v1",
+    "card_url": "https://nograos.com/.well-known/agent-card.json",
+    "card_name": "NograOS service directory",
+    "card_version": "1.2.0",
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "SendMessage",
+      "params": {
+        "message": {
+          "messageId": "43884c90-8f28-4640-8846-ce7046151707",
+          "role": "ROLE_USER",
+          "parts": [
+            {
+              "text": "list marketplace offers"
+            }
+          ]
+        }
+      }
+    },
+    "response": {
+      "version": 1,
+      "buyer_guide": "https://nograos.com/?view=market&catalog=buyers",
+      "offers": [
+        {
+          "id": "hosted-text-inference",
+          "network": "hedera:mainnet",
+          "kind": "text-inference",
+          "offer_url": "https://nograos.com/api/mainnet/inference/offer",
+          "availability": "check_offer"
+        },
+        {
+          "id": "json-normalize",
+          "network": "hedera:testnet",
+          "kind": "json-normalize",
+          "offer_url": "https://nograos.com/api/testnet/json/offer",
+          "availability": "check_offer"
+        }
+      ]
+    }
+  },
+  "browser": {
+    "url": "https://nograos.com/?view=identity&chain=mainnet&name=nograos.eth",
+    "block": "26570570",
+    "hash": "0x40a69cde07d57bcdde1cef0aa17915f3b010078d41d779b7daf98d55c2a36d7c",
+    "name": "nograos.eth",
+    "service_card_http_status": 200,
+    "agent_card_interface_matched": true
+  }
+}

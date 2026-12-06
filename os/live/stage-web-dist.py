@@ -34,6 +34,18 @@ def recording_frames(src):
     return allowed
 
 
+def ens_outputs(src):
+    source = src / "apps/mission-control/ens"
+    if not source.exists():
+        return {}
+    pins = json.loads((source / "dist-sha256.json").read_text(encoding="utf-8"))
+    if not isinstance(pins, dict) or set(pins) != {"index.html", "authority.js", "licenses.txt"}:
+        raise ValueError("Invalid ENS checker file list")
+    if any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value) for value in pins.values()):
+        raise ValueError("Invalid ENS checker checksum")
+    return {Path("ens") / name: value for name, value in pins.items()}
+
+
 def stage(src, dist, target):
     contracts = json.loads((src / "runtime/public-contract-files.json").read_text())
     public = {Path("contracts") / name: src / "contracts" / name for name in contracts}
@@ -46,6 +58,10 @@ def stage(src, dist, target):
                  "releases/rc9-01085d2.md"):
         public[Path(name)] = app_public / name
     directories = {Path("assets"), *(parent for path in public for parent in path.parents)}
+
+    ens = ens_outputs(src)
+    if ens:
+        directories.add(Path("ens"))
 
     recorded = recording_frames(src)
     files = []
@@ -63,12 +79,26 @@ def stage(src, dist, target):
             elif (frame := re.fullmatch(r"assets/(gnome-[a-f0-9]{7}-(?:running|completed))-[A-Za-z0-9_-]{8}\.png", name.as_posix())) \
                     and frame.group(1) in recorded and path.is_file() and filecmp.cmp(path, recorded[frame.group(1)], shallow=False):
                 files.append(name)
+            elif name in ens and path.is_file():
+                if hashlib.sha256(path.read_bytes()).hexdigest() != ens[name]:
+                    raise ValueError(f"ENS checker checksum mismatch: {name}")
+                files.append(name)
             elif name in public and path.is_file() and filecmp.cmp(path, public[name], shallow=False):
                 files.append(name)
             else:
                 raise ValueError(f"Unexpected file or directory in Mission Control dist: {name}")
 
     visit(dist)
+    missing = ens.keys() - set(files)
+    if missing:
+        raise ValueError(f"Missing ENS checker file: {min(missing)}")
+    staged_ens = target / "ens"
+    if staged_ens.is_symlink() or (staged_ens.exists() and not staged_ens.is_dir()):
+        raise ValueError("Unexpected staged ENS checker directory")
+    if staged_ens.is_dir():
+        for path in staged_ens.iterdir():
+            if path.relative_to(target) not in ens or path.is_symlink() or not path.is_file():
+                raise ValueError(f"Unexpected staged ENS checker entry: {path.name}")
     # The GNOME user and the rootless Mission Control service both read this tree.
     staged_directories = {Path("assets"), *(parent for name in files for parent in name.parents)}
     for name in sorted(staged_directories, key=lambda path: len(path.parts)):
