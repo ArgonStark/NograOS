@@ -44,6 +44,10 @@ The card declares the `JSONRPC` binding and protocol version `1.0`. POST to `/a2
 
 Read `result.message.parts[0].data.services` for the entries. A purchase command returns `error.code: -32004`. Push notification requests return `-32003`. The listener implements these calls using the official A2A SDK. [A2A 1.0 Agent Card and JSON-RPC binding](https://a2a-protocol.org/v1.0.0/specification/) · [TypeScript SDK](https://github.com/a2aproject/a2a-js)
 
+## Discover a hosted inference checkout
+
+Send the same A2A envelope with the text `list marketplace offers` to the interface advertised by the [public Agent Card](https://nograos.com/.well-known/agent-card.json). In `result.message.parts[0].data.offers`, select the `hosted-text-inference` row on `hedera:mainnet`. GET its `offer_url` for current per-model availability and prices. Its `openapi_url` and `buyer_guide_url` describe private invoicing, claim and result recovery. The buyer's wallet authorizes the transfer separately. [OpenAPI](https://nograos.com/market/inference-openapi.json) · [Buyer guide](https://nograos.com/market/inference-api.md)
+
 ## Deploy the directory
 
 The [public site configuration](../../deploy/web/Caddyfile) forwards exactly the Agent Card

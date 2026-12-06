@@ -6,16 +6,22 @@ import { A2A_ERROR_CODE as codes, JsonRpcContentTypeNotSupportedError, JsonRpcPu
 
 const offersCommand = 'list marketplace offers';
 const buyerGuide = '/?view=market&catalog=buyers';
-const offers = [
-  { id: 'hosted-text-inference', network: 'hedera:mainnet', kind: 'text-inference', offer: '/api/mainnet/inference/offer' },
-  { id: 'json-normalize', network: 'hedera:testnet', kind: 'json-normalize', offer: '/api/testnet/json/offer' },
-];
-
 function marketplaceDirectory(origin) {
   return {
     version: 1,
     buyer_guide: origin + buyerGuide,
-    offers: offers.map(({ offer, ...service }) => ({ ...service, offer_url: origin + offer, availability: 'check_offer' })),
+    offers: [
+      {
+        id: 'hosted-text-inference', network: 'hedera:mainnet', kind: 'text-inference',
+        offer_url: origin + '/api/mainnet/inference/offer', availability: 'check_offer',
+        openapi_url: origin + '/market/inference-openapi.json',
+        buyer_guide_url: origin + '/market/inference-api.md',
+      },
+      {
+        id: 'json-normalize', network: 'hedera:testnet', kind: 'json-normalize',
+        offer_url: origin + '/api/testnet/json/offer', availability: 'check_offer',
+      },
+    ],
   };
 }
 

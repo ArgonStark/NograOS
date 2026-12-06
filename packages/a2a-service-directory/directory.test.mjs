@@ -122,12 +122,21 @@ test('a standard SDK client discovers live offer URLs without confusing availabi
       buyer_guide: origin + '/?view=market&catalog=buyers',
       offers: [
         { id: 'hosted-text-inference', network: 'hedera:mainnet', kind: 'text-inference',
-          offer_url: origin + '/api/mainnet/inference/offer', availability: 'check_offer' },
+          offer_url: origin + '/api/mainnet/inference/offer', availability: 'check_offer',
+          openapi_url: origin + '/market/inference-openapi.json', buyer_guide_url: origin + '/market/inference-api.md' },
         { id: 'json-normalize', network: 'hedera:testnet', kind: 'json-normalize',
           offer_url: origin + '/api/testnet/json/offer', availability: 'check_offer' },
       ],
     },
   }]);
+  const hosted = reply.parts[0].data.offers[0];
+  const publicFile = (url) => new URL('../../apps/mission-control/public' + new URL(url).pathname, import.meta.url);
+  const api = JSON.parse(await readFile(publicFile(hosted.openapi_url), 'utf8'));
+  const guide = await readFile(publicFile(hosted.buyer_guide_url), 'utf8');
+  assert.equal(api.openapi, '3.1.0');
+  assert.ok(api.paths[new URL(hosted.offer_url).pathname].get);
+  assert.equal(api.externalDocs.url, api.servers[0].url + new URL(hosted.buyer_guide_url).pathname);
+  assert.match(guide, /\/direct\/quotes/);
 });
 
 test('the documented smoke client reports the catalog purchase flags', async () => {
