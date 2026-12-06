@@ -21,9 +21,10 @@ import {
   claimWindow,
   directChannel,
   directProof,
-  exchangeRate,
+  readPublishedRates,
+  rateAt,
   pricedPolicy,
-  type Rate,
+  type PublishedRates,
   rateUrl,
 } from './hosted-direct.ts';
 
@@ -58,7 +59,7 @@ type Config = {
   amount: string;
   priceValidUntil: number;
   budget: bigint;
-  direct?: { daily: bigint; rate?: Rate };
+  direct?: { daily: bigint; rates?: PublishedRates };
   supply?: Supply[];
   ready?: Set<string>;
 };
@@ -230,7 +231,6 @@ export function hostedMarketHandler(
 ) {
   initializeHostedMarket(db);
   const supply = config.supply ?? readRoster(['--legacy', config.amount]);
-  const policies = () => config.direct?.rate ? supply.map((p) => pricedPolicy(p, config.direct!.rate!)) : supply;
   const getNative = (id: string) =>
     db.prepare('SELECT * FROM hosted_native_invoices WHERE order_id=?').get(
       id,
@@ -242,25 +242,32 @@ export function hostedMarketHandler(
       transaction_id: string | null;
       basis: string;
     } | undefined;
-  const basis = () =>
-    config.direct?.rate
-      ? {
+  function termsAt(at: number) {
+    const snapshot = config.direct?.rates;
+    const rate = rateAt(snapshot, at);
+    const priceUntil = config.direct
+      ? (rate && snapshot ? Math.min(rate.expires, snapshot.freshUntil) : 0)
+      : config.priceValidUntil;
+    // Leave at least 30 seconds for an owner to review and submit a native transfer.
+    const active = config.direct ? priceUntil >= at + 30 : priceUntil > at + 180 && priceUntil <= at + 900;
+    return {
+      active, priceUntil,
+      checkoutUntil: config.direct ? Math.min(at + 120, priceUntil) : at + 120,
+      policies: rate ? supply.map(p => pricedPolicy(p, rate)) : supply,
+      basis: rate ? {
         exchange_rate_url: rateUrl,
-        cent_equivalent: config.direct.rate.cents,
-        hbar_equivalent: config.direct.rate.hbars,
-        rate_expiration_unix_s: config.direct.rate.expires,
+        cent_equivalent: rate.cents,
+        hbar_equivalent: rate.hbars,
+        rate_expiration_unix_s: rate.expires,
         fee_policy: 'buyer_pays_network_fee_separately',
-      }
-      : undefined;
+      } : undefined,
+    };
+  }
   const ready = (policy: Supply) => config.ready === undefined || config.ready.has(policy.model);
   const lookup = (id: string) =>
     db.prepare('SELECT * FROM hosted_orders WHERE order_id=?').get(id) as
       | Row
       | undefined;
-  const active = () =>
-    (!config.direct || !!config.direct.rate) &&
-    config.priceValidUntil > now() + 180 &&
-    config.priceValidUntil <= now() + 900;
   const inFlight = new Map<string, Promise<Delivered>>();
   const urls = (id: string) => ({
     payment_url: config.origin + resource + '/orders/' + id + '/payment',
@@ -427,17 +434,18 @@ export function hostedMarketHandler(
     if (request.method === 'GET' && path === resource + '/offer') {
       const canIssue = Number(db.prepare('SELECT COUNT(*) n FROM hosted_orders').get()?.n) <
         1024;
-      const models = policies().map((policy) => ({
+      const terms = termsAt(now());
+      const models = terms.policies.map((policy) => ({
         model: policy.model,
         amount_atomic: policy.amount_atomic,
         recipient: config.recipient,
         fee_payer: config.direct ? null : config.feePayer,
         payment_channel: config.direct ? directChannel : 'x402',
-        ...(config.direct ? { price_basis: basis() } : {}),
+        ...(config.direct ? { price_basis: terms.basis } : {}),
         max_prompt_bytes: policy.max_prompt_bytes,
         max_output_tokens: policy.max_output_tokens,
-        available: canIssue && active() && ready(policy) && room(policy),
-        price_valid_until_unix_s: config.priceValidUntil,
+        available: canIssue && terms.active && ready(policy) && room(policy),
+        price_valid_until_unix_s: terms.priceUntil,
       }));
       return json({
         version: 1,
@@ -494,7 +502,9 @@ export function hostedMarketHandler(
       const fingerprint = (pinnedModel: string) => hash(JSON.stringify([pinnedModel, prompt, max, buyer, ceiling]));
       let row = lookup(id), created = false;
       if (!row) {
-        const policy = policies().find((p) => p.model === canonicalModel(model));
+        const issued = now();
+        const terms = termsAt(issued);
+        const policy = terms.policies.find((p) => p.model === canonicalModel(model));
         if (
           !policy || [config.recipient, config.feePayer].includes(buyer) ||
           Buffer.byteLength(prompt) > policy.max_prompt_bytes ||
@@ -507,7 +517,7 @@ export function hostedMarketHandler(
         try {
           row = lookup(id);
           if (
-            !row && active() && ready(policy) && room(policy) &&
+            !row && terms.active && ready(policy) && room(policy) &&
             Number(
                 db.prepare('SELECT count(*) n FROM hosted_orders').get()?.n,
               ) < 1024
@@ -523,12 +533,12 @@ export function hostedMarketHandler(
               max,
               policy.amount_atomic,
               config.recipient,
-              config.priceValidUntil,
+              terms.priceUntil,
               digest,
               buyer,
               config.direct ? buyer : config.feePayer,
               urls(id).payment_url,
-              now() + 120,
+              terms.checkoutUntil,
               fingerprint(policy.model),
             );
             db.prepare('INSERT INTO hosted_quote_policies VALUES (?,?,?,?)')
@@ -544,9 +554,9 @@ export function hostedMarketHandler(
               )
                 .run(
                   id,
-                  now(),
-                  now() + 120 + claimWindow,
-                  JSON.stringify(basis()),
+                  issued,
+                  terms.checkoutUntil + claimWindow,
+                  JSON.stringify(terms.basis),
                 );
             }
             row = lookup(id);
@@ -762,8 +772,8 @@ if (invokedDirectly(import.meta)) {
       async function refreshDirect() {
         if (!config.direct) return;
         const now = Math.floor(Date.now() / 1000);
-        const [rate, ready] = await Promise.all([
-          exchangeRate(fetch, now).catch(() => undefined),
+        const [rates, ready] = await Promise.all([
+          readPublishedRates(fetch, now).catch(() => undefined),
           inspectSupply(
             process.env.NOGRA_OPENROUTER_KEY!,
             config.supply!,
@@ -771,8 +781,7 @@ if (invokedDirectly(import.meta)) {
           ).catch(() => new Set<string>()),
         ]);
         config.ready = ready;
-        config.direct.rate = rate;
-        config.priceValidUntil = rate ? Math.min(rate.expires, rate.observed + 600) : 0;
+        config.direct.rates = rates;
       }
       if (config.direct) await refreshDirect();
       else facilitatorFor(config.recipient); // Validate the facilitator credential before accepting orders.
