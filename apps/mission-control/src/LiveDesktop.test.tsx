@@ -1,24 +1,30 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import DesktopDemo from "./DesktopDemo";
+import LiveDesktop from "./LiveDesktop";
 
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers()});
 
-it("opens the live guest by default and keeps the guided tour an explicit choice", async ()=>{
-  const fetch=vi.fn().mockResolvedValue(new Response(JSON.stringify({state:"ready"}),{status:200}));
-  vi.stubGlobal("fetch",fetch);
+it("keeps the public gallery and guided tour independent of any desktop relay", async ()=>{
+  vi.useFakeTimers();
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch",fetcher);
   render(<DesktopDemo/>);
-  expect(await screen.findByText("Guest available")).toBeVisible();
-  expect(screen.queryByRole("button",{name:"Open Mission Control"})).toBeNull();
   expect(screen.getByRole("region",{name:"Recorded RC9 GNOME walkthrough"})).toBeVisible();
-  expect(fetch.mock.calls.map(args=>args[0])).toEqual(["/api/desktop-demo/status"]);
+  expect(screen.getByRole("button",{name:"Compare live offers"})).toBeVisible();
+  expect(screen.queryByRole("button",{name:"Start live session"})).toBeNull();
+  expect(screen.queryByText("Live display unavailable")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Agent graph"}));
+  await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+  expect(screen.getByAltText("Recorded GNOME desktop · Agent graph")).toBeVisible();
   fireEvent.click(screen.getByRole("button",{name:"Open guided economic tour"}));
   expect(screen.getByRole("heading",{name:/Goal to receipt/})).toBeVisible();
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("disables controls and shows the connection state when the guest is offline", async ()=>{
   vi.stubGlobal("fetch",vi.fn().mockRejectedValue(new TypeError("disconnected")));
-  render(<DesktopDemo/>);
+  render(<LiveDesktop openTour={vi.fn()}/>);
   expect(await screen.findByText("Live display unavailable")).toBeVisible();
   expect(screen.queryByAltText(/framebuffer/)).toBeNull();
   expect(screen.getByRole("button",{name:"Start live session"})).toBeDisabled();
@@ -27,7 +33,7 @@ it("disables controls and shows the connection state when the guest is offline",
 it.each(["offline", "starting", "busy"])("shows recorded evidence immediately while the guest is %s", async state => {
   const mock = vi.fn(async () => Response.json({state}));
   vi.stubGlobal("fetch",mock);
-  render(<DesktopDemo/>);
+  render(<LiveDesktop openTour={vi.fn()}/>);
   const image = screen.getByRole("img", {name:"Recorded GNOME desktop · Economic result"});
   expect(image).toBeVisible();
   expect(screen.getByText(/tool quoted 6,600 tinybar/)).toBeVisible();
@@ -58,7 +64,7 @@ it("recovers automatically through waiting, live, stale sequence and a fresh fra
   });
   vi.stubGlobal("fetch",fetcher);
   async function advance(ms: number){await act(async()=>{await vi.advanceTimersByTimeAsync(ms)});}
-  render(<DesktopDemo/>);
+  render(<LiveDesktop openTour={vi.fn()}/>);
   await advance(0);
   expect(screen.getByText("Live display unavailable")).toBeVisible();
   state="ready"; await advance(5000);
