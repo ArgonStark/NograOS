@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PhysicalDemoRun from "./PhysicalDemoRun";
 
@@ -14,7 +14,7 @@ const result = {
   payment: { signed: false, broadcast: false, spend_tinybar: "0" },
 };
 
-const reply = (data: unknown, status = 200) => ({ ok: status < 300, json: async () => data });
+const reply = (data: unknown, status = 200) => ({ ok: status < 300, status, json: async () => data });
 
 function queue(completed: unknown = result) {
   return vi.fn().mockResolvedValueOnce(reply({ protocol, availability: "ready" }))
@@ -53,6 +53,57 @@ describe("private live worker result", () => {
     expect(screen.getByText(worker)).toBeVisible();
     expect(screen.getByText(/Guard decision takes precedence/)).toBeVisible();
     expect(screen.queryByText(token)).toBeNull();
+  });
+
+  it("resumes the same review after interrupted reads without resubmitting the offer", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(reply({ protocol, availability: "ready" }))
+      .mockResolvedValueOnce(reply({ protocol, id, read_token: token, state: "queued", expires_at_unix_s: Math.floor(Date.now() / 1000) + 60 }, 202))
+      .mockRejectedValueOnce(new TypeError("Network error"))
+      .mockResolvedValueOnce(reply({}, 503))
+      .mockResolvedValueOnce(reply({ protocol, id, scenario: "compute-risk", offer: "premium", state: "complete", result }));
+    vi.stubGlobal("fetch", fetch);
+    render(<PhysicalDemoRun offer="premium" />);
+    const run = await screen.findByRole("button", { name: "Run selected offer live" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(run); });
+      expect(screen.getByText(/Reconnecting to your existing Guard review/)).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+      expect(screen.getByText(/Live worker result received/)).toBeVisible();
+      expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+      expect(fetch.mock.calls.slice(2).map(([url, init]) => [url, init.headers.Authorization]))
+        .toEqual(Array(3).fill([`/api/demo/workflows/${id}`, `Bearer ${token}`]));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("releases a disconnected review at its admission deadline", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(reply({ protocol, availability: "ready" }))
+      .mockResolvedValueOnce(reply({ protocol, id, read_token: token, state: "queued", expires_at_unix_s: Math.floor(Date.now() / 1000) + 2 }, 202))
+      .mockRejectedValue(new DOMException("Timed out", "TimeoutError"));
+    vi.stubGlobal("fetch", fetch);
+    render(<PhysicalDemoRun offer="premium" />);
+    const run = await screen.findByRole("button", { name: "Run selected offer live" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(run); });
+      expect(screen.getByText(/Reconnecting/)).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+      expect(screen.getByText(/No live result was verified/)).toBeVisible();
+      const stopped = fetch.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(fetch).toHaveBeenCalledTimes(stopped);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops polling when access expires on the server", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(reply({ protocol, availability: "ready" }))
+      .mockResolvedValueOnce(reply({ protocol, id, read_token: token, state: "queued", expires_at_unix_s: Math.floor(Date.now() / 1000) + 60 }, 202))
+      .mockResolvedValueOnce(reply({}, 403));
+    vi.stubGlobal("fetch", fetch);
+    render(<PhysicalDemoRun offer="premium" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Run selected offer live" }));
+    expect(await screen.findByText(/No live result was verified/)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("rejects a response claiming payment or contradictory Guard terms", async () => {

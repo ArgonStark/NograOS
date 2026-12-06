@@ -18,7 +18,7 @@ type Result = {
   agrees_with_guard: boolean;
   result_sha256: string;
 };
-type RunState = "idle" | "queued" | "running" | "complete" | "failed";
+type RunState = "idle" | "queued" | "running" | "reconnecting" | "complete" | "failed";
 
 const guardText: Record<GuardReason, string> = {
   fixed_terms_within_limit: "Preview allowed for the fixed, trusted offer.",
@@ -77,9 +77,12 @@ function parseResult(value: unknown, offer: Offer): Result | null {
   };
 }
 
+class TemporaryResponseError extends Error {}
+
 async function json(path: string, signal: AbortSignal, options?: RequestInit) {
   const response = await fetch(root + path, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
     mode: "same-origin", credentials: "omit", cache: "no-store" });
+  if (response.status === 408 || response.status === 429 || response.status >= 500) throw new TemporaryResponseError();
   if (!response.ok) throw new Error("live_unavailable");
   return object(await response.json());
 }
@@ -141,12 +144,15 @@ export default function PhysicalDemoRun({ offer }: { offer: string }) {
       }
       const id = admission.id, token = admission.read_token;
       const deadline = Math.min(admission.expires_at_unix_s * 1000, Date.now() + 180_000);
+      let retryDelay = 1500;
       async function poll() {
         if (signal.aborted) return;
         if (Date.now() >= deadline) return fail();
         try {
           const response = await json("/workflows/" + id, signal, { headers: { Authorization: `Bearer ${token}` } });
           if (signal.aborted) return;
+          if (Date.now() >= deadline) return fail();
+          retryDelay = 1500;
           if (!response || response.protocol !== protocol || response.id !== id || response.offer !== selected ||
               response.scenario !== "compute-risk") return fail();
           if (response.state === "complete") {
@@ -158,7 +164,16 @@ export default function PhysicalDemoRun({ offer }: { offer: string }) {
             setState(response.state);
             timer.current = window.setTimeout(() => void poll(), 1500);
           } else fail();
-        } catch { fail(); }
+        } catch (error) {
+          if (signal.aborted) return;
+          const remaining = deadline - Date.now();
+          const transient = error instanceof TemporaryResponseError || error instanceof TypeError ||
+            (error instanceof DOMException && error.name === "TimeoutError");
+          if (!transient || remaining <= 0) return fail();
+          setState("reconnecting");
+          timer.current = window.setTimeout(() => void poll(), Math.min(retryDelay, remaining));
+          retryDelay = Math.min(retryDelay * 2, 6000);
+        }
       }
       await poll();
     } catch { fail(); }
@@ -170,6 +185,7 @@ export default function PhysicalDemoRun({ offer }: { offer: string }) {
     <p aria-live="polite">{!checked ? "Checking the live runner…" :
       state === "queued" ? "The selected offer is queued for the NograOS worker." :
       state === "running" ? "The NograOS worker is reviewing the fixed offer." :
+      state === "reconnecting" ? "Reconnecting to your existing Guard review…" :
       state === "failed" ? "No live result was verified. The recorded example remains available." :
       state === "complete" ? "Live worker result received. No payment was signed or sent." : messages[availability]}</p>
     {checked && state === "idle" && availability === "ready" &&
