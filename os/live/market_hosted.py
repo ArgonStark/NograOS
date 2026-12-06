@@ -56,7 +56,7 @@ def parse_offers(data, now):
                 or "fee_payer" not in row or (channel == "hedera_native_transfer" and fee_payer is not None)
                 or (channel == "x402" and (not matches(ACCOUNT, fee_payer) or fee_payer == recipient))
                 or not integer_in(limit, 1, 8192) or not integer_in(tokens, 1, 256)
-                or not integer_in(expires, 1, 2**53 - 1)):
+                or not integer_in(expires, 1 if row["available"] else 0, 2**53 - 1)):
             raise ValueError("Invalid model terms.")
         seen.add(model)
         if row["available"] and now < expires <= now + 900:

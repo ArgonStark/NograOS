@@ -83,16 +83,24 @@ def main():
                                     f"Demo listing {revision}", "Native signed listing fixture.", "inference",
                                     "http:json", "4200", "hedera:mainnet")
             return SellerPage((listing,), cursor if after is None else None)
-        from market_hosted import HostedOffer
+        from market_hosted import BASE, parse_offers
         hosted_reads = []
         hosted_offline = False
         hosted_expiry = None
+        hosted_available = True
 
         def read_offers():
             hosted_reads.append(True)
             if hosted_offline:
                 raise OSError("fixture offers offline")
-            return (HostedOffer("lab/model-1", 1, "0.0.123", None, 2048, 128, hosted_expiry),)
+            terms = dict(model="lab/model-1", amount_atomic="1", recipient="0.0.123", fee_payer=None,
+                         available=hosted_available, price_valid_until_unix_s=hosted_expiry,
+                         max_prompt_bytes=2048, max_output_tokens=128)
+            inactive = dict(terms, model="lab/no-rate", available=False, price_valid_until_unix_s=0)
+            return parse_offers(dict(version=1, network="hedera:mainnet", asset="0.0.0", seller="NograOS",
+                                     service_id="text-inference", prompt_processing="external",
+                                     payment_channel="hedera_native_transfer", quote_url=BASE + "/direct/quotes",
+                                     models=[inactive, terms]), int(time.time()))
 
         module.read_hosted_offers = read_offers
         module.read_public_directory = read_catalog
@@ -211,9 +219,20 @@ def main():
         browse.clicked()
         wait_until(lambda: has_label('Available for a Mainnet quote'))
         assert has_label('0.00000001 HBAR per order · 1 tinybar') and has_label('Recipient 0.0.123')
-        assert has_label('Native HBAR transfer · Buyer pays network fee')
+        assert has_label('Native HBAR transfer · Buyer pays network fee') and not has_label('lab/no-rate')
         wait_until(lambda: hosted_status.get_text().startswith('No hosted inference offers'))
         assert not has_label('lab/model-1') and len(hosted_reads) == 1
+        hosted_expiry = int(time.time()) + 90
+        hosted_refresh.clicked()
+        wait_until(lambda: has_label('lab/model-1'))
+        hosted_available = False
+        hosted_expiry = 0
+        hosted_refresh.clicked()
+        wait_until(lambda: hosted_status.get_text().startswith('No hosted inference offers'))
+        assert not has_label('lab/model-1') and not has_label('lab/no-rate')
+        hosted_available = True
+        hosted_refresh.clicked()
+        wait_until(lambda: hosted_status.get_text().startswith('Could not verify'))
         hosted_expiry = int(time.time()) + 90
         hosted_refresh.clicked()
         wait_until(lambda: has_label('lab/model-1'))
@@ -223,7 +242,7 @@ def main():
         assert not has_label('lab/model-1')
         tabs.set_current_page(0)
         assert browse.is_visible() and len(list(Path(state).rglob('session.json'))) == 1
-        print('GTK hosted offers: native navigation, HBAR and fee terms, expiry, refresh, offline clearing.')
+        print('GTK hosted offers: native navigation, mixed and all-unavailable models, HBAR and fee terms, expiry, malformed and offline clearing.')
         window.destroy()
 
 

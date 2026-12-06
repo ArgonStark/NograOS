@@ -39,6 +39,23 @@ class HostedTests(unittest.TestCase):
             self.assertEqual(parse_offers(offer(model(**changes)), NOW), ())
         self.assertEqual(parse_offers(offer(), NOW), ())
 
+    def test_zero_expiry_without_price(self):
+        inactive = model(available=False, price_valid_until_unix_s=0)
+        active = model(model="lab/model-2")
+        for rows in ((inactive, active), (active, inactive)):
+            with self.subTest(order=[row["model"] for row in rows]):
+                parsed, = parse_offers(offer(*rows), NOW)
+                self.assertEqual(parsed.model, active["model"])
+        self.assertEqual(parse_offers(offer(inactive, dict(active, available=False, price_valid_until_unix_s=0)), NOW), ())
+
+    def test_zero_expiry_does_not_hide_malformed_terms(self):
+        for changes in ({"available": True, "price_valid_until_unix_s": 0},
+                        {"available": False, "price_valid_until_unix_s": -1},
+                        {"available": False, "price_valid_until_unix_s": False},
+                        {"available": False, "price_valid_until_unix_s": 0, "recipient": "wrong"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                parse_offers(offer(model(), model(model="lab/model-2", **changes)), NOW)
+
     def test_envelope_and_payment_terms(self):
         for change in ({"version": True}, {"network": "hedera:testnet"}, {"seller": "unverified"},
                        {"asset": "0.0.123"}, {"service_id": "chat"}, {"prompt_processing": "local"},
