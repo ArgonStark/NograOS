@@ -99,16 +99,17 @@ test('HTTP errors, unexpected media type, redirects, and transport failures fail
 });
 
 test('bounds both fetch and response-body stalls and aborts their request', async () => {
-  let signal: AbortSignal | undefined;
+  // Keep the mock request alive until its timeout, as an in-flight fetch would.
+  let pendingRequest: Request | undefined;
   const fetchStall = createMainnetAccountKeyResolver(request => {
-    signal = request.signal;
+    pendingRequest = request;
     return new Promise(() => {});
   }, 10);
   assert.equal(await fetchStall(id, network), null);
-  assert.equal(signal?.aborted, true);
+  assert.equal(pendingRequest?.signal.aborted, true);
 
   const bodyStall = createMainnetAccountKeyResolver(async request => {
-    signal = request.signal;
+    pendingRequest = request;
     return new Response(new ReadableStream({
       start(controller) {
         request.signal.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true });
@@ -116,5 +117,5 @@ test('bounds both fetch and response-body stalls and aborts their request', asyn
     }), { headers: { 'content-type': 'application/json' } });
   }, 10);
   assert.equal(await bodyStall(id, network), null);
-  assert.equal(signal?.aborted, true);
+  assert.equal(pendingRequest?.signal.aborted, true);
 });

@@ -193,11 +193,12 @@ test('provider errors, wrong pair, ambiguous block and oversized responses fail 
 });
 
 test('provider deadline covers a stalled response body', async () => {
-  let signal: AbortSignal | undefined;
+  // Keep the mock request alive until its timeout, as an in-flight fetch would.
+  let pendingRequest: Request | undefined;
   const result = await readMainnetTreasuryQuote(observation.quoted_in_tinybar, undefined, async request => {
-    signal = request.signal;
+    pendingRequest = request;
     return new Response(new ReadableStream(), { headers: { 'content-type': 'application/json' } });
   }, 30);
   assert.equal(result, 'provider_timeout');
-  assert.equal(signal?.aborted, true);
+  assert.equal(pendingRequest?.signal.aborted, true);
 });
