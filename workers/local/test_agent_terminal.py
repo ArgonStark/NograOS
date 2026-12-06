@@ -131,8 +131,8 @@ class AgentTerminalTests(unittest.TestCase):
         stage = self.root / "stage"
         subprocess.run([ROOT / "os/live/install-mission-control.sh", ROOT, stage, dist], check=True)
         launcher = (stage / "usr/share/applications/nogra-agent-terminal.desktop").read_text()
-        self.assertIn("Terminal=true", launcher)
-        self.assertIn("Exec=/usr/local/bin/nogra-agent", launcher)
+        self.assertIn("Terminal=false", launcher)
+        self.assertIn('Exec=/usr/bin/gnome-terminal --title "Nogra Shell" --hide-menubar -- /usr/local/bin/nogra-agent', launcher)
         command = [stage / "usr/local/bin/nogra-agent", "--model", "cli-alias", "--model-port", str(self.port)]
         self.reply = '{"tasks":["disk"]}'
         result = subprocess.run(command + ["run", "فضای خالی دیسک من چقدر است؟"], capture_output=True,

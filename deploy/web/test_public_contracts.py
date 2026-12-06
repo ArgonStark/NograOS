@@ -164,7 +164,7 @@ class PublicContractTests(unittest.TestCase):
             for path in (DIST / "contracts").rglob("*") if path.is_file()
         }
         self.assertEqual(files, {PROFILE, SAMPLE, CONTRACT, CATALOG, CSV_SAMPLE, "/contracts/examples/text-inference.json",
-                                 INFERENCE_QUOTE, INFERENCE_RESULT} | EXAMPLES)
+                                 INFERENCE_QUOTE, INFERENCE_RESULT, "/contracts/text-inference-pilot.json"} | EXAMPLES)
         for path in ("/contracts/service-profile/README.md", "/contracts/service-profile/test_profile.py",
                      CSV_SUMMARY_MANIFEST, "/contracts/csv-private-delivery.md", "/contracts/csv-demo-order.schema.json",
                      "/contracts/csv-demo-result.schema.json", "/contracts/json-normalize.service.json",
