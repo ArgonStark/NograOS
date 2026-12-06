@@ -8,7 +8,7 @@
     "version": { "const": 2 },
     "service_id": { "const": "text-inference" },
     "order_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
-    "model": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "model": { "type": "string", "pattern": "^([A-Za-z0-9_-]{1,64}|[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,95}(:free|:tee)?)$" },
     "output_text": { "type": "string", "minLength": 1 },
     "output_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "usage": {
