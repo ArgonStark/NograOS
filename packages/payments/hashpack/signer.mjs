@@ -1,5 +1,5 @@
 import { proto } from '@hiero-ledger/proto';
-import { Client, Transaction } from '@hiero-ledger/sdk';
+import { Transaction } from '@hiero-ledger/sdk';
 import {
   buildSwap,
   matchesPrepared,
@@ -16,7 +16,8 @@ import { join } from 'node:path';
 import { openSync, writeFileSync, closeSync, existsSync } from 'node:fs';
 const method = 'hedera_signTransaction',
   chain = 'hedera:mainnet';
-const mission = join(base, 'owner-mission.claim');
+import { retryClaim, assertPriorClosed, webClient, checkAggregate, ownerFeeAllIn } from './retry-gate.mjs';
+const mission = join(base, retryClaim);
 
 function sameAccount(session) {
   const ns = session?.namespaces?.hedera;
@@ -100,6 +101,8 @@ export function checkAtBroadcast(prepared, intent, sim, events, nowMs) {
 }
 export async function execute(model, client, session, onState) {
   if (existsSync(mission)) throw Error('One-shot mission already claimed. Check its existing receipt.');
+  const closure = await assertPriorClosed(base);
+  save('first-attempt-closure.json', closure);
   if (!sameAccount(session)) throw Error('Expected the authorized Mainnet HashPack account');
   const evidence = model.evidence;
   checkBounds(evidence);
@@ -127,6 +130,7 @@ export async function execute(model, client, session, onState) {
   );
   if (prepared.deadline_unix_s * 1000 > preparedAt - 5000 + tx.transactionValidDuration * 1000 - 5000)
     throw Error('Native validity too short');
+  checkAggregate(prepared, observation.gas_price_tinybar);
   const simulation = await simulateSwap(prepared, evm);
   if (!simulation.ok) throw Error('Simulation did not pass: ' + simulation.reason);
   const log = journal(join(base, 'execution.jsonl'), join(base, 'claims'));
@@ -139,8 +143,10 @@ export async function execute(model, client, session, onState) {
     prepared,
     simulation,
     wallet_review_seconds: 95,
+    prior: closure,
+    all_in_fee_cap_tinybar: ownerFeeAllIn.toString(),
   };
-  save('pending-intent.json', record);
+  save('retry-pending-intent.json', record);
   onState({ stage: 'wallet', prepared, simulation, owner: account, recipient: evm });
   const { body, request } = signatureRequest(tx.toBytes(), prepared, account);
   if (Date.now() >= prepared.deadline_unix_s * 1000) throw Error('Quote expired before the wallet request');
@@ -155,6 +161,7 @@ export async function execute(model, client, session, onState) {
   // No execution can occur on the stale pre-wallet quote. Fetch and simulate the signed data again.
   const last = await collectOne(approval.amount_in_tinybar);
   const after = freshIntent(approval, evidence, last.observation, Date.now(), last.events);
+  checkAggregate(prepared, last.observation.gas_price_tinybar);
   const actual = await simulateSwap(prepared, evm);
   checkAtBroadcast(prepared, after.intent, actual, last.events, Date.now());
   const active = last.observation.account;
@@ -163,8 +170,7 @@ export async function execute(model, client, session, onState) {
     !active.usdc_associated ||
     active.usdc_frozen ||
     BigInt(active.usdc_atomic) >= BigInt(target) ||
-    BigInt(active.hbar_tinybar) <
-      BigInt(prepared.payable_tinybar) + BigInt(prepared.max_fee_tinybar) + 1000000000n
+    BigInt(active.hbar_tinybar) < BigInt(prepared.payable_tinybar) + ownerFeeAllIn + 1000000000n
   )
     throw Error('Treasury state changed before submission');
   save('broadcast-preflight.json', {
@@ -174,7 +180,7 @@ export async function execute(model, client, session, onState) {
     simulation: actual,
     checked_at: new Date().toISOString(),
   });
-  const cli = Client.forMainnet().setTransportSecurity(true);
+  const cli = webClient();
   try {
     const result = await submitSigned(
       signed,
@@ -191,9 +197,27 @@ export async function execute(model, client, session, onState) {
         }
         onState({ stage: 'submitted', transaction_id: prepared.transaction_id });
         transaction.setMaxAttempts(1);
-        const response = await transaction.execute(cli);
-        const receipt = await response.getReceipt(cli);
-        return { status: String(receipt.status) };
+        try {
+          const response = await transaction.execute(cli);
+          save('retry-network-response.json', {
+            transaction_id: response.transactionId.toString(),
+            node: response.nodeId?.toString(),
+            precheck: 'OK',
+          });
+          const receipt = await response.getReceipt(cli);
+          return { status: String(receipt.status) };
+        } catch (e) {
+          save('retry-transport-status.json', {
+            transaction_id: prepared.transaction_id,
+            code:
+              e.status?.toString() ||
+              String(e.message).match(
+                /(?:RECEIPT_NOT_FOUND|DEADLINE_EXCEEDED|INSUFFICIENT_[A-Z_]+|INVALID_[A-Z_]+|UNAVAILABLE|BUSY)/,
+              )?.[0] ||
+              'UNKNOWN',
+          });
+          throw e;
+        }
       },
       async () => approvedKey,
       { approvalExpiresAt: approval.expires_at_unix_s },

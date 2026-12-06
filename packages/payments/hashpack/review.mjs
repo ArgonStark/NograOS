@@ -16,8 +16,8 @@ export const terms = readPolicy(
   JSON.stringify({
     ...JSON.parse(readFileSync(join(base, '../examples/treasury-agent-policy.example.json'))),
     recipient: account,
-    max_total_debit_tinybar: '3200000000',
-    max_network_fee_tinybar: '100000000',
+    max_total_debit_tinybar: '3240000000',
+    max_network_fee_tinybar: '90000000',
   }),
 );
 export function save(name, value) {
@@ -45,7 +45,7 @@ export async function collectOne(amount) {
 export async function collect() {
   const events = await liveEvents();
   const limits = tightenPolicy(terms, events);
-  const amounts = ['1000000000', '2000000000'];
+  const amounts = ['3080000000', '3085000000', '3090000000'];
   const observation = await observeTreasury(account, amounts, undefined, fetch, 8000, {
     targetUsdcAtomic: target,
     slippageBps: limits.max_slippage_bps,
@@ -82,7 +82,7 @@ export function checkBounds(evidence) {
     i.recipient_evm?.toLowerCase() !== evm ||
     BigInt(i.amount_in_tinybar) <= 0n ||
     BigInt(i.amount_in_tinybar) > 3100000000n ||
-    BigInt(i.maximum_network_fee_tinybar) > 100000000n ||
+    BigInt(i.maximum_network_fee_tinybar) > 90000000n ||
     BigInt(i.maximum_total_debit_tinybar) > 3200000000n ||
     BigInt(i.minimum_out_usdc_atomic) < 1500000n ||
     !r.account.usdc_associated ||
@@ -100,7 +100,7 @@ export async function assess() {
     owned_USDC: Number(r.account.usdc_atomic) / 1e6,
     USDC_associated: r.account.usdc_associated,
     owner_max_swap_HBAR: 31,
-    owner_max_fee_HBAR: 1,
+    owner_max_fee_HBAR: 1.4,
     required_reserve_HBAR: 10,
     market: r.market_events.posture.level,
     slippage_cap_bps: r.effective_policy.max_slippage_bps,
@@ -142,7 +142,7 @@ export async function assess() {
     usdc_now: context.owned_USDC,
     required_cash_left_HBAR: 10,
     market: context.market,
-    spend_limit_HBAR: 32,
+    spend_limit_HBAR: 32.4,
     slippage_cap_bps: context.slippage_cap_bps,
     HOLD: { cash_left_HBAR: context.funds_HBAR, USDC_after: context.owned_USDC, network_fee_HBAR: 0 },
     choices: sizes.map((size) => {
@@ -192,7 +192,7 @@ export async function assess() {
       {
         role: 'system',
         content:
-          'You are the treasury allocation decision maker. Choose whether to hold cash despite an outstanding USDC operating target, or allocate one feasible HBAR size to fund that target. Take market risk, actual estimated network fee, output protection, and resulting cash reserves into account. Both holding and allocating are legitimate. The execution engine selects the venue with the best protected net output for any size you choose. Do not rank venues yourself. If allocating, the primary reason is fund_working_capital. If holding, select the appropriate reason: preserve_cash, venue_or_balance_guard, or market_risk.',
+          'You are the treasury allocation decision maker. Choose whether to hold cash despite an outstanding USDC operating target, or allocate the smallest observed HBAR size whose protected USDC meets the target. The owner asks to minimize principal among target-covering sizes. Take market risk, actual estimated network fee, output protection, and resulting cash reserves into account. Both holding and allocating are legitimate. The execution engine selects the venue with the best protected net output for any size you choose. Do not rank venues yourself. If allocating, the primary reason is fund_working_capital. If holding, select the appropriate reason: preserve_cash, venue_or_balance_guard, or market_risk.',
       },
       { role: 'user', content: JSON.stringify(modelFacts) },
     ],

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { assess, base, account } from './review.mjs';
+import { retryClaim } from './retry-gate.mjs';
 import { execute, reconcile } from './signer.mjs';
 const require = createRequire(new URL('./client/package.json', import.meta.url));
 const { SignClient } = require('@walletconnect/sign-client');
@@ -19,7 +20,7 @@ if (fs.existsSync(join(base, 'latest-model-review.json')))
 function setStatus(s) {
   status = s;
 }
-const confirmed = () => fs.existsSync(join(base, 'owner-mission.claim'));
+const confirmed = () => fs.existsSync(join(base, retryClaim));
 function view() {
   return {
     account,
@@ -185,7 +186,7 @@ http
         return send(202, view());
       }
       if (req.url === '/receipt' && confirmed()) {
-        const record = JSON.parse(fs.readFileSync(join(base, 'pending-intent.json')));
+        const record = JSON.parse(fs.readFileSync(join(base, 'retry-pending-intent.json')));
         await task(() => reconcile(record, setStatus));
         return send(200, view());
       }

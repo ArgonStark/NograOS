@@ -1,15 +1,16 @@
-✔ one literal native body preserves exact receipt binding and payer signature (21.6585ms)
-✔ different minimum, payable amount, router, recipient, fee or txn ID is rejected (1.133084ms)
-✔ refuses empty signature maps or unsupported input (0.11725ms)
-✔ guard rejects holds and a proposal that exceeds this owner mandate (0.47ms)
-✔ the official V2 router preserves exact multicall/minimum for a single-node wallet signature (3.479833ms)
-✔ 95s owner review is bounded by the native window and earlier market event; price floor is tighter (1.531ms)
-✔ a late signature cannot execute on stale, worse, more favorable underprotected, or changed market terms (0.265333ms)
-ℹ tests 7
+✔ one literal native body preserves exact receipt binding and payer signature (23.774959ms)
+✔ different minimum, payable amount, router, recipient, fee or txn ID is rejected (1.362083ms)
+✔ refuses empty signature maps or unsupported input (0.10325ms)
+✔ guard rejects holds and a proposal that exceeds this owner mandate (0.318833ms)
+✔ the official V2 router preserves exact multicall/minimum for a single-node wallet signature (2.597667ms)
+✔ 95s owner review is bounded by the native window and earlier market event; price floor is tighter (1.338417ms)
+✔ a late signature cannot execute on stale, worse, more favorable underprotected, or changed market terms (0.195375ms)
+✔ the new mission caps combined native fee allowance plus every offered gas unit (0.096625ms)
+ℹ tests 8
 ℹ suites 0
-ℹ pass 7
+ℹ pass 8
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 440.810459
+ℹ duration_ms 453.704166

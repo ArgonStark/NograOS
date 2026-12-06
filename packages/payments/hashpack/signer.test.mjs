@@ -144,3 +144,11 @@ test('a late signature cannot execute on stale, worse, more favorable underprote
     checkAtBroadcast(p, { ...fresh, recipient_evm: '0x' + '00'.repeat(20) }, sim, events, now),
   );
 });
+import { checkAggregate } from './retry-gate.mjs';
+test('the new mission caps combined native fee allowance plus every offered gas unit', () => {
+  const p = { max_fee_tinybar: '90000000', gas: 260000, payable_tinybar: '3100000000' };
+  assert.doesNotThrow(() => checkAggregate(p, 173));
+  assert.throws(() => checkAggregate(p, 193));
+  assert.throws(() => checkAggregate({ ...p, max_fee_tinybar: '90000001' }, 173));
+  assert.throws(() => checkAggregate({ ...p, payable_tinybar: '3100000001' }, 173));
+});

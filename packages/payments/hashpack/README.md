@@ -2,7 +2,7 @@
 
 One owner-approved mission acquires 1.50 USDC of working capital in account 0.0.10976483. The local model can hold or allocate capital. The guard checks fresh on-chain state, compares protected execution across SaucerSwap V1 and V2 and requires the same treasury account as recipient. The model sees market posture, estimated costs, venue liquidity, protected output and cash remaining after the maximum fee.
 
-The limits for this mission are 31 HBAR principal, 1 HBAR maximum network fee, 32 HBAR maximum total and 10 HBAR of protected cash. An independent one-time USDC token association was completed on Mainnet. Its [receipt](https://hashscan.io/mainnet/transaction/1796554267.143478398) records the 1.02639194 HBAR fee. It is a wallet prerequisite.
+The limits for this mission are 31 HBAR principal, 1.40 HBAR aggregate fees, 32.40 HBAR maximum total and 10 HBAR of protected cash for the newly authorized attempt. The native transaction fee field is further capped at 0.90 HBAR. The guard checks even an additive reading of gas and the native allowance. An independent one-time USDC token association was completed on Mainnet. Its [receipt](https://hashscan.io/mainnet/transaction/1796554267.143478398) records the 1.02639194 HBAR fee. It is a wallet prerequisite.
 
 ## Local review
 
@@ -36,3 +36,9 @@ review.mjs drives Qwen and the existing NograOS guard. signer.mjs prepares the e
 The original NograOS market event and expiry logic is preserved. In a cautious posture the market quote used at broadcast must still pass the original 30-second freshness/expiry rules. The separately bounded wallet review period allows the owner to inspect calldata. The signed contract deadline can persist beyond the initial quote’s validity, while a second fresh quote and exact simulation independently gate broadcast.
 
 The [recorded read-only run](evidence/unsigned-mainnet.json) contains the actual model choice, venue comparison, bound intent and two distinct Mirror simulations. [Read the seven-test run](evidence/signer-tests.txt).
+
+## Consensus transport and retry authority
+
+The first owner-signed ID, `0.0.10976483@1796555143.520000000`, timed out on raw gRPC. Its claim remains permanently recorded. The operator approved one new mission only after the canonical Mirror indexed beyond the original 120-second native validity and both the transaction and contract result were absent. Three official Mainnet node-specific receipt queries independently returned RECEIPT_NOT_FOUND. The new mission checks these conditions again before signing, requires the original claim with its exact approval digest, and uses a separate exclusive claim. The original signed bytes are never reused.
+
+The retry uses the official Hiero SDK WebClient with its configured HTTPS port 443 nodes. A local owner-run retry is possible only with the original claim present. Judges can inspect the published guard, recorded evidence and tests without a live wallet.
