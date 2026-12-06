@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import MarketMission from "./MarketMission";
 import RecordedGuest from "./RecordedGuest";
 import { publishedIso } from "./releaseStatus";
 import "./LiveDesktop.css";
@@ -144,8 +145,9 @@ export default function LiveDesktop({ openTour }: { openTour: () => void }) {
   };
   return <main className="live-desktop">
     <header><a href="./" aria-label="NograOS home"><img src="/brand/nogra-mark.svg" width="32" height="32" alt="" />NograOS</a>
-      <a href={publishedIso.url}>Download RC9</a></header>
+      <nav aria-label="Desktop links"><a href="#market-mission">Run a market check</a><a href={publishedIso.url}>Download RC9</a></nav></header>
     <div className="live-heading"><h1>NograOS GNOME desktop</h1><p>Explore Mission Control, the agent graph and a budgeted economic mission in RC9.</p></div>
+    <div className="desktop-workspace">
     <section className="live-console" aria-label="GNOME guest">
       <div className="live-toolbar"><span role="status">{descriptions[phase]}</span>
         {token ? <button onClick={end}>End session</button> : <button disabled={phase === "checking" || phase === "joining" || phase === "offline"} onClick={()=>void enter()}>{phase === "busy" || phase === "starting" ? "Join queue" : "Start live session"}</button>}
@@ -156,6 +158,8 @@ export default function LiveDesktop({ openTour }: { openTour: () => void }) {
         <div className="live-actions">{actions.map(([id,label])=><button key={id} onClick={()=>void act(id)} disabled={sending}>{label}</button>)}</div>
       </> : <RecordedGuest />}
     </section>
+    <MarketMission />
+    </div>
     {feedback && <p role="status">{feedback}</p>}
     <footer><span>Guest network disconnected · No payments</span><button onClick={openTour}>Open guided economic tour</button></footer>
   </main>;

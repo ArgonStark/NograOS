@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "scenario": "budget",
+  "source": "/api/mainnet/inference/offer",
+  "observed_at_unix_s": 1796557995,
+  "budget_atomic": "10000000",
+  "required_prompt_bytes": 512,
+  "required_output_tokens": 64,
+  "unit": "tinybar",
+  "decision": "recommend",
+  "reason": "lowest_fitting_price",
+  "selected_model": "openai/gpt-4.1-mini",
+  "offers": [
+    {
+      "model": "openai/gpt-4.1-mini",
+      "amount_atomic": "6506711",
+      "price_valid_until_unix_s": 1796558400,
+      "max_prompt_bytes": 2048,
+      "max_output_tokens": 128,
+      "eligible": true,
+      "reason": "fits"
+    },
+    {
+      "model": "anthropic/claude-haiku-4.5",
+      "amount_atomic": "13420090",
+      "price_valid_until_unix_s": 1796558400,
+      "max_prompt_bytes": 2048,
+      "max_output_tokens": 128,
+      "eligible": false,
+      "reason": "over_budget"
+    }
+  ],
+  "spent_atomic": "0",
+  "transactions": 0,
+  "evidence_sha256": "ee69765088d39b1b3066ea4433fde18ffc888b33c8120f8dc396a8f051b4d618"
+}
