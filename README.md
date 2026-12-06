@@ -10,6 +10,8 @@ NograOS is a Debian 13 and GNOME operating system for running agents with explic
 - Download the amd64 [RC9 ISO and checksum](https://nograos.com/#download). Choose **Live** to open GNOME, or use the installer on a separate target disk. The [release notes](https://nograos.com/releases/rc9-01085d2.md) identify the exact image and source commit.
 - From GNOME, open **NograOS Missions** to create a mission. Mission Control shows the child agents, their tool decisions and their results. See the [GNOME and Shell guide](os/live/README.md) and [local model setup](workers/local/README.md).
 
+Resolve [nograos.eth](https://nograos.com/?view=identity&chain=mainnet&name=nograos.eth) and follow its published A2A endpoint to the Agent Card. An external agent followed this binding on Ethereum Mainnet and asked the resulting JSON-RPC endpoint to list its marketplace offers. It discovered the hosted text inference offer on Hedera Mainnet and JSON normalization on Hedera Testnet. The [owner’s ENS publication receipt](https://etherscan.io/tx/0x587abcd76eab08794596fd93d185f41f0511b02fd5acbf19c296f7329b1316b1) and [discovery evidence](packages/identity/examples/nograos-ensv2-20261206.json) identify the corresponding transactions and observations.
+
 The [agent namespace permission check](https://nograos.com/ens/) reads the ENSv2 registry on Ethereum Mainnet. Enter an agent name and an account to see whether it can attach a subregistry. Leaving the account blank checks the registered owner. The result includes its block and current A2A record.
 
 ## How it fits together
