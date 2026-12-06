@@ -3,8 +3,9 @@ import type { KeyObject } from 'node:crypto';
 import { PublicKey } from '@hiero-ledger/sdk';
 import { proto } from '@hiero-ledger/proto';
 import type { Facilitator, Requirements } from './adapter.ts';
+import type { HederaPaymentNetwork } from './mirror.ts';
 
-export type AccountKeyResolver = (accountId: string, network: 'hedera:mainnet') => Promise<KeyObject | null>;
+export type AccountKeyResolver = (accountId: string, network: HederaPaymentNetwork) => Promise<KeyObject | null>;
 type HostedVerify = (jsonBody: string) => Promise<unknown>;
 const maxInt64 = 9_223_372_036_854_775_807n;
 
@@ -97,10 +98,10 @@ function matchesBuyerKey(key: KeyObject, candidates: Candidate[]) {
 }
 
 export function createSignedBodyVerifier(
-  resolveKey: AccountKeyResolver, verifyHosted: HostedVerify,
+  resolveKey: AccountKeyResolver, verifyHosted: HostedVerify, network: HederaPaymentNetwork = 'hedera:mainnet',
 ): Facilitator['verify'] {
   return async (payment, requirements) => {
-    if (requirements.network !== 'hedera:mainnet' || requirements.scheme !== 'exact' ||
+    if (requirements.network !== network || requirements.scheme !== 'exact' ||
         requirements.asset !== '0.0.0' || !/^[1-9]\d{0,18}$/.test(requirements.amount) ||
         BigInt(requirements.amount) > maxInt64) return null;
     const payload = payment.payload;

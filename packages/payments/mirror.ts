@@ -4,6 +4,8 @@ import { fields, readBoundedText } from './json-response.ts';
 export type MirrorNodeReader = (request: Request) => Promise<Response>;
 
 export const mainnetMirror = 'https://mainnet-public.mirrornode.hedera.com';
+export const testnetMirror = 'https://testnet.mirrornode.hedera.com';
+export type HederaPaymentNetwork = 'hedera:mainnet' | 'hedera:testnet';
 const entityId = '(?:0|[1-9]\\d*)';
 
 export function mirrorTransactionId(transactionId: string): string | undefined {
@@ -24,10 +26,13 @@ function emptyArray(node?: Node) {
 }
 
 // Both directions use the same parent selection, order binding and exact int64 parsing.
-export async function readNativeHbarPayment(read: MirrorNodeReader, transactionId: string, orderId: string) {
+export async function readNativeHbarPayment(read: MirrorNodeReader, transactionId: string, orderId: string,
+  network: HederaPaymentNetwork = 'hedera:mainnet') {
   const mirrorId = mirrorTransactionId(transactionId);
   if (!mirrorId) return null;
-  const url = `${mainnetMirror}/api/v1/transactions/${mirrorId}?nonce=0&scheduled=false`;
+  const origin = network === 'hedera:mainnet' ? mainnetMirror : network === 'hedera:testnet' ? testnetMirror : null;
+  if (!origin) return null;
+  const url = `${origin}/api/v1/transactions/${mirrorId}?nonce=0&scheduled=false`;
   try {
     const response = await read(new Request(url, {
       method: 'GET', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(5_000),
@@ -84,8 +89,9 @@ export async function readNativeHbarPayment(read: MirrorNodeReader, transactionI
 
 export async function confirmsNativeHbarPayment(
   read: MirrorNodeReader, transactionId: string, orderId: string, recipient: string, amountAtomic: string,
+  network: HederaPaymentNetwork = 'hedera:mainnet',
 ): Promise<boolean> {
-  const record = await readNativeHbarPayment(read, transactionId, orderId);
+  const record = await readNativeHbarPayment(read, transactionId, orderId, network);
   if (!record) return false;
   let credit = 0n;
   for (const transfer of record.transfers) {

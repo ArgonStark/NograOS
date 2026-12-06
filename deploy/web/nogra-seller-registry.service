@@ -1,0 +1,26 @@
+[Unit]
+Description=NograOS signed seller registry
+After=network.target
+
+[Service]
+Type=exec
+User=nogra-sellers
+Group=nogra-sellers
+StateDirectory=nogra-seller-registry
+StateDirectoryMode=0700
+WorkingDirectory=/opt/nogra-market/current
+EnvironmentFile=/etc/nogra-seller-registry.env
+ExecStart=/opt/nogra-a2a/node-v24.23.0-linux-x64/bin/node /opt/nogra-market/current/runtime/seller-registry.mjs /var/lib/nogra-seller-registry/listings.sqlite3 ${NOGRA_SELLER_ORIGIN} 4298
+Restart=on-failure
+RestartSec=8s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+MemoryMax=160M
+TasksMax=20
+
+[Install]
+WantedBy=multi-user.target
