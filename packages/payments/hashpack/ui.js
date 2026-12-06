@@ -49,7 +49,11 @@ function render(s) {
     }
     el('terms').textContent = r.terms ? JSON.stringify(r.terms, null, 2) : '';
   }
-  el('stage').textContent = s.status.stage;
+  const deadline = s.status.prepared?.deadline_unix_s;
+  el('stage').textContent =
+    s.status.stage === 'wallet' && deadline
+      ? 'Waiting for HashPack · ' + Math.max(0, deadline - Math.floor(Date.now() / 1000)) + 's remaining'
+      : s.status.stage;
   el('execution').textContent = Object.keys(s.status).length > 1 ? JSON.stringify(s.status, null, 2) : '';
 }
 async function refresh() {

@@ -95,3 +95,52 @@ test('the official V2 router preserves exact multicall/minimum for a single-node
   assert.equal(payer.publicKey.verifyTransaction(assembled), true);
   assert.equal(Buffer.from(assembled.functionParameters).toString('hex'), v2.prepared.calldata);
 });
+import { walletReviewTerms, checkAtBroadcast } from './signer.mjs';
+test('95s owner review is bounded by the native window and earlier market event; price floor is tighter', () => {
+  const now = 1800000000000,
+    events = { posture: { level: 'normal' } },
+    quote = { ...intent, minimum_out_usdc_atomic: '1500000' };
+  const r = {
+    options: [
+      {
+        venue: intent.venue,
+        amount_in_tinybar: intent.amount_in_tinybar,
+        status: 'eligible',
+        estimate: { quoted_out_usdc_atomic: '1504000' },
+      },
+    ],
+  };
+  const approve = { expires_at_unix_s: 1800000100 };
+  assert.equal(walletReviewTerms(quote, r, approve, now, events).minimum_out_usdc_atomic, '1502000');
+  assert.equal(walletReviewTerms(quote, r, approve, now, events).deadline_unix_s, 1800000095);
+  const scheduled = {
+    posture: { level: 'cautious', execute_before: { starts_at: new Date(now + 49000).toISOString() } },
+  };
+  assert.equal(walletReviewTerms(quote, r, approve, now, scheduled).deadline_unix_s, 1800000049);
+  assert.throws(() => walletReviewTerms(quote, r, { expires_at_unix_s: 1800000001 }, now, events));
+});
+test('a late signature cannot execute on stale, worse, more favorable underprotected, or changed market terms', () => {
+  const p = { ...prepared, minimum_out_usdc_atomic: '1502000', deadline_unix_s: 1800000095 };
+  const fresh = {
+    ...intent,
+    minimum_out_usdc_atomic: '1501000',
+    payer_account: '0.0.10976483',
+    recipient_evm: '0xba352eb479b3daa58a84fb3dbc1a2d1068b540e3',
+    deadline_unix_s: 1800000085,
+  };
+  const sim = { ok: true, amount_out_usdc_atomic: '1503200' },
+    events = { posture: { level: 'cautious' } },
+    now = 1800000070000;
+  assert.doesNotThrow(() => checkAtBroadcast(p, fresh, sim, events, now));
+  assert.throws(() => checkAtBroadcast(p, fresh, sim, events, 1800000086000));
+  assert.throws(() =>
+    checkAtBroadcast(p, { ...fresh, minimum_out_usdc_atomic: '1502001' }, sim, events, now),
+  );
+  assert.throws(() =>
+    checkAtBroadcast(p, fresh, { ok: true, amount_out_usdc_atomic: '1501999' }, events, now),
+  );
+  assert.throws(() => checkAtBroadcast(p, fresh, sim, { posture: { level: 'halt' } }, now));
+  assert.throws(() =>
+    checkAtBroadcast(p, { ...fresh, recipient_evm: '0x' + '00'.repeat(20) }, sim, events, now),
+  );
+});

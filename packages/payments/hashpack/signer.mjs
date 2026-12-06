@@ -12,7 +12,6 @@ import {
 } from '../treasury-executor.ts';
 import { reconcileSwap } from '../treasury-reconcile.ts';
 import { base, collectOne, account, evm, checkBounds, save, target } from './review.mjs';
-import { readTreasuryAccount } from '../treasury-observer.ts';
 import { join } from 'node:path';
 import { openSync, writeFileSync, closeSync, existsSync } from 'node:fs';
 const method = 'hedera_signTransaction',
@@ -55,6 +54,50 @@ export function assemble(body, result, prepared) {
   if (!matchesPrepared(tx, prepared)) throw Error('Signed body differs from approval');
   return tx;
 }
+// The wallet has more reading time. The existing economic and market freshness checks still run at broadcast.
+export function walletReviewTerms(intent, report, approval, nowMs, events) {
+  const candidate = report.options.find(
+    (o) =>
+      o.venue === intent.venue && o.amount_in_tinybar === intent.amount_in_tinybar && o.status === 'eligible',
+  );
+  if (!candidate?.estimate) throw Error('Missing eligible live quote');
+  const quote = BigInt(candidate.estimate.quoted_out_usdc_atomic),
+    guardFloor = BigInt(intent.minimum_out_usdc_atomic);
+  if (quote < guardFloor || guardFloor < 1500000n)
+    throw Error('Protected quote does not meet the owner target');
+  // Half the currently permitted slip gives the signed floor a tighter cushion for the later fresh guard.
+  const signedFloor = guardFloor + (quote - guardFloor + 1n) / 2n;
+  const nowS = Math.floor(nowMs / 1000);
+  // Frozen native valid start is now-5 seconds, default validity 120 seconds. Leave a further 15s margin.
+  const event = events.posture.execute_before?.starts_at;
+  const deadline = Math.min(
+    nowS + 95,
+    approval.expires_at_unix_s,
+    event ? Math.floor(Date.parse(event) / 1000) : Infinity,
+  );
+  if (!Number.isSafeInteger(deadline) || deadline - nowS < 15)
+    throw Error('Insufficient authorized wallet review time');
+  return { ...intent, minimum_out_usdc_atomic: signedFloor.toString(), deadline_unix_s: deadline };
+}
+export function checkAtBroadcast(prepared, intent, sim, events, nowMs) {
+  const current = BigInt(intent.minimum_out_usdc_atomic),
+    signed = BigInt(prepared.minimum_out_usdc_atomic);
+  if (!sim.ok || BigInt(sim.amount_out_usdc_atomic) < signed || signed < current)
+    throw Error('Fresh quote or exact simulation moved outside the signed price limits');
+  if (
+    prepared.contract !== intent.router ||
+    prepared.payable_tinybar !== intent.amount_in_tinybar ||
+    intent.payer_account !== account ||
+    intent.recipient_evm?.toLowerCase() !== evm ||
+    BigInt(prepared.max_fee_tinybar) > BigInt(intent.maximum_network_fee_tinybar)
+  )
+    throw Error('Fresh intent differs from the signed action');
+  const next = events.posture.execute_before?.starts_at;
+  if (events.posture.level === 'halt' || (next && prepared.deadline_unix_s * 1000 > Date.parse(next)))
+    throw Error('A market event changed the execution window');
+  if (nowMs + 3000 >= Math.min(prepared.deadline_unix_s, intent.deadline_unix_s) * 1000)
+    throw Error('Signed transaction or fresh quote is expiring');
+}
 export async function execute(model, client, session, onState) {
   if (existsSync(mission)) throw Error('One-shot mission already claimed. Check its existing receipt.');
   if (!sameAccount(session)) throw Error('Expected the authorized Mainnet HashPack account');
@@ -71,15 +114,32 @@ export async function execute(model, client, session, onState) {
     Math.floor(Date.now() / 1000),
   );
   const { observation, events } = await collectOne(approval.amount_in_tinybar);
-  const { intent } = freshIntent(approval, evidence, observation, Date.now(), events);
+  const { intent, report } = freshIntent(approval, evidence, observation, Date.now(), events);
   if (intent.recipient_evm.toLowerCase() !== evm || BigInt(intent.minimum_out_usdc_atomic) < 1500000n)
     throw Error('Current terms fall below the owner mandate');
-  const { tx, prepared } = buildSwap(intent, approval_sha256, Date.now() - 5000, events.posture.avoid_nodes);
+  const preparedAt = Date.now();
+  const reviewTerms = walletReviewTerms(intent, report, approval, preparedAt, events);
+  const { tx, prepared } = buildSwap(
+    reviewTerms,
+    approval_sha256,
+    preparedAt - 5000,
+    events.posture.avoid_nodes,
+  );
+  if (prepared.deadline_unix_s * 1000 > preparedAt - 5000 + tx.transactionValidDuration * 1000 - 5000)
+    throw Error('Native validity too short');
   const simulation = await simulateSwap(prepared, evm);
   if (!simulation.ok) throw Error('Simulation did not pass: ' + simulation.reason);
   const log = journal(join(base, 'execution.jsonl'), join(base, 'claims'));
   log.append({ stage: 'prepared', approval_sha256, prepared, simulation, at: new Date().toISOString() });
-  const record = { evidence, ai: model.ai, approval, approval_sha256, prepared, simulation };
+  const record = {
+    evidence,
+    ai: model.ai,
+    approval,
+    approval_sha256,
+    prepared,
+    simulation,
+    wallet_review_seconds: 95,
+  };
   save('pending-intent.json', record);
   onState({ stage: 'wallet', prepared, simulation, owner: account, recipient: evm });
   const { body, request } = signatureRequest(tx.toBytes(), prepared, account);
@@ -91,7 +151,13 @@ export async function execute(model, client, session, onState) {
   if (!approvedKey) throw Error('Signature does not match the published payer key');
   if (now >= prepared.deadline_unix_s * 1000)
     throw Error('Wallet signature arrived after the protected quote expired');
-  const active = await readTreasuryAccount(account);
+  onState({ stage: 'rechecking', transaction_id: prepared.transaction_id });
+  // No execution can occur on the stale pre-wallet quote. Fetch and simulate the signed data again.
+  const last = await collectOne(approval.amount_in_tinybar);
+  const after = freshIntent(approval, evidence, last.observation, Date.now(), last.events);
+  const actual = await simulateSwap(prepared, evm);
+  checkAtBroadcast(prepared, after.intent, actual, last.events, Date.now());
+  const active = last.observation.account;
   if (
     typeof active === 'string' ||
     !active.usdc_associated ||
@@ -101,6 +167,13 @@ export async function execute(model, client, session, onState) {
       BigInt(prepared.payable_tinybar) + BigInt(prepared.max_fee_tinybar) + 1000000000n
   )
     throw Error('Treasury state changed before submission');
+  save('broadcast-preflight.json', {
+    block: after.report.block,
+    prepared_minimum: prepared.minimum_out_usdc_atomic,
+    fresh_minimum: after.intent.minimum_out_usdc_atomic,
+    simulation: actual,
+    checked_at: new Date().toISOString(),
+  });
   const cli = Client.forMainnet().setTransportSecurity(true);
   try {
     const result = await submitSigned(
@@ -109,6 +182,7 @@ export async function execute(model, client, session, onState) {
       prepared,
       log,
       async (transaction) => {
+        checkAtBroadcast(prepared, after.intent, actual, last.events, Date.now());
         const fd = openSync(mission, 'wx', 0o600);
         try {
           writeFileSync(fd, JSON.stringify({ transaction_id: prepared.transaction_id, approval_sha256 }));
