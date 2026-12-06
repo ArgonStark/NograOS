@@ -7,8 +7,8 @@ NograOS is a Debian 13 and GNOME operating system for running agents with explic
 ## Try NograOS
 
 - **Browser:** Open the [desktop demo](https://nograos.com/?view=desktop) or browse the [public Market](https://nograos.com/?view=market).
-- **Bootable desktop:** Download the amd64 ISO from [nograos.com](https://nograos.com/#download) and verify the checksum alongside it. The [RC6 release notes](https://github.com/ArgonStark/NograOS/releases/tag/rc6-84f77ed) record the source revision, exact image digest and QEMU live and installed boot results for BIOS and UEFI.
-- **Native mission:** Open **NograOS Missions** in GNOME. Create a disk report and note-summary mission, select the two tools, and attach a note you want the local planner to read. Run the mission and inspect its child roles, source excerpt, result and Timeline. Use the [local model setup](workers/local/README.md) to provision the planner and the [GNOME guide](os/live/README.md#private-gnome-missions) for the corresponding Shell commands.
+- Download the amd64 [RC9 ISO and checksum](https://nograos.com/#download). Choose **Live** to open GNOME, or use the installer on a separate target disk. The [release notes](https://nograos.com/releases/rc9-01085d2.md) identify the exact image and source commit.
+- From GNOME, open **NograOS Missions** to create a mission. Mission Control shows the child agents, their tool decisions and their results. See the [GNOME and Shell guide](os/live/README.md) and [local model setup](workers/local/README.md).
 
 ## How it fits together
 
@@ -21,7 +21,27 @@ NograOS is a Debian 13 and GNOME operating system for running agents with explic
 | [A2A service directory](packages/a2a-service-directory/README.md) | Discover the public catalog through the [Agent Card](https://nograos.com/.well-known/agent-card.json). |
 | [Public identity](https://nograos.com/?view=identity) | Read the Ethereum mainnet registration and agent records for `nograos.eth`. |
 
-The public Market currently offers evidence-extraction quotes. See the [live service profile](https://nograos.com/contracts/service-profile/profile.json) for checkout availability. Local and browser examples use sample inputs and incur no charges.
+## Buying a service and accounting for it
+
+1. Read the [Mainnet inference offer](https://nograos.com/api/mainnet/inference/offer) for the models currently accepting orders and the [Testnet JSON offer](https://nograos.com/api/testnet/json/offer) for worker availability. Each offer identifies its network, recipient and quote endpoint. An external agent can also discover both endpoints with the A2A command `list marketplace offers`.
+2. Get an order-specific quote and follow its payment instructions. Mainnet hosted inference fixes the model and price for that order. The service verifies the native HBAR transfer against the invoice, then runs the model and returns the result to the buyer. Keep the order ID and private result credential for recovery. The [buyer guide](https://nograos.com/?view=market&catalog=buyers) covers the request and payment flow.
+3. Check the [public revenue feed](https://nograos.com/api/mainnet/inference/revenue) for qualified deliveries. An order quote or a transfer alone does not establish a sale. The operator reconciles the buyer payment with a delivered result and checks counterparty independence. A transaction ID can be inspected on [HashScan](https://hashscan.io/mainnet).
+
+The operator pays for hosted inference and sets both an overall supply budget and a daily cap. For period accounting, match each delivered order to its income and deduct documented input costs, fees and other allocated expenses. Keep owner funding and internal exercises separate from third-party receipts. The [ledger tool](packages/payments/realized-revenue.py) reports incomplete cost coverage when evidence is missing. An expense charged to an off-chain supplier account has its own receipt. A Hedera input purchase requires its own on-chain transaction.
+
+## How the Treasury agent decides
+
+The agent takes a block-pinned Hedera Mainnet observation and compares holding its HBAR with candidate HBAR-to-USDC swaps on SaucerSwap. It evaluates reserve and fee coverage, liquidity, output after slippage, and the policy's minimum proceeds. An expiring report records the decision, reasons, source block and evidence digest. A qualifying proposal proceeds to owner approval and signature. A completed swap requires a reconciled on-chain receipt.
+
+To run the read-only decision path from the repository root with Node.js 24.1 or later:
+
+```sh
+cd packages/payments
+npm ci --ignore-scripts --no-audit --no-fund
+node treasury-quote.ts live examples/treasury-policy.example.json
+```
+
+The example leaves account-specific policy fields empty and can return `hold` with exit code 1. The [Treasury guide](packages/payments/treasury-liquidity-guard.md) explains the policy inputs, amount comparison and reproducible tests.
 
 ## Run a local order
 
