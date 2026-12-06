@@ -11,12 +11,23 @@ export type Rate = {
   cents: number;
   hbars: number;
   expires: number;
-  observed: number;
 };
-export async function exchangeRate(
+export type PublishedRates = {
+  current: Rate;
+  next: Rate;
+  fetchedAt: number;
+  freshUntil: number;
+};
+// The published next rate starts exactly when the current rate expires.
+export function rateAt(snapshot: PublishedRates | undefined, now: number): Rate | undefined {
+  if (!snapshot || now < snapshot.fetchedAt || now >= snapshot.freshUntil) return;
+  const rate = now < snapshot.current.expires ? snapshot.current : snapshot.next;
+  return now < rate.expires ? rate : undefined;
+}
+export async function readPublishedRates(
   read: MirrorNodeReader,
   now: number,
-): Promise<Rate> {
+): Promise<PublishedRates> {
   const response = await read(
     new Request(rateUrl, {
       redirect: 'error',
@@ -42,7 +53,7 @@ export async function exchangeRate(
     ) {
       throw Error('Invalid network exchange rate');
     }
-    return { cents, hbars, expires, observed: now };
+    return { cents, hbars, expires };
   };
   if (
     typeof observed !== 'string' || !/^\d{10}\.\d{9}$/.test(observed) ||
@@ -54,11 +65,12 @@ export async function exchangeRate(
     Number(observed) >= current.expires || next.expires <= current.expires ||
     next.expires - current.expires > 7200
   ) throw Error('Invalid exchange rate validity');
-  const active = now < current.expires ? current : next;
-  if (active.expires < now + 181 || active.expires > now + 7200) {
-    throw Error('Exchange rate expires too soon');
-  }
-  return active;
+  const selected = now < current.expires ? current : next;
+  if (selected.expires <= now || selected.expires > now + 7200) throw Error('No current exchange rate');
+  return {
+    current, next, fetchedAt: now,
+    freshUntil: Math.min(now + 600, Math.floor(Number(observed)) + 7200),
+  };
 }
 export function pricedPolicy(policy: Supply, rate: Rate) {
   // 10,000 microUSD per US cent and 100,000,000 tinybar per HBAR. Include an operating allowance and 100% markup.
