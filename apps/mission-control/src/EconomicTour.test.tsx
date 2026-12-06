@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import DesktopDemo from "./DesktopDemo";
 
 const next = () => fireEvent.click(screen.getByRole("button", { name: "Next" }));
@@ -8,6 +8,9 @@ const pick = (name: RegExp) => {
   fireEvent.click(screen.getByRole("radio", { name: name }));
   next();
 };
+
+beforeEach(() => window.history.replaceState(null, "", "/?view=desktop&mode=tour"));
+afterEach(() => window.history.replaceState(null, "", "/"));
 
 describe("economic mission tour", () => {
   it("is the default route, labelled as a rehearsal, with Exit and no disk evidence", () => {
