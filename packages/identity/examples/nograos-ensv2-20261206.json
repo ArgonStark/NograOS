@@ -9,7 +9,12 @@
     "block_hash": "0x4299283bbbc7617d763bdea59a2c19f96aaf3a566de8d45b5a922be1dd00a7c8",
     "status": "success",
     "owner": "0xdc848f8ce25bfadd7105dd902bcb162f656cf044",
-    "resolver": "0x0be51aafb425aa1747cdde84aa3ad01e0b493277"
+    "resolver": "0x0be51aafb425aa1747cdde84aa3ad01e0b493277",
+    "finalized_observation": {
+      "block": "26570571",
+      "block_hash": "0xd203606a26cc2103aeaa98dd68803f5b98203d4b4a2817d609a0b76a29a704f9",
+      "replayed_records_match": true
+    }
   },
   "records": {
     "agent-endpoint[a2a]": "https://nograos.com/a2a/v1",
