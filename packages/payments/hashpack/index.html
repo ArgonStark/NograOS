@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    NograOS Treasury | Hedera Mainnet</title
+  ><link rel="stylesheet" href="/style.css" />
+  <main>
+    <p class="network">NograOS · Hedera Mainnet</p>
+    <h1>Treasury agent</h1>
+    <p class="lead">
+      Build a 1.50 USDC operating reserve. One swap of up to 31 HBAR with a maximum fee of 1 HBAR.
+    </p>
+    <section>
+      <h2>Wallet</h2>
+      <p id="wallet">0.0.10976483</p>
+      <label
+        >Application's Reown project ID
+        <input id="project" placeholder="Public project ID" maxlength="32" autocomplete="off"
+      /></label>
+      <button id="connect">Connect HashPack</button>
+      <div id="pending" hidden>
+        <label
+          >Paste this pairing string into HashPack's WalletConnect dialog.<textarea
+            readonly
+            id="uri"
+          ></textarea></label
+        ><button id="copy">Copy pairing string</button>
+      </div>
+    </section>
+    <section>
+      <h2>Agent decision</h2>
+      <button id="review">Review live market</button>
+      <p id="meta"></p>
+      <h3 id="choice"></h3>
+      <p id="why"></p>
+      <table>
+        <thead>
+          <tr>
+            <th>Market</th>
+            <th>Input HBAR</th>
+            <th>Protected USDC</th>
+            <th>Est. fee HBAR</th>
+            <th>Guard</th>
+          </tr>
+        </thead>
+        <tbody id="options"></tbody>
+      </table>
+      <pre id="terms"></pre>
+      <button id="sign" disabled>Ask HashPack to sign the agent’s swap</button>
+    </section>
+    <section>
+      <h2>Execution</h2>
+      <p id="stage"></p>
+      <pre id="execution"></pre>
+      <button id="receipt" hidden>Read original receipt</button>
+    </section>
+    <p role="status" id="notice"></p>
+  </main>
+  <script src="/ui.js"></script>
+</html>
