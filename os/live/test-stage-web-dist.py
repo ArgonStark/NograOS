@@ -28,8 +28,10 @@ def build(work, extra=None):
     write(public / "favicon.svg", "<svg/>")
     write(public / "favicon-32.png", "png")
     write(public / "brand/nogra-mark.svg", "<svg>mark</svg>")
+    write(public / "market/hosted-models.json", '{"models":[]}')
+    write(public / "releases/rc9-01085d2.md", "RC9")
     for rel in ("fonts/OFL.txt", "fonts/Inter-OFL.txt", "fonts/Vazirmatn-VF.woff2", "fonts/InterVariable.woff2",
-                "favicon.svg", "favicon-32.png", "brand/nogra-mark.svg"):
+                "favicon.svg", "favicon-32.png", "brand/nogra-mark.svg", "market/hosted-models.json", "releases/rc9-01085d2.md"):
         write(dist / rel, (public / rel).read_text())
     write(dist / "contracts/order-v1.md", "contract")
     write(dist / "index.html", "<html/>")
@@ -76,4 +78,15 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("a brand file that differs from the source was staged")
 
-print("stage-web-dist brand tests passed")
+for rel in ("releases/other.md", "market/other.json", "releases/rc9-01085d2.md", "market/hosted-models.json"):
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dist, target = build(Path(tmp))
+        write(dist / rel, "unexpected file or modified release data")
+        try:
+            stage_web_dist.stage(src, dist, target)
+        except ValueError as error:
+            assert rel in str(error), str(error)
+        else:
+            raise AssertionError(f"unverified {rel} was staged")
+
+print("stage-web-dist brand and release resource tests passed")
