@@ -6,7 +6,7 @@ import Identity from "./Identity";
 vi.mock("./ensIdentity", async importOriginal => ({
   ...await importOriginal<typeof import("./ensIdentity")>(), readIdentity: vi.fn(),
 }));
-afterEach(() => vi.resetAllMocks());
+afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); window.history.replaceState(null, "", "/"); });
 
 it("retains the pinned snapshot as a previous read when refresh fails", async () => {
   const blockHash = `0x${"1".repeat(64)}` as const;
@@ -65,4 +65,40 @@ it.each([
   expect(region).toHaveTextContent(expected);
   if (registration === "Registered") expect(region).toHaveTextContent("Record unreadable");
   if (expected !== "Exact text match") expect(region).not.toHaveTextContent("Exact text match");
+});
+
+it("follows a newly published endpoint only when the live Agent Card lists the same interface", async () => {
+  const snapshot = { status: "Registered", owner: "0x0000000000000000000000000000000000000001", expiry: null,
+    height: "50", hash: `0x${"a".repeat(64)}`, at: "2026-12-06T09:00:00Z", resolver: "0x0000000000000000000000000000000000000002" } as const;
+  const endpoint = PROPOSED_RECORDS["agent-endpoint[a2a]"];
+  vi.mocked(readIdentity).mockResolvedValueOnce({ ...snapshot, records: [{ key: "agent-endpoint[a2a]", status: "Empty" }] })
+    .mockResolvedValueOnce({ ...snapshot, height: "51", records: [{ key: "agent-endpoint[a2a]", status: "Published", value: endpoint, matchesProposal: true }] });
+  const reply = (url: string) => new Response(JSON.stringify({ name: "Directory", version: "1.2", supportedInterfaces: [{ url, protocolBinding: "JSONRPC" }] }));
+  const fetchCard = vi.fn().mockResolvedValueOnce(reply("https://elsewhere.example")).mockResolvedValueOnce(reply(endpoint));
+  vi.stubGlobal("fetch", fetchCard);
+  render(<Identity />);
+  expect(await screen.findByText(/No A2A endpoint is published/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Follow endpoint/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  const follow = await screen.findByRole("button", { name: /Follow endpoint/ });
+  fireEvent.click(follow);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not verify");
+  fireEvent.click(follow);
+  expect(await screen.findByRole("link", { name: "Directory" })).toHaveAttribute("href", AGENT_CARD);
+  expect(fetchCard).toHaveBeenCalledWith(AGENT_CARD, expect.objectContaining({ credentials: "omit", redirect: "error", cache: "no-store" }));
+});
+
+it("switches chain and name, clears previous evidence and reports a missing child resolver", async () => {
+  const snapshot = { status: "Unregistered", owner: null, expiry: null, height: "44", hash: `0x${"a".repeat(64)}`,
+    at: "2026-12-06T09:00:00Z", resolver: "Unassigned", records: [{ key: "agent-endpoint[a2a]", status: "No resolver" }] } as const;
+  vi.mocked(readIdentity).mockResolvedValue({ ...snapshot, records: [...snapshot.records] });
+  render(<Identity />);
+  await screen.findByRole("link", { name: "44" });
+  fireEvent.change(screen.getByLabelText("ENS name"), { target: { value: "compute.nograos.eth" } });
+  fireEvent.change(screen.getByLabelText("Network"), { target: { value: "sepolia" } });
+  fireEvent.click(screen.getByRole("button", { name: "Resolve name" }));
+  expect(await screen.findByText("No resolver was found for compute.nograos.eth on Sepolia.")).toBeVisible();
+  expect(screen.getByRole("link", { name: "44" })).toHaveAttribute("href", "https://sepolia.etherscan.io/block/44");
+  expect(screen.queryByText("Proposed ENS text records")).not.toBeInTheDocument();
+  expect(readIdentity).toHaveBeenLastCalledWith(expect.any(AbortSignal), "compute.nograos.eth", "sepolia");
 });

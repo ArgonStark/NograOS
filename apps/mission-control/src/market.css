@@ -236,3 +236,11 @@
 .market-receipt-totals dd { font-size: 22px; font-weight: 650; margin: 3px 0 0; }
 .market-buyer-prompt { border-top: 1px solid var(--line); padding-top: 12px; }
 .market-buyer-prompt pre { font-size: 13px; line-height: 1.5; }
+
+.identity-actions { align-items: flex-end; }
+.identity-actions label { display: grid; gap: 5px; font-size: 0.9rem; }
+.identity-actions input, .identity-actions select {
+  max-width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+  color: var(--ink); background: var(--paper); font: inherit;
+}
+.identity-name, .identity-discovery h2 { overflow-wrap: anywhere; }
