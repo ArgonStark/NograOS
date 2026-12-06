@@ -88,10 +88,13 @@ def handler_for(database, web_root=None, *, order_id=None):
             path = root / "contracts" / name
             if path.is_file() and path.resolve().is_relative_to(root):
                 files["/contracts/" + name] = path
-        for name in ("brand/nogra-mark.svg", "favicon.svg", "favicon-32.png"):
+        for name in ("brand/nogra-mark.svg", "favicon.svg", "favicon-32.png",
+                     "ens/index.html", "ens/authority.js", "ens/licenses.txt"):
             path = root / name
             if path.is_file() and path.resolve() == path:
                 files["/" + name] = path
+        if "/ens/index.html" in files:
+            files["/ens/"] = files["/ens/index.html"]
         for directory in ("assets", "fonts"):
             for path in (root / directory).rglob("*"):
                 if path.is_file() and path.resolve().is_relative_to(root):

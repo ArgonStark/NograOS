@@ -15,6 +15,34 @@ from local_tool import SCHEMA as TOOL_EVENTS_SCHEMA, open_owner_database, stop
 from serve import ThreadingHTTPServer, handler_for
 
 
+class EnsWebTests(unittest.TestCase):
+    def test_only_the_checker_assets_are_served(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("home")
+            (root / "ens").mkdir()
+            for name in ("index.html", "authority.js", "licenses.txt", "extra.json", "extra.wasm"):
+                (root / "ens" / name).write_text(name)
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler_for(root / "db", root)) as server:
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    for path, expected in (("/ens/?name=nograos.eth", b"index.html"),
+                                           ("/ens/index.html", b"index.html"),
+                                           ("/ens/authority.js", b"authority.js"),
+                                           ("/ens/licenses.txt", b"licenses.txt"),
+                                           ("/ens/extra.json", None), ("/ens/extra.wasm", None)):
+                        with self.subTest(path=path), closing(http.client.HTTPConnection(*server.server_address)) as conn:
+                            conn.request("GET", path)
+                            reply = conn.getresponse()
+                            self.assertEqual(reply.status, 200 if expected is not None else 404)
+                            if expected is not None:
+                                self.assertEqual(reply.read(), expected)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+
 class SnapshotHTTPTests(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()

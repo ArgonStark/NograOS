@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Stage a small Mission Control dist and check that the brand files travel and strangers do not."""
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import stat
@@ -89,4 +91,41 @@ for rel in ("releases/other.md", "market/other.json", "releases/rc9-01085d2.md",
         else:
             raise AssertionError(f"unverified {rel} was staged")
 
-print("stage-web-dist brand and release resource tests passed")
+with tempfile.TemporaryDirectory() as tmp:
+    src, dist, target = build(Path(tmp))
+    pins = {}
+    for name in ("index.html", "authority.js", "licenses.txt"):
+        write(dist / "ens" / name, name)
+        pins[name] = hashlib.sha256(name.encode()).hexdigest()
+    write(src / "apps/mission-control/ens/dist-sha256.json", json.dumps(pins))
+    stage_web_dist.stage(src, dist, target)
+    for name in pins:
+        assert (target / "ens" / name).read_bytes() == (dist / "ens" / name).read_bytes()
+
+    def rejected(name):
+        try:
+            stage_web_dist.stage(src, dist, target)
+        except ValueError as error:
+            assert name in str(error), error
+        else:
+            raise AssertionError(f"unverified {name} was staged")
+
+    for name in ("extra.json", "extra.wasm"):
+        write(dist / "ens" / name)
+        rejected(name)
+        (dist / "ens" / name).unlink()
+        write(target / "ens" / name)
+        rejected(name)
+        (target / "ens" / name).unlink()
+    for name in pins:
+        asset = dist / "ens" / name
+        asset.unlink()
+        rejected(name)
+        asset.symlink_to(target / "ens" / name)
+        rejected(name)
+        asset.unlink()
+        write(asset, "modified")
+        rejected(name)
+        write(asset, name)
+
+print("stage-web-dist brand, release and ENS resource tests passed")
