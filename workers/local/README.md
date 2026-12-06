@@ -142,6 +142,27 @@ mission and stops further steps. An already started local call may take time to 
 consumes an unclaimed trigger. After the trigger fires, an interrupted or still deferred mission
 can be recovered with manual `resume` before the original deadline.
 
+### Reuse an agent profile in Studio
+
+Save a local profile with a goal, a role label, explicit mission tools, and a measured context.
+For example, `disk.json` can contain:
+
+```json
+{"name":"disk-check","role":"Storage reviewer","goal":"Report free disk space.","capabilities":["disk"],"context":4096}
+```
+
+```sh
+nogra-studio save disk.json --expected-revision 0
+nogra-studio preview disk-check
+nogra-studio run disk-check
+nogra-studio retry disk-check
+```
+
+`nogra-studio list` reports the current revision for later edits. `preview` checks the active model
+and displays the request. `run` starts a mission through the local owner socket. `retry` uses the
+recorded mission ID, so a failed run can continue from its existing checkpoints. For a profile that
+grants `summary`, pass `--file` to `preview` or `run` to attach the bounded local document.
+
 Use the same owner socket to list available local tools and inspect a project directory.
 
 ```sh
