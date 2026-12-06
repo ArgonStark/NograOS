@@ -10,6 +10,7 @@ const block = { number: 42n, hash: `0x${"a".repeat(64)}`, timestamp: 100n } as c
 const owner = "0x0000000000000000000000000000000000000001";
 const resolver = "0x0000000000000000000000000000000000000002";
 function setup() {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
   vi.mocked(getChainId).mockResolvedValue(1);
   vi.mocked(getBlock, { partial: true }).mockResolvedValue(block);
   vi.mocked(readContract).mockResolvedValueOnce({ status: 2, expiry: 3600n, latestOwner: owner }).mockResolvedValueOnce(owner);
@@ -17,15 +18,15 @@ function setup() {
   vi.mocked(getEnsText).mockResolvedValue(null);
 }
 const read = () => readIdentity(new AbortController().signal);
-afterEach(() => vi.resetAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); });
 
-it("pins the registry, owner, resolver and four record reads to a single mainnet height", async () => {
+it("pins the registry, owner, resolver and text record reads to a single mainnet height", async () => {
   setup();
   vi.mocked(getEnsText).mockResolvedValueOnce("Worker".repeat(150)).mockRejectedValueOnce(new Error("RPC unavailable"));
   const value = await read();
   expect(value).toMatchObject({ height: "42", hash: block.hash, status: "Registered", owner, resolver });
   expect(value.records[0].value).toBe("Worker".repeat(150).slice(0, 512) + "…");
-  expect(value.records.map(record => record.status)).toEqual(["Published", "Unknown", "Empty", "Empty"]);
+  expect(value.records.map(record => record.status)).toEqual(["Published", "Unknown", "Empty", "Empty", "Empty"]);
   expect(vi.mocked(readContract).mock.calls.map(([,p]) => [p.address, p.functionName, p.blockNumber])).toEqual([
     [REGISTRY, "getState", 42n], [REGISTRY, "getOwner", 42n],
   ]);
@@ -84,9 +85,30 @@ it("compares raw text only against the proposed value for the same key", async (
     return proposed["agent-context"];
   });
   const result = await read();
-  expect(result.records.map(record => record.matchesProposal)).toEqual([false, true, undefined, undefined]);
+  expect(result.records.map(record => record.matchesProposal)).toEqual([false, true, undefined, undefined, undefined]);
   setup();
   vi.mocked(getEnsText).mockResolvedValueOnce(proposed["agent-context"])
     .mockResolvedValueOnce("https://nograos.com.example.org/a2a/v1");
   expect((await read()).records.slice(0, 2).map(record => record.matchesProposal)).toEqual([true, false]);
+});
+
+it("uses the selected Sepolia name for resolver and text calldata without reading Mainnet registration", async () => {
+  setup();
+  vi.mocked(getChainId).mockResolvedValue(11155111);
+  await readIdentity(new AbortController().signal, "Treasury.NograOS.eth", "sepolia");
+  expect(getEnsResolver).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ name: "treasury.nograos.eth" }));
+  expect(vi.mocked(getEnsText).mock.calls.every(([, q]) => q.name === "treasury.nograos.eth")).toBe(true);
+  expect(readContract).not.toHaveBeenCalled();
+});
+
+it("rejects URL input before any network call", async () => {
+  await expect(readIdentity(new AbortController().signal, "https://example.com")).rejects.toThrow();
+  expect(getChainId).not.toHaveBeenCalled();
+});
+
+it("rejects a stale RPC head before publishing a live observation", async () => {
+  setup();
+  vi.spyOn(Date, "now").mockReturnValue(221_000);
+  await expect(read()).rejects.toThrow("live observation window");
+  expect(getEnsResolver).not.toHaveBeenCalled();
 });
